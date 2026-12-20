@@ -369,12 +369,6 @@ impl<'a> Scopes<'a> {
         s.var_fn == fs.serial || s.lex_scope == sc.serial
     }
 
-    /// この関数の中で宣言された単純な catch の引数か
-    pub fn is_live_catch_param(&self, id: u32, fs: &FnScope) -> bool {
-        let s = &self.syms[id as usize];
-        s.lex_kind == LEX_CATCH_SIMPLE && s.lex_scope >= fs.serial
-    }
-
     /// 仮引数の式（既定値など）が参照している名前のうち、仮引数そのものではないもの。
     /// 本体の var と同じ名前でも、仮引数の式からは外側の変数が見えるので、free に含める必要がある
     pub fn param_outer_refs(&mut self, sc: &Scope, end: usize, params: &[(u32, crate::ast::Span)]) -> Vec<u32> {

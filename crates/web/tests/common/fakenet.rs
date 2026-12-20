@@ -591,9 +591,9 @@ pub fn run_page_heap(html: &[u8], dir: PathBuf, page_name: &str, out: Out, limit
             eprintln!("[heap] {:10} {:7.1}MB {:8} 個", name, bytes as f64 / 1048576.0, n);
         }
         eprintln!("[vm] codes {} sources {:.1}MB gc {} (fail {}) streamed {}", vm.codes.len(), vm.sources.iter().map(|s| s.text.len()).sum::<usize>() as f64 / 1048576.0, vm.heap.gc_count, vm.heap.gc_fail, vm.streamed);
-        let (mut lazy, mut free, mut bc, mut consts, mut ics, mut pos, mut handlers) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-        lazy = vm.lazies.iter().filter(|l| l.cell.0 != 0).count();
-        free = vm.lazy_free.capacity() * size_of::<(i3engine_js::Value, u16, u16)>();
+        let (mut bc, mut consts, mut ics, mut pos, mut handlers) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let lazy = vm.lazies.iter().filter(|l| l.cell.0 != 0).count();
+        let free = vm.lazy_free.capacity() * size_of::<(i3engine_js::Value, u16, u16)>();
         for c in vm.codes.iter().flatten() {
             bc += c.bytecode.capacity();
             consts += c.consts.capacity() * 4;

@@ -9,11 +9,6 @@ use i3engine_js::{R, Value, Vm};
 
 use crate::page;
 
-/// ArrayBuffer・TypedArray・DataView の中身（ヒープの位置と長さ）
-pub fn bytes_loc(vm: &Vm, v: Value) -> Option<(u32, usize)> {
-    builtins::typed::bytes_loc(vm, v)
-}
-
 /// 中身のバイト列（次に確保するまでの間だけ有効）
 #[allow(clippy::mut_from_ref)]
 pub fn bytes_of(vm: &Vm, v: Value) -> Option<&'static mut [u8]> {

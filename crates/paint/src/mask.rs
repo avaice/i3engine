@@ -1,5 +1,4 @@
 // 組にした絵を、形（clip-path）とマスクの層（mask-image）で切り抜く
-use alloc::vec;
 use alloc::vec::Vec;
 
 use layout::Item;

@@ -13,7 +13,6 @@ use i3engine_js::{R, Value, Vm};
 use crate::binding::{iface, proto, wrap};
 use crate::exotic::{self, Handlers, HOST_NAMED_GETTER, HOST_UNENUMERABLE_NAMES};
 use crate::lists::{self, Kind};
-use i3engine_js::shape::ObjKind;
 use crate::page;
 
 pub(crate) struct Timer {

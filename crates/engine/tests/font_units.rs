@@ -1,5 +1,5 @@
 // ch・ic は、渡されたフォントの寸法で解く。渡さなければ em の半分と 1em
-use engine::css::{Dims, Env, FontQuery, Origin, States, StyleSheets};
+use engine::css::{Dims, Env, FontQuery, States, StyleSheets};
 use engine::{names, parse};
 
 const HTML: &[u8] = b"<div id=a style='width:10ch;font-size:20px'></div><div id=b style='width:calc(2ch + 1px);font-size:20px;font-weight:700'></div>\

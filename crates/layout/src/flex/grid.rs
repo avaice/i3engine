@@ -544,7 +544,7 @@ impl<'a> Lay<'a> {
     }
 
     // 列の子の寄与（余白まで含む）
-    fn grid_col_items(&mut self, node: NodeId, items: &[FItem<'a>], plan: &GridPlan) -> Vec<SzItem> {
+    fn grid_col_items(&mut self, items: &[FItem<'a>], plan: &GridPlan) -> Vec<SzItem> {
         let mut out = Vec::with_capacity(plan.cells.len());
         for c in &plan.cells {
             let it = &items[c.item];
@@ -555,7 +555,7 @@ impl<'a> Lay<'a> {
                 let own = self.grid_plan(it.st, &inner, None, None, &sub);
                 let (head, tail) = self.sub_inset(it.st, 0, 0);
                 let edge = if it.st.flex.column_gap == Len::Normal { 0 } else { (own.gx - plan.gx) / 2 };
-                let mut sizes = self.grid_col_items(it.node, &inner, &own);
+                let mut sizes = self.grid_col_items(&inner, &own);
                 sizes.push(SzItem { start: 0, span: c.cs, min: 0, smin: 0, minc: 0, maxc: 0 });
                 for mut s in sizes {
                     let add = if s.start == 0 { head } else { edge } + if s.start + s.span == c.cs { tail } else { edge };
@@ -624,7 +624,7 @@ impl<'a> Lay<'a> {
     pub(crate) fn grid_intrinsic(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
         let items = self.flex_items(node, st);
         let plan = self.grid_plan(st, &items, None, None, &SubGrid::default());
-        let sz = self.grid_col_items(node, &items, &plan);
+        let sz = self.grid_col_items(&items, &plan);
         let run = |mode| {
             let mut cols = plan.cols.clone();
             size_tracks(&mut cols, &sz, plan.gx, mode, false);
@@ -731,14 +731,14 @@ impl<'a> Lay<'a> {
 
     // 列の大きさを決めて、端の位置を返す
     #[inline(never)]
-    fn grid_columns(&mut self, node: NodeId, st: Style<'a>, items: &[FItem<'a>], plan: &mut GridPlan, w: i32) -> Axis {
+    fn grid_columns(&mut self, st: Style<'a>, items: &[FItem<'a>], plan: &mut GridPlan, w: i32) -> Axis {
         let f = st.flex;
         let justify = match (st.text.direction == Direction::Rtl, f.justify_content) {
             (true, Align::Left) => Align::End,
             (true, Align::Right) => Align::Start,
             (_, v) => v,
         };
-        let col_items = self.grid_col_items(node, items, plan);
+        let col_items = self.grid_col_items(items, plan);
         size_tracks(&mut plan.cols, &col_items, plan.gx, Mode::Definite(w), stretchy(justify));
         self.grid_edges(&plan.cols, gap(f.column_gap), w, justify, f.safe & 1 != 0)
     }
@@ -827,7 +827,7 @@ impl<'a> Lay<'a> {
         let rtl = st.text.direction == Direction::Rtl;
         let xs = match &sub.0[0] {
             Some(from) => Axis { edges: from.edges.clone(), target: w },
-            None => self.grid_columns(node, st, &items, &mut plan, w),
+            None => self.grid_columns(st, &items, &mut plan, w),
         };
         let horizontal = |c: &GCell| {
             let (dx, cw) = xs.span(c.col, c.cs);

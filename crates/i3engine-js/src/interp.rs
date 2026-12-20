@@ -1633,8 +1633,8 @@ impl Vm {
                     if fr.boundary {
                         return Ok(Exit::Return(result));
                     }
+                    self.frames.last_mut().unwrap().acc = result;
                     reload!();
-                    acc = result;
                 }
                 Op::Throw => {
                     throw!(acc);

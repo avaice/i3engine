@@ -4,7 +4,7 @@
 //! 固定フィールド: [仮引数の環境][mapped の表（添字 → 環境の番号。外れたら -1）]
 
 use crate::object::{Desc, R};
-use crate::shape::{self, ObjKind};
+use crate::shape::ObjKind;
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -22,16 +22,6 @@ impl Vm {
         self.set_fixed(o, 1, map);
         self.roots.pop();
         o
-    }
-
-    fn fill_arguments(&mut self, o: Value, args: &[Value]) {
-        if !args.is_empty() {
-            let e = self.alloc_array(args.len());
-            for (i, &v) in args.iter().enumerate() {
-                self.array_set(e, i as u32, v);
-            }
-            self.heap.wv(o.off() + 8, e);
-        }
     }
 
     /// i が mapped なら、環境の番号

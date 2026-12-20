@@ -145,8 +145,7 @@ impl Compiler<'_, '_> {
                     }
                     _ => {
                         let brk = self.label();
-                        let ctx_depth = self.ctx_depth;
-                        self.jumps.push(Jumpable::Loop { labels, brk, cont: None, ctx_depth });
+                        self.jumps.push(Jumpable::Loop { labels, brk, cont: None });
                         self.stmt(cur)?;
                         self.jumps.pop();
                         self.bind(brk);
@@ -340,8 +339,7 @@ impl Compiler<'_, '_> {
     }
 
     fn loop_body(&mut self, body: &Stmt, labels: Vec<String>, brk: Label, cont: Label) -> CResult {
-        let ctx_depth = self.ctx_depth;
-        self.jumps.push(Jumpable::Loop { labels, brk, cont: Some(cont), ctx_depth });
+        self.jumps.push(Jumpable::Loop { labels, brk, cont: Some(cont) });
         self.stmt(body)?;
         self.jumps.pop();
         Ok(())
@@ -512,9 +510,8 @@ impl Compiler<'_, '_> {
 
     /// 1 周分: acc の値を左辺に束縛して本体
     fn for_body(&mut self, left: &ForHead, body: &Stmt, labels: Vec<String>, brk: Label, cont: Label) -> CResult {
-        let ctx_depth = self.ctx_depth;
         // Loop を先に積む（break / continue で 1 周分の環境を降ろすため）
-        self.jumps.push(Jumpable::Loop { labels, brk, cont: Some(cont), ctx_depth });
+        self.jumps.push(Jumpable::Loop { labels, brk, cont: Some(cont) });
         match left {
             ForHead::Var(v) if v.kind != VarKind::Var => {
                 let val = self.temp();
@@ -844,8 +841,7 @@ impl Compiler<'_, '_> {
             Some(i) => self.jump(Op::Jump, labels[i]),
             None => self.jump(Op::Jump, brk),
         }
-        let ctx_depth = self.ctx_depth;
-        self.jumps.push(Jumpable::Loop { labels: Vec::new(), brk, cont: None, ctx_depth });
+        self.jumps.push(Jumpable::Loop { labels: Vec::new(), brk, cont: None });
         for (i, c) in cases.iter().enumerate() {
             self.bind(labels[i]);
             for s in c.body.iter() {

@@ -225,11 +225,6 @@ impl ImportMap {
         }
         sort_desc(&mut self.imports);
     }
-
-    /// 解決の結果の URL に対する integrity（なければ空）
-    pub(crate) fn integrity_of(&self, url: &str) -> &str {
-        self.integrity.iter().find(|(k, _)| k == url).map(|(_, v)| v.as_str()).unwrap_or("")
-    }
 }
 
 // ---- 解決 ----

@@ -1141,7 +1141,7 @@ impl<'a> Lay<'a> {
             let (snap0, ci0, open0) = (self.snapshot(), ci, open.len());
             let mut force: Option<i32> = None;
             let mut row_h;
-            let mut rowbase = None;
+            let mut rowbase;
             loop {
                 row_h = row_h0;
             while ci < g.cells.len() && g.cells[ci].row == r {

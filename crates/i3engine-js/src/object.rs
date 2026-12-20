@@ -3,7 +3,7 @@
 //! キーは intern 済みの文字列、Symbol、または添字（Smi）。添字は要素として持つ。
 //! 要素は Value の Array（穴は HOLE）。疎になったら辞書にする。
 
-use crate::heap::{Kind, header};
+use crate::heap::Kind;
 use crate::shape::{self, ACCESSOR, CONFIGURABLE, DEFAULT, ENUMERABLE, NATIVE, ObjKind, WRITABLE};
 use crate::value::Value;
 use crate::vm::Vm;

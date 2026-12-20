@@ -1,6 +1,6 @@
 //! 塗りつぶしの色（単色・グラデーション・パターン）と、合成（globalCompositeOperation）
 
-use libm::{atan2, ceil, floor, sqrt};
+use libm::{atan2, floor, sqrt};
 
 use super::raster::{Mat, apply};
 
@@ -347,8 +347,4 @@ fn blend(s: [f32; 4], d: [f32; 4], op: u8) -> [f32; 4] {
     }
     o[3] = ra;
     o
-}
-
-pub fn ceil_i(v: f64) -> i32 {
-    ceil(v) as i32
 }

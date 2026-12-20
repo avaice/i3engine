@@ -92,11 +92,6 @@ fn chain(vm: &Vm, node: Option<NodeId>) -> Vec<NodeId> {
     out
 }
 
-fn fire_pair(vm: &mut Vm, t: NodeId, pointer: &str, mouse: &str, init: &MouseInit) {
-    events::fire_mouse(vm, Target::Node(t), pointer, init);
-    events::fire_mouse(vm, Target::Node(t), mouse, init);
-}
-
 /// ポインタが target の上へ動いた（None は外へ出た）。buttons は押しているボタン（None なら入力口が覚えている分）。
 /// 乗っている要素を返す
 pub fn pointer_move(vm: &mut Vm, target: Option<NodeId>, x: f64, y: f64, buttons: Option<i32>, m: &Mods) -> Option<NodeId> {

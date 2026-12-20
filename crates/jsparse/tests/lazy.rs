@@ -3,7 +3,6 @@
 mod common;
 
 use common::compare;
-use jsparse::{Options, parse};
 
 fn big<F: FnOnce() + Send + 'static>(f: F) {
     std::thread::Builder::new().stack_size(128 << 20).spawn(f).unwrap().join().unwrap();

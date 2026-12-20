@@ -15,12 +15,6 @@ pub(crate) struct State {
     worker: bool,
 }
 
-impl State {
-    /// Worker の中の文書か
-    pub(crate) fn inside(&self) -> bool {
-        self.worker
-    }
-}
 
 fn call(vm: &mut Vm, args: &[Value]) {
     let Some(hook) = page(vm).workers.hook else { return };

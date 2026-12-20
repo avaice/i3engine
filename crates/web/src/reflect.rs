@@ -92,8 +92,6 @@ pub(crate) enum Ty {
     ULongFb(u32),
     /// [min, max] に丸める符号なしの整数（既定値, min, max）
     Clamp(u32, u32, u32),
-    /// 浮動小数点数（既定値）
-    Double(f64),
     /// 0 より大きい浮動小数点数（既定値。0 以下の設定は無視する）
     PosDouble(f64),
     /// 文字列。null を "" として設定する（LegacyNullToEmptyString）
@@ -116,8 +114,6 @@ pub(crate) const fn r(iface: usize, prop: &'static str, attr: &'static str, ty: 
 const CORS: Ty = Ty::NullEnum(&["anonymous", "use-credentials"], "anonymous");
 const PRIORITY: Ty = Ty::Enum(&["high", "low", "auto"], "auto", "auto");
 const LAZY: Ty = Ty::Enum(&["lazy", "eager"], "eager", "eager");
-const FORM_METHOD: Ty = Ty::Enum(&["get", "post", "dialog"], "get", "get");
-const FORM_ENCTYPE: Ty = Ty::Enum(&["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"], "application/x-www-form-urlencoded", "application/x-www-form-urlencoded");
 const INPUT_TYPES: &[&str] = &[
     "hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range",
     "color", "checkbox", "radio", "file", "submit", "image", "reset", "button",
@@ -352,10 +348,6 @@ fn reflect_get(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
             };
             Ok(vm.number(v as f64))
         }
-        Double(d) => {
-            let v = page(vm).doc.attr(el, a).and_then(parse_float).unwrap_or(d);
-            Ok(vm.number(v))
-        }
         PosDouble(d) => {
             let v = page(vm).doc.attr(el, a).and_then(parse_float).filter(|&x| x > 0.0).unwrap_or(d);
             Ok(vm.number(v))
@@ -430,12 +422,12 @@ fn reflect_set(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
             let n = if matches!(row.ty, ULongFb(_)) && n == 0 || n > i32::MAX as u32 { d } else { n };
             crate::dom::set_attr(vm, el, a, &alloc::format!("{}", n));
         }
-        Double(_) | PosDouble(_) => {
+        PosDouble(_) => {
             let x = vm.to_number(v)?;
             if !x.is_finite() {
                 return Err(vm.type_error(&alloc::format!("Failed to set the '{}' property: The provided double value is non-finite.", row.prop)));
             }
-            if matches!(row.ty, PosDouble(_)) && x <= 0.0 {
+            if x <= 0.0 {
                 return Ok(Value::UNDEFINED);
             }
             let n = vm.number(x);

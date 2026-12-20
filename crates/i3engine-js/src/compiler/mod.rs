@@ -15,7 +15,6 @@ pub use eval::{EvalOut, EvalSite, compile_eval};
 use crate::bytecode::{self, Code, Handler, Lazy, Op};
 use crate::value::Value;
 use crate::vm::Vm;
-use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
@@ -142,7 +141,7 @@ pub struct Label(usize);
 
 /// break / continue / return が越えていく物
 enum Jumpable {
-    Loop { labels: Vec<String>, brk: Label, cont: Option<Label>, ctx_depth: u16 },
+    Loop { labels: Vec<String>, brk: Label, cont: Option<Label> },
     /// for-of の反復子（抜けるときに閉じる）
     Iter { reg: u16 },
     Finally(Box<FinallyInfo>),
@@ -208,9 +207,6 @@ pub struct Compiler<'s, 'v> {
     chain_ends: Vec<Label>,
     /// 見えている私的な名前
     privates: Vec<String>,
-    /// for-in などで、最後にソース位置を記録した pc
-    last_pos: u32,
-    pub(crate) class_fields: Vec<Value>,
     /// モジュールの最上位をコンパイルしている（トップレベル await を断る）
     module_top: bool,
     /// モジュール最上位の await がある
@@ -254,8 +250,6 @@ impl<'s, 'v> Compiler<'s, 'v> {
             annex_ok: BTreeSet::new(),
             chain_ends: Vec::new(),
             privates: Vec::new(),
-            last_pos: u32::MAX,
-            class_fields: Vec::new(),
             module_top: false,
             has_tla: false,
             ev: Default::default(),
@@ -1973,8 +1967,4 @@ fn expected_args(f: &Function) -> u16 {
         n += 1;
     }
     n
-}
-
-pub(crate) fn cow_str<'a>(s: &'a Cow<'a, str>) -> &'a str {
-    s
 }

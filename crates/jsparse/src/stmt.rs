@@ -1004,10 +1004,6 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::Export(Box::new(decl)))
     }
 
-    pub fn prev_span(&self) -> Span {
-        Span { start: self.prev_end, end: self.prev_end }
-    }
-
     fn add_export(&mut self, name: &Str<'a>, span: Span) -> R<()> {
         if let Str::Utf8(n) = name {
             self.exports.push((n.clone(), span));

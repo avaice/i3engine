@@ -37,7 +37,7 @@ fn page(kind: u32) -> DisplayList {
         return cards();
     }
     let mut list = DisplayList::default();
-    let mut push = |list: &mut DisplayList, item: Item, rect: Rect| {
+    let push = |list: &mut DisplayList, item: Item, rect: Rect| {
         list.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item });
     };
     // 40 x 22 の升に、32px の丸と、枠線つきの角丸ボタンと、切り抜き

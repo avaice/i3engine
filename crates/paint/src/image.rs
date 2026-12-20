@@ -286,10 +286,6 @@ pub struct Images {
 }
 
 impl Images {
-    /// src の画像を置く（あれば差し替える）。page はページの画像の場所。大きさと画素の数が合わなければ false
-    pub fn add(&mut self, src: &str, image: Image, page: &[String]) -> bool {
-        self.add_vector(src, image, None, page)
-    }
 
     /// src の画素の入れ物を取り出す（すぐに add で差し替えるときに、使い回す）
     pub fn take_pixels(&mut self, src: &str) -> Vec<u32> {
@@ -580,7 +576,7 @@ mod tests {
     fn part_matches_whole() {
         for (width, height) in [(37, 23), (10, 90), (64, 48), (200, 5), (1, 1), (63, 47), (32, 24), (128, 96)] {
             let mut images = Images::default();
-            assert!(images.add("a", picture(64, 48), &[]));
+            assert!(images.add_vector("a", picture(64, 48), None, &[]));
             let which = images.scale(0, width, height, false).unwrap();
             let whole = images.pictures[0].scaled[which].pixels.clone();
             let (source, scaler) = (&images.pictures[0], &mut images.scaler);
@@ -604,7 +600,7 @@ mod tests {
         let mut images = Images::default();
         let page: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
         for name in ["a", "b", "c"] {
-            assert!(images.add(name, picture(64, 48), &page));
+            assert!(images.add_vector(name, picture(64, 48), None, &page));
         }
         images.bind(&page);
         let one = 64 * 48 * 4;
@@ -647,7 +643,7 @@ mod tests {
         let mut images = Images::default();
         let colors = [0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFF00_0000];
         let page = [String::from("a")];
-        assert!(images.add("a", Image { pixels: colors.to_vec(), width: 2, height: 2, natural: (2, 2), opaque: true }, &page));
+        assert!(images.add_vector("a", Image { pixels: colors.to_vec(), width: 2, height: 2, natural: (2, 2), opaque: true }, None, &page));
         images.bind(&page);
         let mut pixels = [0u32; 6 * 6];
         let rect = Rect { x: 0, y: 0, w: 6, h: 6 };
@@ -663,7 +659,7 @@ mod tests {
     #[test]
     fn forgets_the_oldest_scaled_pictures() {
         let mut images = Images::default();
-        assert!(images.add("a", picture(64, 48), &[]));
+        assert!(images.add_vector("a", picture(64, 48), None, &[]));
         let side = 1500; // 1枚 9MB
         for i in 0..8 {
             images.next_draw();

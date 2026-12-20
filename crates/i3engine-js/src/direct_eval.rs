@@ -12,7 +12,7 @@ impl Vm {
     pub(crate) fn is_eval_fn(&self, f: Value) -> bool {
         self.heap_is_object(f)
             && self.obj_kind(f) == shape::ObjKind::Native
-            && self.natives[self.native_index_of(f)].f as usize == crate::builtins::function::eval as usize
+            && self.natives[self.native_index_of(f)].f as usize == crate::builtins::function::eval as *const () as usize
     }
 
     /// PerformEval: x を site の位置のコードとして実行する。env は呼び出し元の環境、home はそこの関数の home
