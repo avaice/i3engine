@@ -322,8 +322,7 @@ impl Inc<'_> {
         let (mut x0, mut x1) = (self.over()[0], self.over()[2]);
         for &s in &self.kids[a.min(self.kids.len())..] {
             let r = &self.recs[s as usize];
-            let x = px_of(r.ox) + r.dx;
-            (x0, x1) = (x0.min(x - px_of(r.ml)), x1.max(x + px_of(r.ow.saturating_add(r.mr))));
+            (x0, x1) = (x0.min(px_of(r.ox.saturating_sub(r.ml)) + r.dx), x1.max(px_of(r.ox.saturating_add(r.ow).saturating_add(r.mr)) + r.dx));
         }
         (x0, x1)
     }

@@ -929,15 +929,20 @@ impl<'a> Lay<'a> {
         let r0 = self.mark().r;
         if scroller && let Some(i) = self.inc.as_ref() {
             over = i.extent(from.r as usize);
-            // 流れの中の中身の後ろには、内側の余白が付く
+            // 流れの中の中身の後ろには、内側の余白が付く。内容の箱に収まる中身は、画素に丸めた端に余白を足すと枠を越えることがあるので、内側の余白の端までにする
+            let (l, r, b) = (bx + bw[3] + pad[3], bx + bw[3] + pad[3] + cw, cy0 + content_h);
             let (x0, x1) = i.flow_extent(from.r as usize);
             if x0 <= x1 {
-                over = crate::incr::around(over, [x0 - px_of(pad[3]), i32::MAX, x1 + px_of(pad[1]), i32::MIN]);
+                let x0 = if x0 >= px_of(l) { px_of(l - pad[3]) } else { x0 - px_of(pad[3]) };
+                let x1 = if x1 <= px_of(r) { px_of(r + pad[1]) } else { x1 + px_of(pad[1]) };
+                over = crate::incr::around(over, [x0, i32::MAX, x1, i32::MIN]);
             }
             if matches!(st.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
-                over = crate::incr::around(over, [i32::MAX, i32::MAX, i32::MIN, i.flow_bottom(from.r as usize).saturating_add(px_of(pad[2]))]);
+                let y1 = i.flow_bottom(from.r as usize);
+                let y1 = if y1 <= px_of(b) { px_of(b + pad[2]) } else { y1.saturating_add(px_of(pad[2])) };
+                over = crate::incr::around(over, [i32::MAX, i32::MAX, i32::MIN, y1]);
             }
-            over = crate::incr::around(over, [px_of(bx + bw[3]), px_of(y0 + bw[0]), px_of(bx + bw[3]), px_of(cy0 + content_h + pad[2])]);
+            over = crate::incr::around(over, [px_of(bx + bw[3]), px_of(y0 + bw[0]), px_of(bx + bw[3]), px_of(b + pad[2])]);
         }
 
         // 流れから外した子
