@@ -1,0 +1,13 @@
+X Face unloaded 600 swap normal U+0-10FFFF true
+object true loaded 1
+2 true Css Face|X Face
+false true
+SyntaxError
+SyntaxError
+error
+InvalidModificationError
+true 1
+rejected SyntaxError
+ready true
+buf loaded
+wrong SyntaxError error

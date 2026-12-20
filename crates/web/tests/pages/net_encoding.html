@@ -1,0 +1,36 @@
+<script>
+function t(f) { try { console.log(f()); } catch (e) { console.log(e.constructor.name + ': ' + e.message); } }
+var enc = new TextEncoder();
+t(() => enc.encoding + " " + Array.from(enc.encode("a€😀")).join());
+t(() => enc.encode().length + " " + enc.encode(undefined).length);
+t(() => { var d = new Uint8Array(5); var r = enc.encodeInto("a€😀", d); return JSON.stringify(r) + Array.from(d).join(); });
+t(() => { var d = new Uint8Array(2); return JSON.stringify(enc.encodeInto("€", d)); });
+t(() => Array.from(enc.encode("\ud800x")).join());
+var dec = new TextDecoder();
+t(() => dec.encoding + dec.fatal + dec.ignoreBOM);
+t(() => dec.decode(new Uint8Array([0xe2, 0x82, 0xac, 0x61])));
+t(() => dec.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61])).length);
+t(() => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61])).length);
+t(() => JSON.stringify(dec.decode(new Uint8Array([0x61, 0xff, 0x62, 0xe2, 0x82]))));
+t(() => new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0x61, 0xff])));
+t(() => new TextDecoder("utf8").encoding + new TextDecoder("UTF-16").encoding + new TextDecoder("latin1").encoding + new TextDecoder("ascii").encoding);
+t(() => new TextDecoder("shift_jis").encoding);
+t(() => dec.decode("abc"));
+t(() => dec.decode(new Uint8Array([0x68, 0x69]).buffer) + dec.decode());
+var s = new TextDecoder();
+t(() => s.decode(new Uint8Array([0xe2, 0x82]), { stream: true }) + "|" + s.decode(new Uint8Array([0xac]), { stream: true }) + "|" + s.decode());
+t(() => { var d = new TextDecoder(); var a = d.decode(new Uint8Array([0xf0, 0x9f]), { stream: true }); var b = d.decode(); return JSON.stringify([a, b]); });
+t(() => new TextDecoder("utf-16le").decode(new Uint8Array([0x61, 0, 0xac, 0x20, 0x3d, 0xd8, 0x00, 0xde])));
+t(() => new TextDecoder("utf-16le").decode(new Uint8Array([0x3d, 0xd8, 0x61, 0])).charCodeAt(0).toString(16));
+t(() => new TextDecoder("windows-1252").decode(new Uint8Array([0x80, 0xe9, 0x41, 0x9f])));
+t(() => dec.decode(new Uint8Array([0, 0x41, 0x42, 0x43, 0x44]).subarray(1, 4)));
+t(() => dec.decode(new DataView(new Uint8Array([0x78, 0x79]).buffer)));
+t(() => btoa("") + "|" + btoa("a") + "|" + btoa("ab") + "|" + btoa("abc") + "|" + btoa("\xff\xfe"));
+t(() => btoa("€"));
+t(() => atob("YQ==") + atob("YQ") + atob(" Y W J j ") + atob(""));
+t(() => atob("Y"));
+t(() => atob("a$b="));
+t(() => atob("YW=="));
+t(() => atob("/+8="). length);
+t(() => Object.prototype.toString.call(enc) + Object.prototype.toString.call(dec));
+</script>

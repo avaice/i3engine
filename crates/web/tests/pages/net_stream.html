@@ -1,0 +1,66 @@
+<script>
+var log = (...a) => console.log(...a);
+var T = () => Math.round(performance.now() / 100);
+async function main() {
+  var r = await fetch("http://test/stream");
+  log("headers at", T(), r.body instanceof ReadableStream, r.body.locked, r.bodyUsed);
+  var rd = r.body.getReader();
+  log(r.body.locked, r.bodyUsed);
+  var dec = new TextDecoder(), s = "";
+  for (;;) {
+    var x = await rd.read();
+    if (x.done) { log("done at", T(), x.value); break; }
+    log("chunk", T(), x.value instanceof Uint8Array, JSON.stringify(dec.decode(x.value, { stream: true })));
+  }
+  log(r.bodyUsed);
+  try { await r.text(); } catch (e) { log(e.constructor.name, e.message); }
+  await rd.closed;
+  // cancel
+  r = await fetch("http://test/stream");
+  rd = r.body.getReader();
+  await rd.read();
+  await rd.cancel("bye");
+  log("cancelled", T());
+  var y = await rd.read();
+  log(JSON.stringify(y));
+  // async iteration
+  r = await fetch("http://test/stream");
+  var n = 0;
+  for await (var c of r.body) { n += c.length; }
+  log("total", n, T());
+  // text() on a live stream
+  r = await fetch("http://test/stream");
+  log((await r.text()).split("\n").length, T());
+  // locked body
+  r = await fetch("http://test/hello.txt");
+  r.body.getReader();
+  try { await r.text(); } catch (e) { log(e.constructor.name, e.message); }
+  try { r.clone(); } catch (e) { log(e.constructor.name); }
+  // tee
+  r = await fetch("http://test/hello.txt");
+  var [a, b] = r.body.tee();
+  var tx = async (st) => { var d = new TextDecoder(), o = "", q = st.getReader(); for (;;) { var z = await q.read(); if (z.done) return o; o += d.decode(z.value, { stream: true }); } };
+  var [ta, tb] = await Promise.all([tx(a), tx(b)]);
+  log(ta === tb, ta.length);
+  // custom stream
+  var cs = new ReadableStream({
+    start(c) { this.i = 0; },
+    pull(c) { if (this.i < 3) c.enqueue("s" + this.i++); else c.close(); },
+    cancel(r) { log("src cancel", r); }
+  });
+  var q = cs.getReader(), got = [];
+  for (;;) { var z = await q.read(); if (z.done) break; got.push(z.value); }
+  log(got.join());
+  var es = new ReadableStream({ start(c) { c.enqueue(1); c.error(new Error("boom")); } });
+  var er = es.getReader();
+  try { await er.read(); } catch (e) { log("err", e.message); }
+  try { await er.closed; } catch (e) { log("closed", e.message); }
+  // Response with stream body / Blob stream
+  var rs = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("from stream")); c.close(); } }));
+  log(await rs.text());
+  var bs = new Blob(["blob stream"]).stream().getReader();
+  log(new TextDecoder().decode((await bs.read()).value));
+  log(Object.prototype.toString.call(cs), typeof ReadableStream.prototype.pipeTo);
+}
+main().then(() => log("done"), (e) => log("ERR", e));
+</script>

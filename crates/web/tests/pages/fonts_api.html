@@ -1,0 +1,22 @@
+<!doctype html>
+<style>@font-face { font-family: "Css Face"; src: url(a.woff2); font-weight: 700; }</style>
+<script>
+const f = new FontFace('X Face', 'url(x.woff2) format("woff2")', { weight: '600', display: 'swap' });
+console.log(f.family, f.status, f.weight, f.display, f.style, f.unicodeRange, f instanceof FontFace);
+console.log(typeof document.fonts, document.fonts instanceof FontFaceSet, document.fonts.status, document.fonts.size);
+document.fonts.add(f);
+console.log(document.fonts.size, document.fonts.has(f), [...document.fonts].map((x) => x.family).join('|'));
+console.log(document.fonts.check('16px "Css Face"'), document.fonts.check('16px "No Such"'));
+try { f.weight = 'bogus'; } catch (e) { console.log(e.name); }
+try { document.fonts.check('nonsense'); } catch (e) { console.log(e.name); }
+const bad = new FontFace('Bad', 'not a source');
+console.log(bad.status);
+bad.loaded.catch((e) => console.log('rejected', e.name));
+try { document.fonts.add(bad); } catch (e) { console.log(e.name); }
+console.log(document.fonts.delete(f), document.fonts.size);
+document.fonts.ready.then((s) => console.log('ready', s === document.fonts));
+const buf = new FontFace('Buf', new Uint8Array([0, 1, 0, 0, 0]).buffer);
+buf.loaded.then(() => console.log('buf', buf.status));
+const wrong = new FontFace('Wrong', new Uint8Array([1, 2, 3, 4]).buffer);
+wrong.loaded.catch((e) => console.log('wrong', e.name, wrong.status));
+</script>

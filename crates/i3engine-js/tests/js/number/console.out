@@ -1,0 +1,37 @@
+[1, <1 empty item>, 3] {a: {b: {c: [Object]}}} s ['s'] 5n [Function: f] [class A] [class B] 1970-01-02T00:00:00.000Z [undefined, null]
+{2: 3, 'a-b': 1, x: [Getter], y: [Setter]} [[1, [2, [Array]]]] -0 [-0, 0] {} [] [[]] [{}]
+P {x: 1} [Number: 3] [Boolean: true]
+<ref *1> {name: 'c', self: [Circular *1]}
+Bob is 42 years 3 2.5 {"a":1} [1] % extra {x: 1}
+a 1 b {c: 2} %s
+┌─────────┬───┬─────┐
+│ (index) │ a │  b  │
+├─────────┼───┼─────┤
+│    0    │ 1 │ 'x' │
+│    1    │ 2 │     │
+└─────────┴───┴─────┘
+┌─────────┬────────┐
+│ (index) │ Values │
+├─────────┼────────┤
+│    0    │   1    │
+│    1    │   2    │
+└─────────┴────────┘
+G
+  in
+    deeper
+    line2
+out
+Assertion failed: yes 1
+default: 1
+x: 1
+default: 2
+default: 1
+t: 0ms
+{a: 1}
+info
+debug
+a%20b%26%C3%A9%2F%3F あ  http://x/a%20b?c=d#e A%23 a%20b%20%E9%20%u3042 あ é
+URIError: URI malformed
+URIError: URI malformed
+sync
+micro

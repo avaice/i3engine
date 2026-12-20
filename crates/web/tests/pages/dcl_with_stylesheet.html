@@ -1,0 +1,9 @@
+<!doctype html>
+<link rel="stylesheet" href="data:text/css,p{color:red}">
+<style>p { margin: 0 }</style>
+<script>
+  // スタイルシートがあっても、DOMContentLoaded はスクリプトのあと
+  console.log("script", document.readyState);
+  document.addEventListener("DOMContentLoaded", () => console.log("DOMContentLoaded", document.readyState));
+  addEventListener("load", () => console.log("load", document.readyState));
+</script>

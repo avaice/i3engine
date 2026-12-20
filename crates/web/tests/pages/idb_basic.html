@@ -1,0 +1,46 @@
+<!doctype html>
+<script>
+const log = (...a) => console.log(...a);
+const req = indexedDB.open('db1', 2);
+req.onupgradeneeded = (e) => {
+  const db = req.result, tx = req.transaction;
+  log('upgrade', e.oldVersion, e.newVersion, tx.mode, db.version);
+  const s = db.createObjectStore('s', { keyPath: 'id', autoIncrement: true });
+  s.createIndex('byName', 'name', { unique: false });
+  s.createIndex('tags', 'tags', { multiEntry: true });
+  s.put({ name: 'b', tags: ['x', 'y'] });
+  s.put({ name: 'a', tags: ['y'] });
+  s.add({ id: 10, name: 'c' });
+  const o = db.createObjectStore('o');
+  o.put('v1', 'k1'); o.put('v2', [1, 2]);
+  const dup = s.add({ id: 10 });
+  dup.onerror = (ev) => { log('dup', dup.error.name); ev.preventDefault(); };
+  tx.oncomplete = () => log('upgrade complete');
+};
+req.onsuccess = () => {
+  const db = req.result;
+  log('open', db.name, db.version, [...db.objectStoreNames].join());
+  const tx = db.transaction(['s', 'o'], 'readwrite');
+  const s = tx.objectStore('s');
+  s.getAll().onsuccess = (e) => log('all', e.target.result.map((v) => v.id + v.name).join());
+  s.index('byName').get('a').onsuccess = (e) => log('idx', JSON.stringify(e.target.result));
+  s.index('tags').getAllKeys('y').onsuccess = (e) => log('tags', e.target.result.join());
+  const c = s.openCursor(null, 'prev'), seen = [];
+  c.onsuccess = () => { const cur = c.result; if (cur) { seen.push(cur.key); cur.continue(); } else log('cursor', seen.join()); };
+  tx.objectStore('o').getAllKeys().onsuccess = (e) => log('okeys', JSON.stringify(e.target.result));
+  tx.objectStore('o').count(IDBKeyRange.bound('a', 'z')).onsuccess = (e) => log('count', e.target.result);
+  tx.oncomplete = () => {
+    log('tx complete');
+    try { tx.objectStore('s').get(1); } catch (e) { log('after', e.name); }
+    const t2 = db.transaction('s', 'readwrite');
+    t2.objectStore('s').put({ id: 1, name: 'zz' });
+    t2.objectStore('s').delete(IDBKeyRange.lowerBound(10));
+    t2.abort();
+    t2.onabort = () => {
+      const t3 = db.transaction('s');
+      t3.objectStore('s').count().onsuccess = (e) => log('after abort', e.target.result);
+      t3.oncomplete = () => { db.close(); log(indexedDB.cmp([1], [1, 0]), indexedDB.cmp('a', 1)); indexedDB.deleteDatabase('db1').onsuccess = () => log('deleted'); };
+    };
+  };
+};
+</script>

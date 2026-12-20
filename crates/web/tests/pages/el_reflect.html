@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja"><head><base href="http://example.com/dir/page.html"></head>
+<body>
+<a id="a" href="../x/y.html?q=1#frag" target="_blank" rel="noopener">link <b>text</b></a>
+<img id="i" src="pic.png" alt="A" width="100" height="abc">
+<div id="d" title="T" hidden data-foo-bar="1" aria-label="L" tabindex="3" contenteditable="">x<br>y<script>1</script></div>
+<script id="s" async src="s.js"></script>
+<span id="sp">s</span>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var a = document.getElementById("a"), i = document.getElementById("i"), d = document.getElementById("d"), sp = document.getElementById("sp");
+log(a.href, a.target, a.rel, String(a), a + "");
+log(a.protocol, a.host, a.hostname, a.port, a.pathname, a.search, a.hash, a.origin);
+a.hash = "z"; log(a.getAttribute("href"));
+a.pathname = "/p q"; log(a.href);
+a.href = "mailto:x@y"; log(a.protocol, a.pathname, a.host);
+a.removeAttribute("href"); log(JSON.stringify(a.href), a.protocol, JSON.stringify(a.host));
+log(a.text, a.innerText);
+log(i.src, i.alt, i.width, i.height, i.loading, i.decoding, i.crossOrigin, i.complete, i.naturalWidth, i.currentSrc);
+i.crossOrigin = "x"; log(i.getAttribute("crossorigin"), i.crossOrigin);
+i.crossOrigin = null; log(i.hasAttribute("crossorigin"));
+i.width = 50; log(i.getAttribute("width"));
+i.loading = "LAZY"; log(i.loading, i.getAttribute("loading"));
+log(d.title, d.hidden, d.lang, d.dir, d.tabIndex, sp.tabIndex, a.tabIndex, d.ariaLabel, sp.ariaLabel, sp.role);
+d.hidden = false; log(d.hasAttribute("hidden"));
+sp.ariaLabel = "x"; log(sp.getAttribute("aria-label")); sp.ariaLabel = null; log(sp.hasAttribute("aria-label"));
+sp.tabIndex = "5"; log(sp.getAttribute("tabindex"), sp.tabIndex);
+log(d.contentEditable, d.isContentEditable, sp.contentEditable, sp.isContentEditable, d.spellcheck, d.draggable, i.draggable);
+log(err(function () { sp.contentEditable = "bogus"; }));
+log(JSON.stringify(d.innerText), JSON.stringify(d.textContent));
+sp.innerText = "new"; log(sp.innerHTML);
+var s = document.getElementById("s");
+log(s.src, s.async, s.defer, s.type, s.text === "", s.noModule, s.crossOrigin);
+s.async = false; log(s.hasAttribute("async"));
+log(document.baseURI, d.baseURI);
+var link = document.createElement("link"); link.rel = "stylesheet"; link.href = "a.css";
+log(link.outerHTML, link.href, link.sheet, link.disabled);
+var m = document.createElement("meta"); m.httpEquiv = "refresh"; log(m.outerHTML);
+var c = document.createElement("canvas"); log(c.width, c.height);
+log(err(function () { c.width = -1; }), c.width);
+var f = document.createElement("iframe"); log(f.contentWindow, f.contentDocument, f.src);
+var inp = document.createElement("input");
+log(inp.maxLength, err(function () { inp.maxLength = -2; }), inp.size, err(function () { inp.size = 0; }));
+log(inp.type); inp.type = "CHECKBOX"; log(inp.type, inp.getAttribute("type")); inp.type = "bogus"; log(inp.type);
+var b = document.createElement("button"); log(b.type);
+var fm = document.createElement("form"); log(fm.method, fm.enctype, fm.action === location.href); fm.method = "POST"; log(fm.method, fm.getAttribute("method"));
+var area = document.createElement("area"); area.href = "/q"; log(area.href, area.pathname, area instanceof HTMLAreaElement);
+log(document.querySelector("base").href);
+</script>
+</body></html>

@@ -1,0 +1,72 @@
+["12-34","12","34"]
+3
+"ab 12-34 cd"
+undefined
+"2024"
+"05"
+3
+[1,2]
+undefined
+true
+2
+true
+3
+false
+0
+false
+true
+2
+"42"
+"7"
+["1","22","333"]
+null
+1
+"bbb"
+"baa"
+"Smith, John"
+"a[b]c"
+"a$0$1bc"
+"abb0$2c"
+"a<11>b<23>"
+"aobjectc"
+["a","b","c"]
+["a","b","c"]
+["a","b","c"]
+["a"]
+2
+3
+[""]
+[]
+2
+-1
+"1"
+1
+"2"
+true
+2
+"String.prototype.matchAll called with a non-global RegExp argument"
+"replaceAll must be called with a global RegExp"
+"a-b-"
+"gi"
+"a"
+"\/"
+"(?:)"
+"/a\/b/gm"
+true
+"i"
+true
+false
+"SyntaxError: Invalid regular expression: /(/: Unterminated group"
+"Invalid flags supplied to RegExp constructor 'gg'"
+true
+false
+true
+true
+true
+true
+["b",undefined,"b"]
+null
+0
+false
+false
+"a"

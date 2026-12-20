@@ -1,0 +1,6 @@
+<script>
+import("./mod/a.js").then(m => console.log("ok", m.name));
+import("./mod/missing.js").catch(e => console.log(e.name));
+import("lib").catch(e => console.log(e.name));
+setTimeout(() => import("./mod/a.js").then(m => console.log("again", m.name)), 500);
+</script>

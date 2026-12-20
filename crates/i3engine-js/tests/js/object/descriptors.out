@@ -1,0 +1,29 @@
+{value:1,writable:false,enumerable:false,configurable:false}
+"function" undefined true true false
+{value:1,writable:true,enumerable:true,configurable:true}
+undefined
+{value:1,writable:true,enumerable:false,configurable:false}
+{value:"b",writable:false,enumerable:true,configurable:false}
+{value:2,writable:false,enumerable:false,configurable:true}
+1
+TypeError: Cannot redefine property: a
+true
+TypeError: Cannot redefine property: a
+TypeError: Object.defineProperty called on non-object
+TypeError: Property description must be an object: 1
+TypeError: Getter must be a function: 1
+TypeError: Setter must be a function: x
+TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, #<Object>
+TypeError: Cannot define property a, object is not extensible
+{x:1} ["x","y"]
+TypeError: Property description must be an object: 1
+TypeError: Object.defineProperties called on non-object
+["a","b"] {value:1,writable:true,enumerable:true,configurable:true} "function"
+["0","1","length"]
+["0","1","length"]
+["1","b","a"]
+2 true true ["a"] ["a"]
+0
+1 [] ["0","length"]
+8
+9 {value:9,writable:false,enumerable:false,configurable:true}

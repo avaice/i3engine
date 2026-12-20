@@ -1,0 +1,80 @@
+object true [object CustomElementRegistry] function
+no error TypeError TypeError
+true true p1
+-- define (upgrades in document order)
+  observedAttributes read
+  ctor p1 true
+  attr p1 a null 1 null
+  connected p1
+  ctor p2 true
+  connected p2
+true x-a undefined null
+true true true true 0
+-- define errors
+NotSupportedError NotSupportedError SyntaxError SyntaxError SyntaxError TypeError TypeError TypeError
+-- createElement / attributes / connect
+  ctor x-a false
+true x-a X-A null
+  attr x-a a null 2 null
+  attr x-a a 2 2 null
+  attr e a 2 null null
+  attr e b null  null
+  connected e
+moving
+  disconnected e
+  connected e
+  disconnected e
+-- new XA()
+  ctor x-a false
+  ctor x-a false
+x-a true true
+-- reactions run after the whole operation
+b1:b2,b2:-
+-- nested reactions
+  outer connected start
+  ctor x-a false
+  connected inner
+  outer connected end
+-- innerHTML (connected)
+  ctor i1 true
+  attr i1 b null 7 null
+  connected i1
+  ctor i2 true
+  connected i2
+-- innerHTML (detached) then connect
+false false
+  ctor d1 true
+  connected d1
+true
+-- replaced by innerHTML
+  disconnected i1
+  disconnected i2
+  disconnected d1
+-- cloneNode / importNode / template
+  ctor p1 false
+  attr p1 a null 1 null
+  ctor p2 false
+true true false
+false
+false
+  ctor t1 false
+true
+-- customElements.upgrade
+  ctor u1 false
+true
+-- whenDefined
+true
+  ctor later
+true
+-- failures
+error: Uncaught Error: boom
+true x-bad false
+error: Uncaught TypeError: custom element constructors must call super() first and must not return a different object
+true false
+  again TypeError
+  again false
+true true
+-- script end
+whenDefined x-a true
+whenDefined bad SyntaxError
+whenDefined x-later true true

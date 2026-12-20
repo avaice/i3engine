@@ -1,0 +1,58 @@
+<script>
+var log = (...a) => console.log(...a);
+var T = () => Math.round(performance.now() / 5);
+function ev(x, names, tag) {
+  names.forEach((n) => x.addEventListener(n, (e) => log(tag, n, e.constructor.name, x.readyState, e.lengthComputable === undefined ? "" : e.loaded + "/" + e.total)));
+}
+function run(name, setup, send) {
+  return new Promise((res) => {
+    var x = new XMLHttpRequest();
+    log("==", name, x.readyState, XMLHttpRequest.DONE, x.DONE);
+    ev(x, ["loadstart", "progress", "load", "error", "abort", "timeout", "loadend", "readystatechange"], name);
+    x.onloadend = () => res(x);
+    setup(x);
+    send(x);
+  });
+}
+async function main() {
+  var x = await run("text", (x) => x.open("GET", "http://test/hello.txt"), (x) => x.send());
+  log(x.status, x.statusText, x.responseURL, JSON.stringify(x.responseText), x.response === x.responseText, x.getResponseHeader("Content-Type"), x.getResponseHeader("nope"));
+  log(x.getAllResponseHeaders().split("\r\n").join("|"));
+  x = await run("json", (x) => { x.open("GET", "/data.json"); x.responseType = "json"; }, (x) => x.send());
+  log(JSON.stringify(x.response), x.responseType);
+  try { x.responseText; } catch (e) { log(e.constructor.name, e.message); }
+  x = await run("ab", (x) => { x.open("GET", "/hello.txt"); x.responseType = "arraybuffer"; }, (x) => x.send());
+  log(x.response.byteLength, x.response instanceof ArrayBuffer);
+  x = await run("blob", (x) => { x.open("GET", "/hello.txt"); x.responseType = "blob"; }, (x) => x.send());
+  log(x.response.size, x.response.type);
+  x = await run("post", (x) => { x.open("POST", "/echo"); x.setRequestHeader("X-A", "1"); x.setRequestHeader("x-a", "2"); x.setRequestHeader("Cookie", "evil"); x.withCredentials = true; }, (x) => x.send("body!"));
+  var j = JSON.parse(x.responseText);
+  log(j.method, j.body, j.headers["x-a"], j.headers["content-type"], j.cred, j.headers.cookie);
+  x = await run("404", (x) => x.open("GET", "/missing"), (x) => x.send());
+  log(x.status, x.responseText);
+  x = await run("fail", (x) => x.open("GET", "http://test/fail"), (x) => x.send());
+  log(x.status, x.readyState, JSON.stringify(x.responseText));
+  x = await run("timeout", (x) => { x.open("GET", "http://test/slow"); x.timeout = 200; }, (x) => x.send());
+  log(x.status, x.readyState);
+  x = await run("abort", (x) => { x.open("GET", "http://test/stream"); setTimeout(() => x.abort(), 250); }, (x) => x.send());
+  log(x.status, x.readyState);
+  x = await run("onprops", (x) => { x.open("GET", "/hello.txt"); x.onload = () => log("onload", x.status); x.onreadystatechange = () => log("onrsc", x.readyState); x.upload.onprogress = () => {}; }, (x) => x.send());
+  // streaming progress
+  var seen = [];
+  x = await run("prog", (x) => { x.open("GET", "http://test/stream"); x.onprogress = (e) => seen.push(x.responseText.length); }, (x) => x.send());
+  log(seen.join());
+  // errors
+  var y = new XMLHttpRequest();
+  try { y.send(); } catch (e) { log(e.constructor.name, e.message); }
+  try { y.open("GET", "http://"); } catch (e) { log(e.constructor.name, e.message); }
+  try { y.open("CONNECT", "/"); } catch (e) { log(e.constructor.name); }
+  y.open("GET", "/hello.txt");
+  try { y.open("GET", "/hello.txt", false); y.send(); } catch (e) { log(e.constructor.name); }
+  try { y.setRequestHeader("a b", "c"); } catch (e) { log(e.constructor.name); }
+  log(Object.prototype.toString.call(y), y instanceof EventTarget, y.upload instanceof EventTarget, y.timeout, y.withCredentials, y.responseType === "");
+  // data: URL
+  x = await run("data", (x) => x.open("GET", "data:text/plain,hey"), (x) => x.send());
+  log(x.responseText, x.status);
+}
+main().then(() => log("done"), (e) => log("ERR", e));
+</script>

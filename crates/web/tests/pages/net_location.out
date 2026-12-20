@@ -1,0 +1,51 @@
+http://test/net_location.html|http://test|http:|test|test||/net_location.html|||http://test/net_location.html|http://test/net_location.html
+http://test/net_location.html|http://test/net_location.html|test|true|true|true
+[object Location][object History]
+1||auto
+[history push] http://test/net_location.html#a
+after hash http://test/net_location.html#a 2
+hashchange http://test/net_location.html -> http://test/net_location.html#a #a
+[history push] http://test/p/q?x=1
+pushed /p/q ?x=1 3 {"n":1,"d":[1,2]} false
+[history push] http://test/p/r
+pushed http://test/p/r 4
+[history replace] http://test/p/r
+replaced http://test/p/r {"n":3} 4
+[history replace] http://test/p/r#frag
+replaced http://test/p/r#frag
+DOMException: SecurityError: Failed to execute 'pushState' on 'History': A history state object with URL 'http://other.example/' cannot be created in a document with origin 'http://test' and URL 'http://test/p/r#frag'.
+DOMException: DataCloneError: Failed to execute 'pushState' on 'History': () => 1 could not be cloned.
+TypeError: TypeError: Failed to execute 'pushState' on 'History': 2 arguments required, but only 1 present.
+back is async http://test/p/r#frag
+[history traverse] http://test/p/q?x=1
+popstate {"n":1,"d":[1,2]} http://test/p/q?x=1
+now http://test/p/q?x=1 {"n":1,"d":[1,2]}
+[history traverse] http://test/net_location.html#a
+popstate null http://test/net_location.html#a
+[history traverse] http://test/p/q?x=1
+popstate {"n":1,"d":[1,2]} http://test/p/q?x=1
+[history go] -10
+[history go] 5
+http://test/p/q?x=1
+manual
+[navigate] http://test/other?a=1
+[navigate replace] http://test/p/rel
+[navigate] https://elsewhere.example/x
+[navigate] http://test/p/q?q=1
+[navigate] http://test/np?x=1
+[navigate] http://test/via-window
+[reload]
+[reload]
+still http://test/p/q?x=1
+DOMException: SyntaxError: Failed to execute 'assign' on 'Location': 'http://[' is not a valid URL.
+http://test
+[history push] http://test/p/q?x=1#frag
+hash 4
+same hash 4
+hashchange http://test/p/q?x=1 -> http://test/p/q?x=1#frag #frag
+[history push] http://test/p/q?x=1#
+empty hash http://test/p/q?x=1#
+hashchange http://test/p/q?x=1#frag -> http://test/p/q?x=1# 
+""
+b=2; a=3
+done

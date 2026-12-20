@@ -1,0 +1,27 @@
+[error] Uncaught SyntaxError: Unexpected token '}' (onmouseover attribute:3:1)
+function null null true true true
+onclick 1
+attr click click b
+listener 1
+body onclick attr click BODY
+false true
+idl click true false
+listener 1
+listener 2
+null
+listener 1
+listener 2
+again
+listener 1
+listener 2
+null
+null
+doc onkeydown
+doc listener keydown
+true
+function true
+false
+window.onload
+load listener complete
+onerror: Uncaught Error: from timer string number true
+error event true Uncaught Error: from timer from timer true true

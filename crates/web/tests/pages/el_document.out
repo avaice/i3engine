@@ -1,0 +1,41 @@
+1 true f1 1 2 1 1 0
+2
+true CSS1Compat UTF-8 text/html html rtl false visible
+ltr
+0 null function false
+p1,b,p2
+b,p1,tree
+one,two,c,three three null
+#text:one,#comment:c,#text:three
+one one
+1 function true
+one,two,three three false
+three two true
+true 0 true true
+netw false true
+2 ne <b id="b">tw</b> one<b id="b">two</b>
+0 3 onetwothree
+tree 2 3
+-1 1 -1 true false true
+IndexSizeError InvalidNodeTypeError
+o<b id="b">o</b> 2 true true 1
+th<i></i>ree false
+""
+2 SPAN
+<span>o<b id="b">o</b></span>
+true true
+true 0 None true null 
+1 Range true oo
+Caret tree 0
+0 IndexSizeError
+3 hi true true true true
+8 c
+11 true
+TypeError
+<audio preload="auto" src="s.mp3"></audio>
+T BODY HEAD HTML
+2 1
+hello P q
+SCRIPT w2
+HierarchyRequestError
+true 1

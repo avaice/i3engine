@@ -1,0 +1,27 @@
+Error: first
+    at inner (core/error_stack.js:2:10)
+    at outer (core/error_stack.js:4:21)
+    at <anonymous> (core/error_stack.js:5:11)
+true
+TypeError: Cannot read properties of null (reading 'x')
+    at <anonymous> (core/error_stack.js:11:5)
+    at <anonymous> (core/error_stack.js:9:11)
+RangeError: late
+    at Late (core/error_stack.js:19:5)
+    at <anonymous> (core/error_stack.js:23:13)
+Error: deep
+    at deep (core/error_stack.js:24:40)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+    at deep (core/error_stack.js:24:26)
+Error: made
+    at anonymous (anonymous:3:8)
+    at <anonymous> (core/error_stack.js:26:13)
+set
+undefined

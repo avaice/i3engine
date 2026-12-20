@@ -1,0 +1,72 @@
+<!doctype html>
+<html><body>
+<div id="a" style="color: red; margin: 1px 2px"></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var a = document.getElementById("a"), s = a.style;
+log(s instanceof CSSStyleDeclaration, s === a.style, s.length, s.color, s.marginTop, s.marginRight, s.marginBottom, s.marginLeft);
+log(s.margin, s.cssText);
+log(s[0], s[1], s.item(2), s[5], s.item(9));
+s.backgroundColor = "blue";
+log(a.getAttribute("style"));
+s.color = "";
+log(a.getAttribute("style"), s.color === "");
+s.setProperty("font-size", "12px", "important");
+log(s.fontSize, s.getPropertyValue("font-size"), s.getPropertyPriority("font-size"), s.cssText);
+log(s.removeProperty("font-size"), s.fontSize === "");
+s.cssFloat = "left";
+log(s.cssFloat, s.getPropertyValue("float"));
+s.setProperty("--my-var", " 10px ");
+log(s.getPropertyValue("--my-var"), s["--my-var"]);
+s.notAProperty = "x";
+log(a.getAttribute("style").indexOf("not") < 0, s.notAProperty);
+s.width = "bogus(";
+log(s.width === "");
+s.width = "0";
+log(s.width);
+s.width = "10";
+log(s.width);
+s.marginTop = "5px";
+log(s.margin, s.marginTop);
+s.padding = "1px 2px 3px";
+log(s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.padding);
+s.cssText = "border: 1px solid red";
+log(s.borderTopWidth, s.borderLeftStyle, s.borderRightColor, s.border, s.length, s.borderImageSource, s.cssText);
+s.borderImageSource = "url(a.png)";
+log(s.border === "", s.borderTop, s.borderImageSource);
+s.cssText = "flex: 1";
+log(s.flexGrow, s.flexShrink, s.flexBasis);
+s.cssText = "background: url(x.png) no-repeat; list-style-image: url( 'a\"b' )";
+log(s.backgroundImage, s.backgroundRepeat, s.listStyleImage);
+s.cssText = "font: bold 12px/1.5 Arial, sans-serif";
+log(s.fontWeight, s.fontSize, s.lineHeight, s.fontFamily);
+s.cssText = "inset: 0";
+log(s.top, s.left);
+a.setAttribute("style", "display:none");
+log(s.display, s.cssText);
+a.removeAttribute("style");
+log(s.cssText === "", s.length);
+s.display = "block";
+log(a.getAttribute("style"));
+s.color = "#ff0000";
+log(s.color);
+s.webkitTransform = "none";
+log(s.transform, s.WebkitTransform);
+s["transform"] = "translateX(10px)";
+log(s.transform);
+s.opacity = 0.5;
+log(s.opacity);
+s.zIndex = 3;
+log(s.zIndex);
+delete s.color;
+log(s.color);
+log(Object.keys(s).join());
+var cs = getComputedStyle(a);
+log(cs instanceof CSSStyleDeclaration, err(function () { cs.color = "red"; }), err(function () { cs.setProperty("color", "red"); }));
+log(err(function () { getComputedStyle(null); }));
+var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+svg.style.fill = "red";
+log(svg.getAttribute("style"));
+</script>
+</body></html>

@@ -1,0 +1,58 @@
+true|true|1|x||true||true|5|a+|gi|1|true|3|false|10|2|true|bad|object|false
+true|2|2|1|4|true|true
+true|AbortError|m|20
+DOMException: DataCloneError: Failed to execute 'structuredClone' on 'Window': function f() {} could not be cloned.
+DOMException: DataCloneError: Failed to execute 'structuredClone' on 'Window': Symbol(q) could not be cloned.
+DOMException: DataCloneError: Failed to execute 'structuredClone' on 'Window': HTMLBodyElement object could not be cloned.
+TypeError: TypeError: Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.
+[true, true, 2]
+[true, true, 'n.txt', 'text/x', 3, 7]
+9,8
+DOMException: DataCloneError: Failed to execute 'structuredClone' on 'Window': Value at index 0 does not have a transferable type.
+false,1,,true
+sync,micro1,promise,micro2,micro3,timeout
+TypeError: TypeError: Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'.
+true,true,true,[object MessagePort],[object MessageChannel]
+port2 sync,a,micro:a,b,micro:b,last MessageEvent true "" null 0
+cloned true {"k":[1]}
+before start
+ch2 1
+ch2 2
+ch2 back hello 1
+ch3 via transferred port
+DOMException: DataCloneError: Failed to execute 'postMessage' on 'MessagePort': MessagePort object could not be cloned.
+DOMException: DataCloneError: Failed to execute 'postMessage' on 'MessagePort': Port at index 0 contains the source port.
+DOMException: DataCloneError: Failed to execute 'postMessage' on 'MessagePort': () => 1 could not be cloned.
+[error] Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('http://other.example') does not match the recipient window's origin ('http://test').
+DOMException: SyntaxError: Failed to execute 'postMessage' on 'Window': Invalid target origin 'nope' in a call to 'postMessage'.
+sync / {"p":1} http://test true 0 / "slash" http://test true 0 / "opts" http://test true 0 / "port" http://test true 1
+onmessage via on
+b2 got {"hi":1} http://test true
+b1 got from b2
+ch,[object BroadcastChannel]
+DOMException: InvalidStateError: Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed
+true
+true,true
+blob fetch abc
+non-blob fetch TypeError
+revoked TypeError
+readAsText 1:null loadstart:1:0/6 progress:1:6/6 load:2:6/6 loadend:2:6/6 "héllo"
+readAsText 1:null loadstart:1:0/6 progress:1:6/6 load:2:6/6 loadend:2:6/6 "hÃ©llo"
+readAsArrayBuffer 1:null loadstart:1:0/6 progress:1:6/6 load:2:6/6 loadend:2:6/6 AB6:104,195,169,108,108,111
+readAsDataURL 1:null loadstart:1:0/6 progress:1:6/6 load:2:6/6 loadend:2:6/6 "data:text/plain;base64,aMOpbGxv"
+readAsDataURL 1:null loadstart:1:0/2 progress:1:2/2 load:2:2/2 loadend:2:2/2 "data:application/octet-stream;base64,AP8="
+readAsBinaryString 1:null loadstart:1:0/6 progress:1:6/6 load:2:6/6 loadend:2:6/6 "hÃ©llo"
+readAsText 1:null loadstart:1:0/0 load:2:0/0 loadend:2:0/0 ""
+DOMException: InvalidStateError: Failed to execute 'readAsText' on 'FileReader': The object is already busy reading Blobs.
+abort event 2 null
+TypeError: TypeError: Failed to execute 'readAsText' on 'FileReader': parameter 1 is not of type 'Blob'.
+0,1,2,0,
+true|true|mark|m1|0|measure|20|{"name":"m1","entryType":"mark","startTime":65,"duration":0,"detail":null}
+2,1,0,6
+DOMException: SyntaxError: Failed to execute 'measure' on 'Performance': The mark 'nomark' does not exist.
+7
+m2
+3
+number,0,function,mark,measure,navigation,paint,resource
+0
+done

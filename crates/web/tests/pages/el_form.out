@@ -1,0 +1,44 @@
+def def 10 true true 1 true true true
+typed def def 5 5
+1 3 none
+2 2
+0 5
+XYped 0 2
+XYped nd
+true true on
+false true
+true false
+false true
+B x 1 3 3 select-one B x B x 1 true
+a true false
+2
+-1 ""
+select-multiple 1 1
+2
+hello hello 5 textarea
+changed hello
+9 9 true /go
+submit true text true true true
+false true bad false
+<option value="val" selected="">Text</option> false true true
+<img width="5"> true
+TypeError
+click:true,input,change true
+click:false true
+label,t
+submit submit true
+submit submit true
+TypeError
+reset
+nd true 1 hello
+[submit_form] f2 
+f2 submit event
+[submit_form] f2 sb
+f2 submit event
+[submit_form] f2 sb
+true true
+true
+true focus:t,focusin:t,blur:t,focusout:t,focus:ta,focusin:ta
+true
+true
+true

@@ -1,0 +1,6 @@
+true 2 true false
+@namespace svg url("http://www.w3.org/2000/svg"); | p { color: red; } | svg|a { color: blue; }
+b { margin: 1px; } | i { margin: 2px; }
+2 true
+true 1 u { color: red; } null
+0

@@ -1,0 +1,28 @@
+function L() { console.log(Array.prototype.map.call(arguments, function (x) { return "" + x }).join(" | ")) }
+var h = [1, , 3, , 5];
+L(h.length, 1 in h, h.indexOf(undefined), h.includes(undefined), h.join("-"), h.map(x => x * 2).length, 1 in h.map(x => x));
+var c = 0; h.forEach(x => c++); L(c, h.filter(() => true), h.some(x => x === undefined), h.every(x => x));
+L(h.slice(1, 4), 0 in h.slice(1, 4), h.reduce((p, x) => p + x), h.concat([, 9]).length, 4 in h.concat([, 9]), 5 in h.concat([, 9]));
+L(h.find(x => x === undefined), h.findIndex(x => x === undefined), h.flat(), h.reverse(), 3 in h, 1 in h);
+var s = [3, , 1, undefined, 2, , 0]; s.sort(); L(s.length, s, 4 in s, 5 in s, 6 in s);
+var x = [1, 2, 3]; x.length = 5; L(x.length, 3 in x, x, x.indexOf(undefined)); x.length = 1; L(x, x.length, 1 in x);
+x[4] = 9; L(x.length, x.join(), 2 in x); x[x.length] = 1; L(x.length);
+var n = [1, 2, 3, 4, 5];
+L(n.slice(-3, -1), n.slice(-100, 2), n.slice(2, -100), n.slice(1, undefined), n.slice(undefined, 1), n.slice(NaN, 2), n.slice("1", "3"));
+L(n.splice(-2, 1), n, n.splice(1), n, n.splice(), n);
+n = [1, 2, 3, 4, 5]; L(n.splice(1, 100), n, n.length);
+n = [1, 2, 3]; L(n.splice(1, -5, "a", "b"), n);
+n = [1, 2, 3]; L(n.fill(9, -1), n.fill(8, 0, -2), n.fill(7, 5, 6), n.fill(0, NaN, 1));
+n = [1, 2, 3, 4, 5]; L(n.copyWithin(-2, 0), n.copyWithin(1, -2, -1), n.copyWithin(0, 1, 2));
+n = [1, 2, 3, 4, 5]; L(n.at(-5), n.at(-6), n.at(0.9), n.at("1"), n.lastIndexOf(5, -100), n.lastIndexOf(1, -5), n.lastIndexOf(1, -4));
+var u = [1, 2, 3]; u.unshift(); L(u, u.unshift(0), u, u.unshift(-2, -1), u);
+var p = [1, , 3]; p.unshift(0); L(p, 2 in p, p.length);
+var w = [1, 2, 3, 4]; w.shift(); L(w, w.length); w.pop(); w.pop(); w.pop(); L(w.pop(), w.length, w.shift(), w.length);
+var e = []; e[3] = 1; L(e.length, e.shift(), e.length, e, 0 in e);
+var o = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; o.length = 3; o.push(4); L(o, o.length);
+var t = [1, 2, 3]; t.length = 0; L(t.length, t, t.pop(), t.shift());
+var r = []; r[5] = 1; r.reverse(); L(r.length, 0 in r, 5 in r, r[0]);
+L(Array(5).fill(1), Array.apply(null, Array(3)).map((_, i) => i), [...Array(3).keys()], Array.from(Array(2)));
+L([, 1].findLast(x => true), [1, , ].length, [, , ].length);
+var big = new Array(5); big[2] = "x"; L(big, big.length, big.indexOf("x"), big.lastIndexOf("x"), big.flat());
+L([1, 2, 3].toSpliced(1, 1), [1, , 3].toReversed(), 1 in [1, , 3].toReversed(), [1, , 3].with(0, 0), [, 1].toSorted().length);

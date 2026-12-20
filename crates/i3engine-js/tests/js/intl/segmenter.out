@@ -1,0 +1,5 @@
+["a","👨‍👩‍👧","b","🇯🇵","🇺🇸","é","각"]
+["Hello*",","," ","world*","!"," ","It's*"," ","3.14*"," ","and*"," ","1,000*"," ","e*","-","mail*"," ","日*","本*","語*","の*","テキスト*"]
+["Hello world. ","How are you? ","I'm fine! ","Dr. smith said so. ","今日は晴れ。","明日は雨。"]
+{"segment":"bar","index":4,"input":"foo bar","isWordLike":true} | undefined
+[object Segmenter String Iterator]

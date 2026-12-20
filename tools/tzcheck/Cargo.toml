@@ -1,0 +1,10 @@
+[package]
+name = "tzcheck"
+version = "0.1.0"
+edition = "2024"
+
+# カーネルの timezone.rs の規則の計算を、エンジンの IANA の表と照らし合わせる
+[dependencies]
+i3engine-js = { path = "../../crates/i3engine-js" }
+
+[workspace]

@@ -1,0 +1,20 @@
+<!doctype html>
+<html id="root"><head><title>t</title><meta name="m"></head>
+<body><a id="x" name="y">a</a><div name="d"></div><img name="dup"><input id="dup"><b id="0"></b><b id="1073741824"></b><script>
+var log = (...a) => console.log(a.map(String).join(' '));
+var all = document.all;
+log(typeof all, !all, all == null, all == undefined, all === undefined, undefined === all, (all ?? 1) === all, all === document.all, 'all' in document);
+log(all instanceof HTMLAllCollection, Object.prototype.toString.call(all), all.length === document.getElementsByTagName('*').length, [...all].length === all.length);
+log(all[0].id, all['0'].id, all[999], all.x.id, all.y.id, all.d, all.m.name, all.nope);
+log(all.dup.length, all.dup instanceof HTMLCollection, all.namedItem('dup').length, all.namedItem(''), all.namedItem('nope'), all.namedItem('0').id);
+log(all('x').id, all(0).id, all('0').id, all('00'), all(), all(undefined), all('nope'), all('x', 1).id);
+log(all.item('x').id, all.item(0).id, all.item(), all.item(999));
+log(new Set(Object.keys(all)).size === all.length, Object.getOwnPropertyNames(all).slice(all.length), 'x' in all, 'd' in all);
+var n = all.length; document.body.appendChild(document.createElement('i')); log(all.length - n);
+log(all['1073741824'], all('1073741824'), all.namedItem('1073741824').localName);
+log(Object.keys(HTMLAllCollection.prototype).sort(), Object.keys(Document.prototype).includes('all'));
+var err = f => { try { return 'no error: ' + f(); } catch (e) { return e.name; } };
+var get = (C, n) => Object.getOwnPropertyDescriptor(C.prototype, n).get;
+log(err(() => HTMLAllCollection.prototype.item.call(document.images, 0)), err(() => HTMLCollection.prototype.item.call(all, 0)), err(() => NodeList.prototype.item.call(all, 0)), err(() => get(HTMLCollection, 'length').call(all)));
+log(err(() => get(Document, 'all').call(document.body)), err(() => all.namedItem()), err(() => new all()), err(() => all(Symbol())));
+</script></body></html>

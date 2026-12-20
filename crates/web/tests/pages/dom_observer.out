@@ -1,0 +1,77 @@
+function function 1 [object MutationObserver]
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+-- append / insert / remove
+sync: nothing delivered yet
+cb 4
+  childList #root +[#c] -[] #b null
+  childList #root +[] -[#c] #b null
+  childList #root +[#c] -[] null #a
+  childList #root +[] -[#b] #a null
+  this/arg true true true true
+-- fragment
+cb 1
+  childList #root +[#x,#y] -[] #a null
+  this/arg true true true true
+-- attributes
+cb 7
+  attributes #a title null null 0 0
+  attributes #a title null "t1" 0 0
+  attributes #a title null "t1" 0 0
+  attributes #a title null "t2" 0 0
+  attributes #a class null null 0 0
+  attributes #a class null "k" 0 0
+  attributes #a id null "a" 0 0
+  this/arg true true true true
+-- characterData
+cb 3
+  characterData "eins!" null null "one" 0 0
+  characterData "eins!" null null "uno" 0 0
+  characterData "eins!" null null "eins" 0 0
+  this/arg true true true true
+-- textContent / innerHTML
+cb 3
+  childList #a +["new"] -["eins!"] null null
+  childList #a +[#b1,#b2] -["new"] null null
+  childList #a +[] -[#b1,#b2] null null
+  this/arg true true true true
+-- replaceChild / replaceWith / replaceChildren
+cb 3
+  childList #root +[#n] -[#a] #c #x
+  childList #root +[#m] -[#n] #c #x
+  childList #root +[#k,"txt"] -[#c,#m,#x,#y] null null
+  this/arg true true true true
+-- move between parents
+cb 3
+  childList #root +[#h] -[] "txt" null
+  childList #root +[] -[#k] null "txt"
+  childList #h +[#k] -[] null null
+  this/arg true true true true
+-- takeRecords / disconnect
+take 1
+  attributes #root data-x null null 0 0
+take after disconnect 0
+-- filter, no subtree, two observers, re-observe
+o1 3
+  attributes #root data-y null null 0 0
+  attributes #root lang null null 0 0
+  attributes #root data-y null null 0 0
+o2 4
+  attributes #root data-x null null 0 0
+  attributes #root data-y null null 0 0
+  attributes #root lang null null 0 0
+  childList #root +[S] -[] #h null
+microtask after mutations
+-- detached tree
+detached 3
+  childList #d +[EM] -[] null null
+  childList EM +["r"] -[] null null
+  characterData "r" null null null 0 0
+-- callback mutates
+loop 1 1
+loop 2 1
+loop 3 1
+done

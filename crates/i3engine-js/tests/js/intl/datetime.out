@@ -1,0 +1,35 @@
+12/13/2024
+2024/12/13
+Friday, December 13, 2024 at 3:04:05 PM GMT+9
+Dec 13, 2024
+13 December 2024
+2024年12月13日
+2024年12月13日金曜日 15時04分05秒 日本標準時
+12/13/2024, 1:04:05 AM
+13/12/2024 | 15:04:05
+06:04 | Friday
+6 AM UTC | 10 PM Pacific Standard Time
+[{"type":"month","value":"12"},{"type":"literal","value":"/"},{"type":"day","value":"13"},{"type":"literal","value":"/"},{"type":"year","value":"2024"}]
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","year":"numeric","month":"numeric","day":"numeric"}
+Dec 13 – 15, 2024
+6:04 – 8:04 AM
+12/13/2024, 6:04:05 AM | Dec 13, 2024
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","year":"numeric","month":"numeric","day":"numeric"}
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","hourCycle":"h12","hour12":true,"hour":"numeric"}
+06/01/2024, 00:04:05 | 2024/1/6 0:04:05 | 1/6/2024, 12:04:05 AM | 1/6/2024, 12:04:05 AM GMT+9 | 2024/1/6 0:04:05 JST
+Saturday 6 January 2024 | 06/01/2024, 00:04 | Saturday 6 January 2024
+Sat, Jan 6 | January 2024 | 01/06/24
+12 AM | 00 | 午前0:04 | 04:05
+5.123 | 2024 AD | 12 at night
+12:04:05 AM Japan Standard Time | 0:04:05 JST | 00:04:05 GMT+9
+1/6/2024, 12:04:05 AM | 1/6/2024, 12:04:05 AM | 1/6/2024, 12:04:05 AM | 1/6/2024, 12:04:05 AM
+2024年1月6日 0:04 | 2024/01/06 | 2024/01/06
+Jan 6, 12:04 AM
+January 5, 2024, 3:04 PM
+1/5/2024 | DateTimeFormat | 0
+{"locale":"en-GB","calendar":"gregory","numberingSystem":"latn","timeZone":"Asia/Kolkata","hourCycle":"h23","hour12":false,"hour":"2-digit"}
+"Asia/Calcutta" | +09:00 | UTC
+RangeError | Invalid time zone specified: Mars/X
+TypeError | Invalid option : timeStyle
+TypeError | Can't set option year when dateStyle is used
+Invalid Date | 1,234.5 | 1,234.5 | 12,345,678 | 50%

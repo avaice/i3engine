@@ -1,0 +1,17 @@
+error listener: Uncaught TypeError: Cannot read properties of null (reading 'x') | inline#0 | true true | true Cannot read properties of null (reading 'x') error true false true
+[error] Uncaught TypeError: Cannot read properties of null (reading 'x')
+error listener: Uncaught plain string |  | false false | false undefined error true false true
+[error] Uncaught plain string
+error listener: Uncaught Error: again | inline#0 | true true | false again error true false true
+second: Uncaught Error: again
+[error] Uncaught Error: in error listener
+[error] Uncaught Error: again
+error listener: Uncaught Error: listener threw | inline#0 | true true | false listener threw error true false true
+[error] Uncaught Error: listener threw
+second listener runs
+dispatch returns true
+error listener: Uncaught Error: quiet one | inline#0 | true true | false quiet one error true false true
+l1,l2,after dispatch,microtask
+outer start,inner,outer end
+error listener: Uncaught TypeError: handleEvent is not a function | inline#0 | true true | true handleEvent is not a function error true false true
+[error] Uncaught TypeError: handleEvent is not a function

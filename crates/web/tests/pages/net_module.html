@@ -1,0 +1,14 @@
+<script>
+document.addEventListener("DOMContentLoaded", () => console.log("DOMContentLoaded"));
+window.addEventListener("load", () => console.log("load"));
+</script>
+<script type="module">
+import { name } from "./mod/a.js";
+console.log("inline", name);
+</script>
+<script type="module" src="mod/main.js" onload="console.log('main onload')"></script>
+<script type="module" src="mod/missing.js" onerror="console.log('missing onerror')"></script>
+<script type="module">
+import "lib";
+</script>
+<script>console.log("classic");</script>

@@ -1,0 +1,92 @@
+<!doctype html>
+<html><head></head>
+<body>
+<div id="outer"><div id="inner"><button id="btn">x</button></div></div>
+<script>
+var log = [];
+function L(s) { log.push(s); }
+var outer = document.getElementById("outer"), inner = document.getElementById("inner"), btn = document.getElementById("btn");
+function mk(name, cap) {
+  return function (e) { L(name + ":" + e.eventPhase + ":" + (e.currentTarget === e.target ? "T" : e.currentTarget.id || e.currentTarget.nodeName || "w")); };
+}
+document.addEventListener("click", mk("doc-bubble"));
+document.addEventListener("click", mk("doc-capture"), true);
+window.addEventListener("click", mk("win-bubble"));
+window.addEventListener("click", mk("win-capture"), { capture: true });
+outer.addEventListener("click", mk("outer-bubble"));
+outer.addEventListener("click", mk("outer-capture"), true);
+btn.addEventListener("click", mk("btn-bubble"));
+btn.addEventListener("click", mk("btn-capture"), true);
+btn.addEventListener("click", mk("btn-bubble2"));
+var e = new Event("click", { bubbles: true, cancelable: true });
+console.log(btn.dispatchEvent(e));
+console.log(log.join("\n"));
+console.log(e.eventPhase, e.currentTarget, e.target === btn, e.isTrusted, e.defaultPrevented, e.composedPath().length);
+log = [];
+// bubbles: false
+btn.dispatchEvent(new Event("click"));
+console.log(log.join(","));
+log = [];
+// once / duplicates / removal during dispatch
+function f1() { L("f1"); btn.removeEventListener("foo", f2); }
+function f2() { L("f2"); }
+function f3() { L("f3"); btn.addEventListener("foo", f4); }
+function f4() { L("f4"); }
+btn.addEventListener("foo", f1);
+btn.addEventListener("foo", f2);
+btn.addEventListener("foo", f1); // duplicate
+btn.addEventListener("foo", f3);
+btn.addEventListener("foo", function once() { L("once"); }, { once: true });
+btn.dispatchEvent(new Event("foo"));
+console.log(log.join(","));
+log = [];
+btn.dispatchEvent(new Event("foo"));
+console.log(log.join(","));
+log = [];
+// stopImmediatePropagation / stopPropagation
+var t = new EventTarget();
+t.addEventListener("x", function (e) { L("a"); e.stopImmediatePropagation(); });
+t.addEventListener("x", function (e) { L("b"); });
+t.dispatchEvent(new Event("x"));
+console.log(log.join(","));
+log = [];
+inner.addEventListener("go", function (e) { L("inner"); e.stopPropagation(); });
+outer.addEventListener("go", function (e) { L("outer"); });
+inner.addEventListener("go", function (e) { L("inner2"); });
+btn.dispatchEvent(new Event("go", { bubbles: true }));
+console.log(log.join(","));
+log = [];
+// preventDefault / passive
+var c = new Event("p", { cancelable: true });
+t.addEventListener("p", function (e) { e.preventDefault(); });
+console.log(t.dispatchEvent(c), c.defaultPrevented, c.returnValue);
+var c2 = new Event("q", { cancelable: true });
+t.addEventListener("q", function (e) { e.preventDefault(); L("passive:" + e.defaultPrevented); }, { passive: true });
+console.log(t.dispatchEvent(c2), c2.defaultPrevented, log.join(","));
+var c3 = new Event("r");
+t.addEventListener("r", function (e) { e.preventDefault(); });
+console.log(t.dispatchEvent(c3), c3.defaultPrevented);
+// handleEvent
+log = [];
+var obj = { handleEvent: function (e) { L("handleEvent:" + (this === obj) + ":" + e.type); } };
+t.addEventListener("h", obj);
+t.addEventListener("h", obj);
+t.dispatchEvent(new Event("h"));
+console.log(log.join(","));
+// this
+t.addEventListener("th", function () { L(this === t); });
+t.dispatchEvent(new Event("th"));
+console.log(log.join(","));
+// exceptions
+t.addEventListener("ex", function () { throw new Error("boom"); });
+t.addEventListener("ex", function () { console.log("after throw"); });
+t.dispatchEvent(new Event("ex"));
+// errors
+try { t.dispatchEvent({}); } catch (e) { console.log(e.name, e.message); }
+try { t.addEventListener("x"); } catch (e) { console.log(e.name, e.message); }
+try { t.addEventListener("x", 1); } catch (e) { console.log(e.name, e.message); }
+try { Event(); } catch (e) { console.log(e.name, e.message); }
+try { new Event(); } catch (e) { console.log(e.name, e.message); }
+var re = new Event("re");
+t.addEventListener("re", function () { try { t.dispatchEvent(re); } catch (e) { console.log(e.name, e.message); } });
+t.dispatchEvent(re);

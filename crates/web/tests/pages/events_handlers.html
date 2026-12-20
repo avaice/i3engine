@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head></head>
+<body onload="console.log('body onload attr', event.type, this === window ? 'win' : this.nodeName)" onclick="console.log('body onclick attr', event.type, this.nodeName)">
+<button id="b" onclick="console.log('attr click', event.type, this.id); return false" onmouseover="BAD(">x</button>
+<script>
+var b = document.getElementById("b");
+console.log(typeof b.onclick, b.onmouseover, b.onkeydown, "onclick" in b, "onclick" in document, "onload" in window);
+console.log(b.onclick.name, b.onclick.length);
+// ordering: attribute handler registered first, then listeners; onclick set later keeps its position
+b.addEventListener("click", function () { console.log("listener 1"); });
+var ev = new Event("click", { bubbles: true, cancelable: true });
+console.log(b.dispatchEvent(ev), ev.defaultPrevented);
+// replacing the handler keeps position
+b.onclick = function (e) { console.log("idl click", this === b, e === ev); };
+b.addEventListener("click", function () { console.log("listener 2"); });
+b.dispatchEvent(new Event("click"));
+b.onclick = null;
+console.log(b.onclick);
+b.dispatchEvent(new Event("click"));
+b.onclick = function () { console.log("again"); };
+b.dispatchEvent(new Event("click"));
+// non-callable
+b.onclick = 5; console.log(b.onclick);
+b.onclick = {}; console.log(b.onclick);
+// handler first, then listener (IDL set before addEventListener)
+var d = document.createElement ? null : null;
+document.onfoo = 1;
+document.onkeydown = function () { console.log("doc onkeydown"); };
+document.addEventListener("keydown", function () { console.log("doc listener keydown"); });
+document.dispatchEvent(new Event("keydown"));
+// body onclick attr is the body's own (click is not window-reflected)
+console.log(document.body.onclick !== null);
+// onload on body is window's
+console.log(typeof window.onload, window.onload === document.body.onload);
+// return value false -> preventDefault
+b.onclick = null;
+b.onsubmit = function () { return false; };
+var s = new Event("submit", { cancelable: true });
+console.log(b.dispatchEvent(s));
+// window.onerror
+window.onerror = function (msg, src, line, col, err) { console.log("onerror:", msg, typeof src, typeof line, err instanceof Error); return true; };
+setTimeout(function () { throw new Error("from timer"); }, 1);
+window.addEventListener("error", function (e) { console.log("error event", e instanceof ErrorEvent, e.message, e.error && e.error.message, e.cancelable, e.defaultPrevented); });
+window.addEventListener("load", function () { console.log("load listener", document.readyState); });
+window.onload = function () { console.log("window.onload"); };
+</script>
+</body></html>

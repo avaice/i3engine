@@ -1,0 +1,18 @@
+var before super 1
+arrow uses this 1
+arrow before super 1
+nested arrow 1
+try 2
+many locals 4
+base is function 5
+base returns obj 6
+2 levels 2
+extends member 7
+this in cond 1
+arg default 1
+destructure 4
+super in call arg 1
+eval-ish closure var 6
+default derived 1
+Reflect.construct 2
+call via create 3

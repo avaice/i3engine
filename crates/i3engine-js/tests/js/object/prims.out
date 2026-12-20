@@ -1,0 +1,8 @@
+"[object Number]" "[object String]" "[object Boolean]" "[object Symbol]"
+"[object String]" "[object Number]" "[object Boolean]"
+"object" true false
+true undefined
+false
+["0","1"] [["0","a"],["1","b"]]
+["0","1","2","length"] {value:"a",writable:false,enumerable:true,configurable:false}
+{a:["a","a"],b:["b"]}

@@ -1,0 +1,12 @@
+<!doctype html><div id="x" class="a a b c d e f g h i i j k l a"></div>
+<script>
+const x = document.getElementById('x');
+const t = x.classList;
+console.log(t.length, t[0], t[8], t.item(11), t.item(12) === null, t[12] === undefined);
+console.log(Object.keys(t).join(','));
+x.className = '青\t赤 青\n赤\u00a0白';
+console.log(t.length, t[1], t.item(2) === '赤\u00a0白');
+console.log(t.item({valueOf() { x.className = 'z z'; return 0; }}));
+x.removeAttribute('class');
+console.log(t.length, t[0] === undefined, t.item(0) === null);
+</script>

@@ -1,0 +1,5 @@
+class A { constructor() { this.x = 1; } m() {} }
+class B extends A {}
+class { constructor(a) { this.a = a; } }
+true
+m() {}

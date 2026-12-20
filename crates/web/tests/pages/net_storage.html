@@ -1,0 +1,50 @@
+<script>
+function t(f) { try { console.log(f()); } catch (e) { console.log(e.constructor.name + ': ' + e.name + ': ' + e.message); } }
+var ls = localStorage, ss = sessionStorage;
+t(() => [ls instanceof Storage, Object.prototype.toString.call(ls), typeof Storage, ls === window.localStorage].join());
+t(() => new Storage());
+// アプリから読んだ中身
+t(() => [ls.length, ls.getItem("seed"), ls.seed, ls.key(0), ls.key(1), ls.getItem("none")].join("|"));
+ls.setItem("a", "1");
+ls.setItem("b", 2);
+ls.setItem("c", { x: 1 });
+ls.setItem("d", null);
+t(() => [ls.length, ls.getItem("a"), ls.getItem("b"), typeof ls.getItem("b"), ls.getItem("c"), ls.getItem("d")].join("|"));
+// プロパティとしての読み書き
+ls.e = "prop";
+ls[5] = "five";
+t(() => [ls.getItem("e"), ls.e, ls["5"], ls.getItem(5), "e" in ls, "zz" in ls, ls.zz].join("|"));
+t(() => Object.keys(ls).join());
+t(() => JSON.stringify(ls));
+t(() => { var o = []; for (var i = 0; i < ls.length; i++) o.push(ls.key(i)); return o.join(); });
+delete ls.e;
+ls.removeItem("5");
+ls.removeItem("nothing");
+t(() => [ls.length, ls.getItem("e"), ls.e, "e" in ls].join("|"));
+// メソッドと同じ名前のキーはメソッドを隠さない
+ls.setItem("getItem", "shadow");
+ls.setItem("length", "L");
+t(() => [typeof ls.getItem, ls.getItem("getItem"), ls.length, ls.getItem("length")].join("|"));
+ls.removeItem("getItem"); ls.removeItem("length");
+// 同じ値を入れ直しても変更にならない
+ls.setItem("a", "1");
+// 上限
+t(() => ls.setItem("big", "x".repeat(6 * 1024 * 1024)));
+t(() => ls.getItem("big"));
+// 引数の数
+t(() => ls.getItem());
+t(() => ls.setItem("k"));
+t(() => Storage.prototype.getItem.call({}, "a"));
+// sessionStorage は別の入れ物で、アプリには保存しない
+ss.setItem("s", "1");
+ss.k2 = "v2";
+t(() => [ss.length, ss.getItem("s"), ss.k2, ls.getItem("s"), ss.getItem("seed")].join("|"));
+ss.clear();
+t(() => ss.length);
+setTimeout(() => {
+  console.log("--- later");
+  ls.setItem("later", "1");
+  ls.clear();
+  t(() => ls.length);
+}, 100);
+</script>

@@ -1,0 +1,41 @@
+<!doctype html>
+<html><body>
+<script>
+var t = new EventTarget();
+var order = [];
+// uncaught error in a timer reaches window error listeners with details
+window.addEventListener("error", function (e) {
+  console.log("error listener:", e.message, "|", e.filename, "|", e.lineno > 0, e.colno > 0, "|", e.error instanceof TypeError, e.error && e.error.message, e.type, e.isTrusted, e.bubbles, e.cancelable);
+});
+setTimeout(function () { null.x; }, 1);
+setTimeout(function () { throw "plain string"; }, 2);
+// an exception in an error listener does not recurse
+window.addEventListener("error", function (e) { if (e.message.indexOf("again") >= 0) { console.log("second:", e.message); throw new Error("in error listener"); } });
+setTimeout(function () { throw new Error("again"); }, 3);
+// handler exception in dispatchEvent from JS: reported, dispatch continues
+t.addEventListener("x", function () { throw new Error("listener threw"); });
+t.addEventListener("x", function () { console.log("second listener runs"); });
+setTimeout(function () { console.log("dispatch returns", t.dispatchEvent(new Event("x"))); }, 4);
+// preventDefault on the error event suppresses the console report
+window.addEventListener("error", function (e) { if (e.message.indexOf("quiet") >= 0) e.preventDefault(); });
+setTimeout(function () { throw new Error("quiet one"); }, 5);
+// microtasks: not run in the middle of a JS-initiated dispatch
+setTimeout(function () {
+  var log = [];
+  t.addEventListener("m", function () { Promise.resolve().then(function () { log.push("microtask"); }); log.push("l1"); });
+  t.addEventListener("m", function () { log.push("l2"); });
+  t.dispatchEvent(new Event("m"));
+  log.push("after dispatch");
+  Promise.resolve().then(function () { console.log(log.join(",")); });
+}, 6);
+// nested dispatch inside a listener
+setTimeout(function () {
+  var log = [];
+  t.addEventListener("outer", function () { log.push("outer start"); t.dispatchEvent(new Event("inner")); log.push("outer end"); });
+  t.addEventListener("inner", function () { log.push("inner"); });
+  t.dispatchEvent(new Event("outer"));
+  console.log(log.join(","));
+}, 7);
+// handleEvent missing
+setTimeout(function () { t.addEventListener("he", {}); t.dispatchEvent(new Event("he")); }, 8);
+</script></body></html>

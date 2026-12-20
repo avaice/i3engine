@@ -1,0 +1,11 @@
+yesterday | in 3 hours | this year | 5 minutes ago
+3 日前 | 2 時間後
+[{"type":"literal","value":"in "},{"type":"integer","value":"1","unit":"day"},{"type":"group","value":",","unit":"day"},{"type":"integer","value":"000","unit":"day"},{"type":"decimal","value":".","unit":"day"},{"type":"fraction","value":"5","unit":"day"},{"type":"literal","value":" days"}]
+one | other | other | two | other
+{"locale":"en","type":"ordinal","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":3,"pluralCategories":["few","one","two","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+a, b, and c | a, b or c | a、b、c
+en-Latn-US-u-hc-h12 | en | h12 | en-Latn-US | ja-Jpan-JP | zh
+RangeError | Incorrect locale information provided
+Japan | アメリカ合衆国 | American English | Canadian French | 日本語 | US Dollar | 日本円 | ZZ | Gregorian Calendar
+TypeError
+function | true | true

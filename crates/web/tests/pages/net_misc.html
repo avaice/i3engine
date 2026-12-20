@@ -1,0 +1,180 @@
+<script>
+var log = (...a) => console.log(...a);
+function t(f) { try { log(f()); } catch (e) { log(e.constructor.name + ': ' + e.name + ': ' + e.message); } }
+var wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function main() {
+  // structuredClone
+  var o = { a: 1, s: "x", n: null, u: undefined, d: new Date(5), r: /a+/gi, m: new Map([[1, { z: 1 }]]), st: new Set([1, 2]), ar: [1, , 3], big: 10n, nested: { deep: [1, { x: 2 }] }, e: new RangeError("bad"), bo: new Boolean(false) };
+  o.self = o;
+  var c = structuredClone(o);
+  t(() => [c !== o, c.self === c, c.a, c.s, c.n, "u" in c, c.u, c.d instanceof Date, c.d.getTime(), c.r.source, c.r.flags, c.m.get(1).z, c.st.has(2), c.ar.length, 1 in c.ar, c.big, c.nested.deep[1].x, c.e instanceof RangeError, c.e.message, typeof c.bo, c.bo.valueOf()].join("|"));
+  var u8 = new Uint8Array([1, 2, 3, 4]);
+  var cu = structuredClone({ v: u8.subarray(1, 3), b: u8.buffer });
+  t(() => [cu.v instanceof Uint8Array, cu.v.length, cu.v[0], cu.v.byteOffset, cu.b.byteLength, cu.v.buffer === cu.b, cu.b !== u8.buffer].join("|"));
+  var dex = structuredClone(new DOMException("m", "AbortError"));
+  t(() => [dex instanceof DOMException, dex.name, dex.message, dex.code].join("|"));
+  t(() => structuredClone(function f() {}));
+  t(() => structuredClone({ s: Symbol("q") }));
+  t(() => structuredClone(document.body));
+  t(() => structuredClone());
+  var b = new Blob(["hi"]);
+  t(() => { var c = structuredClone(b); return [c !== b, c instanceof Blob, c.size]; });
+  var f0 = new File(["xyz"], "n.txt", { type: "text/x", lastModified: 7 });
+  t(() => { var c = structuredClone({ f: f0 }).f; return [c !== f0, c instanceof File, c.name, c.type, c.size, c.lastModified]; });
+  var ab = new Uint8Array([9, 8]).buffer;
+  t(() => new Uint8Array(structuredClone({ a: ab }, { transfer: [ab] }).a).join());
+  t(() => structuredClone(1, { transfer: [{}] }));
+  class K { constructor() { this.v = 1; } get g() { return 2; } }
+  t(() => { var k = structuredClone(new K()); return [k instanceof K, k.v, k.g, Object.getPrototypeOf(k) === Object.prototype].join(); });
+
+  // queueMicrotask
+  var order = [];
+  setTimeout(() => order.push("timeout"), 0);
+  queueMicrotask(() => order.push("micro1"));
+  Promise.resolve().then(() => order.push("promise"));
+  queueMicrotask(() => { order.push("micro2"); queueMicrotask(() => order.push("micro3")); });
+  order.push("sync");
+  await wait(5);
+  log(order.join());
+  t(() => queueMicrotask("x"));
+
+  // MessageChannel
+  var ch = new MessageChannel();
+  t(() => [ch.port1 instanceof MessagePort, ch.port1 instanceof EventTarget, ch.port1 === ch.port1, Object.prototype.toString.call(ch.port1), Object.prototype.toString.call(ch)].join());
+  var got = [];
+  ch.port2.onmessage = (e) => {
+    got.push(e.data);
+    Promise.resolve().then(() => got.push("micro:" + e.data));
+    if (e.data === "last") log("port2", got.join(), e.constructor.name, e.target === ch.port2, JSON.stringify(e.origin), e.source, e.ports.length);
+  };
+  ch.port1.postMessage("a");
+  ch.port1.postMessage("b");
+  got.push("sync");
+  ch.port1.postMessage("last");
+  await wait(5);
+  // 渡したデータは複製される
+  var sent = { k: [1] };
+  ch.port2.onmessage = (e) => log("cloned", e.data !== sent, JSON.stringify(e.data));
+  ch.port1.postMessage(sent);
+  await wait(5);
+  // addEventListener だけなら start() するまで届かない
+  var ch2 = new MessageChannel();
+  ch2.port2.addEventListener("message", (e) => log("ch2", e.data));
+  ch2.port1.postMessage(1);
+  ch2.port1.postMessage(2);
+  await wait(5);
+  log("before start");
+  ch2.port2.start();
+  await wait(5);
+  // 逆向きと、ポートの転送
+  var ch3 = new MessageChannel();
+  ch2.port1.onmessage = (e) => {
+    log("ch2 back", e.data, e.ports.length);
+    e.ports[0].postMessage("via transferred port");
+  };
+  ch3.port1.onmessage = (e) => log("ch3", e.data);
+  ch2.port2.postMessage("hello", [ch3.port2]);
+  await wait(10);
+  t(() => ch2.port1.postMessage(ch3.port1));
+  t(() => ch2.port1.postMessage(1, [ch2.port1]));
+  t(() => ch2.port1.postMessage(() => 1));
+  // close すると届かない
+  ch2.port1.close();
+  ch2.port2.onmessage = () => log("should not arrive");
+  ch2.port1.postMessage("x");
+  await wait(5);
+
+  // window.postMessage
+  var wm = [];
+  var onm = (e) => { wm.push(JSON.stringify(e.data) + " " + e.origin + " " + (e.source === window) + " " + e.ports.length); };
+  window.addEventListener("message", onm);
+  postMessage({ p: 1 }, "*");
+  window.postMessage("slash", "/");
+  window.postMessage("opts", { targetOrigin: "http://test" });
+  window.postMessage("other", "http://other.example");
+  window.postMessage("port", "*", [new MessageChannel().port1]);
+  t(() => window.postMessage("x", "nope"));
+  wm.push("sync");
+  await wait(5);
+  log(wm.join(" / "));
+  window.removeEventListener("message", onm);
+  window.onmessage = (e) => log("onmessage", e.data);
+  postMessage("via on");
+  await wait(5);
+  window.onmessage = null;
+
+  // BroadcastChannel
+  var b1 = new BroadcastChannel("ch"), b2 = new BroadcastChannel("ch"), b3 = new BroadcastChannel("other");
+  b1.onmessage = (e) => log("b1 got", e.data);
+  b2.onmessage = (e) => log("b2 got", JSON.stringify(e.data), e.origin, e.target === b2);
+  b3.onmessage = (e) => log("b3 got", e.data);
+  b1.postMessage({ hi: 1 });
+  await wait(5);
+  var b4 = new BroadcastChannel("ch");
+  b4.addEventListener("message", (e) => log("b4 got", e.data));
+  b2.postMessage("from b2");
+  b4.close();
+  await wait(5);
+  t(() => [b1.name, Object.prototype.toString.call(b1)].join());
+  t(() => b4.postMessage(1));
+  b1.close(); b2.close(); b3.close();
+
+  // URL.createObjectURL
+  var blob = new Blob(["abc"], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  t(() => /^blob:http:\/\/test\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(url));
+  var any = { kind: "media source" };
+  var url2 = URL.createObjectURL(any);
+  t(() => [url !== url2, url2.startsWith("blob:")].join());
+  log("blob fetch", await (await fetch(url)).text());
+  try { await fetch(url2); } catch (e) { log("non-blob fetch", e.name); }
+  URL.revokeObjectURL(url);
+  try { await fetch(url); } catch (e) { log("revoked", e.name); }
+
+  // FileReader
+  var file = new File(["héllo"], "a.txt", { type: "text/plain" });
+  async function read(how, arg, blob) {
+    var fr = new FileReader(), ev = [];
+    ["loadstart", "progress", "load", "abort", "error", "loadend"].forEach((n) => fr.addEventListener(n, (e) => ev.push(n + ":" + fr.readyState + ":" + e.loaded + "/" + e.total)));
+    var p = new Promise((r) => (fr.onloadend = r));
+    fr[how](blob || file, arg);
+    var s0 = fr.readyState + ":" + fr.result;
+    await p;
+    var r = fr.result;
+    log(how, s0, ev.join(" "), r instanceof ArrayBuffer ? "AB" + r.byteLength + ":" + new Uint8Array(r).join() : JSON.stringify(r));
+  }
+  await read("readAsText");
+  await read("readAsText", "windows-1252");
+  await read("readAsArrayBuffer");
+  await read("readAsDataURL");
+  await read("readAsDataURL", undefined, new Blob([new Uint8Array([0, 255])]));
+  await read("readAsBinaryString");
+  await read("readAsText", undefined, new Blob([]));
+  var fr = new FileReader();
+  fr.onabort = (e) => log("abort event", fr.readyState, fr.result);
+  fr.onload = () => log("load after abort?");
+  fr.readAsText(file);
+  t(() => fr.readAsText(file));
+  fr.abort();
+  await wait(5);
+  t(() => new FileReader().readAsText("str"));
+  t(() => [FileReader.EMPTY, FileReader.LOADING, FileReader.DONE, new FileReader().readyState, new FileReader().result].join());
+
+  // performance
+  var m = performance.mark("m1");
+  await wait(20);
+  performance.mark("m2", { detail: { x: 1 } });
+  var me = performance.measure("m1-m2", "m1", "m2");
+  t(() => [m instanceof PerformanceMark, m instanceof PerformanceEntry, m.entryType, m.name, m.duration, me.entryType, Math.round(me.duration), JSON.stringify(m.toJSON())].join("|"));
+  t(() => [performance.getEntriesByType("mark").length, performance.getEntriesByName("m2")[0].detail.x, performance.getEntriesByType("resource").length, performance.getEntries().length].join());
+  t(() => performance.measure("x", "nomark"));
+  t(() => Math.round(performance.measure("o", { start: "m1", duration: 7 }).duration));
+  performance.clearMarks("m1");
+  t(() => performance.getEntriesByType("mark").map((e) => e.name).join());
+  performance.clearMarks(); performance.clearMeasures();
+  t(() => performance.getEntries().length);
+  t(() => [typeof performance.timing.navigationStart, performance.navigation.type, typeof PerformanceObserver, PerformanceObserver.supportedEntryTypes.join()].join());
+  t(() => { var po = new PerformanceObserver(() => {}); po.observe({ type: "mark" }); po.disconnect(); return po.takeRecords().length; });
+}
+main().then(() => log("done"), (e) => log("ERR", e, e && e.stack));
+</script>

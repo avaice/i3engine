@@ -1,0 +1,6 @@
+ x|_x|-x|10|9|a|A|b|B|e|é|z|Z
+a2,a9,a10
+-1 | 0 | 1 | 0 | 0
+abc|ABC|αβγ|яблоко|カタ|ひら|漢字
+ı | İ | i
+{"locale":"en-US","usage":"sort","sensitivity":"variant","ignorePunctuation":false,"collation":"default","numeric":false,"caseFirst":"false"}

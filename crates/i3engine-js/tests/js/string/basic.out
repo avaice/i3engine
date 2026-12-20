@@ -1,0 +1,70 @@
+"c"
+undefined
+"b"
+98
+NaN
+128512
+4
+"Hi"
+2
+"AB"
+"Invalid code point -1"
+"a\n1b"
+"abcd1"
+2
+5
+4
+1
+0
+3
+true
+true
+true
+true
+"First argument to String.prototype.includes must not be a regular expression"
+"bcde"
+"ef"
+"bcd"
+"de"
+"x y|"
+"x |"
+"  x|"
+"005"
+"5aba"
+"ababab"
+""
+"RangeError: Invalid count value: -1"
+"àbc"
+"ÀBC"
+"STRASSE"
+"Ÿ"
+"ας"
+2
+["a","b","c"]
+["a","b","c"]
+["abc"]
+[]
+[""]
+["a","b"]
+["","a",""]
+["",""]
+"a,,b"
+"a[a|c|$]c"
+"a-b-"
+"-a-b-c-"
+"ab1abcc"
+-1
+-1
+0
+false
+true
+"abc"
+"RangeError"
+3
+"object"
+"string"
+"Symbol(q)"
+"abc"
+"z"
+3
+"b"

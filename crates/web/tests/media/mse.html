@@ -1,0 +1,72 @@
+<!doctype html>
+<html><body><video id="v"></video>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function r(tr) { var s = []; for (var i = 0; i < tr.length; i++) s.push(tr.start(i).toFixed(2) + "-" + tr.end(i).toFixed(2)); return "[" + s.join(",") + "]"; }
+var v = document.getElementById("v");
+var base = "http://testdata/";
+log("api", typeof MediaSource, typeof SourceBuffer, typeof v.canPlayType, v.paused, v.readyState, v.networkState, String(v.duration), v.error, v.buffered.length);
+log("canPlayType", JSON.stringify(v.canPlayType('video/mp4; codecs="avc1.64001e"')), JSON.stringify(v.canPlayType('video/webm; codecs="vp9"')), JSON.stringify(v.canPlayType('audio/mp4; codecs="mp4a.40.2"')));
+log("isTypeSupported", MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d401e"'), MediaSource.isTypeSupported('video/webm; codecs="vp09.00.10.08"'), MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'));
+var ms = new MediaSource();
+log("closed", ms.readyState, String(ms.duration), ms.sourceBuffers.length);
+try { ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"'); } catch (e) { log("add while closed:", e.name); }
+var seen = {};
+["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing", "pause", "waiting", "seeking", "seeked", "ended", "emptied", "error", "resize"].forEach(function (n) {
+  v.addEventListener(n, function () {
+    if (seen[n]) return; seen[n] = 1;
+    log("video:" + n, "t=" + v.currentTime.toFixed(1), "rs=" + v.readyState, "paused=" + v.paused, v.videoWidth + "x" + v.videoHeight, "dur=" + (isNaN(v.duration) ? "NaN" : v.duration.toFixed(2)));
+  });
+});
+function get(name) { return fetch(base + name).then(function (x) { return x.arrayBuffer(); }); }
+function append(sb, buf) {
+  return new Promise(function (ok, ng) {
+    sb.addEventListener("updateend", function f() { sb.removeEventListener("updateend", f); ok(); });
+    sb.addEventListener("error", function () { ng(new Error("append error")); });
+    sb.appendBuffer(buf);
+  });
+}
+ms.addEventListener("sourceopen", function () {
+  log("sourceopen", ms.readyState, v.networkState, v.currentSrc.slice(0, 5));
+  var vb = ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+  var ab = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+  log("buffers", ms.sourceBuffers.length, ms.sourceBuffers[0] === vb, ms.activeSourceBuffers.length, vb.updating, vb.mode, vb.timestampOffset, vb.appendWindowEnd);
+  vb.addEventListener("updatestart", function f() { vb.removeEventListener("updatestart", f); log("updatestart", vb.updating); });
+  get("frag_video_init.mp4").then(function (b) {
+    var p = append(vb, b);
+    log("after appendBuffer: updating", vb.updating);
+    try { vb.appendBuffer(b); } catch (e) { log("append while updating:", e.name); }
+    return p;
+  }).then(function () { return get("frag_audio_init.mp4"); }).then(function (b) { return append(ab, b); })
+    .then(function () { log("init done", "rs=" + v.readyState, "dur=" + ms.duration); return get("frag_video_seg_001.m4s"); })
+    .then(function (b) { return append(vb, new Uint8Array(b)); })
+    .then(function () { return get("frag_audio_seg_001.m4s"); }).then(function (b) { return append(ab, b); })
+    .then(function () {
+      log("seg1", "video", r(vb.buffered), "audio", r(ab.buffered), "element", r(v.buffered), "seekable", r(v.seekable));
+      return v.play();
+    })
+    .then(function () { log("play() resolved", v.paused); return get("frag_video_seg_002.m4s"); })
+    .then(function (b) { return append(vb, b); })
+    .then(function () { return get("frag_audio_seg_002.m4s"); }).then(function (b) { return append(ab, b); })
+    .then(function () { return get("frag_video_seg_003.m4s"); }).then(function (b) { return append(vb, b); })
+    .then(function () { return get("frag_audio_seg_003.m4s"); }).then(function (b) { return append(ab, b); })
+    .then(function () { return get("frag_audio_seg_004.m4s"); }).then(function (b) { return append(ab, b); })
+    .then(function () {
+      log("all appended", r(v.buffered));
+      ms.endOfStream();
+      log("ended state", ms.readyState, "dur=" + ms.duration.toFixed(2));
+    })
+    .catch(function (e) { log("FAILED", e && e.name, e && e.message); });
+});
+ms.addEventListener("sourceended", function () { log("sourceended"); });
+ms.addEventListener("sourceclose", function () { log("sourceclose", ms.readyState, ms.sourceBuffers.length); });
+v.addEventListener("ended", function () {
+  var q = v.getVideoPlaybackQuality();
+  log("at end", "t=" + v.currentTime.toFixed(2), "ended=" + v.ended, "frames>0", q.totalVideoFrames > 0, "dropped", q.droppedVideoFrames);
+  v.removeAttribute("src");
+  v.load();
+  log("after unload", v.readyState, v.networkState, String(v.duration), ms.readyState);
+});
+v.src = URL.createObjectURL(ms);
+log("after src", v.src.slice(0, 5), ms.readyState, v.networkState);
+</script></body></html>

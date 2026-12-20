@@ -1,0 +1,22 @@
+TypeError: Constructor Map requires 'new'
+TypeError: Constructor Set requires 'new'
+TypeError: Constructor WeakMap requires 'new'
+TypeError: Constructor WeakSet requires 'new'
+TypeError: Constructor WeakRef requires 'new'
+TypeError: Constructor FinalizationRegistry requires 'new'
+TypeError: Method Map.prototype.get called on incompatible receiver #<Object>
+TypeError: Method Map.prototype.get called on incompatible receiver 1
+TypeError: Method Set.prototype.add called on incompatible receiver undefined
+TypeError: Iterator value 1 is not an entry object
+TypeError: Iterator value x is not an entry object
+TypeError: undefined is not a function
+TypeError: 1 is not a function
+TypeError: Invalid value used as weak map key
+TypeError: Invalid value used in weak set
+TypeError: WeakRef: invalid target
+TypeError: Method WeakMap.prototype.get called on incompatible receiver #<WeakMap>
+TypeError: FinalizationRegistry: cleanup must be callable
+TypeError: FinalizationRegistry.prototype.register: target and holdings must not be same
+TypeError: FinalizationRegistry.prototype.register: invalid target
+TypeError: Invalid unregisterToken ('1')
+TypeError: 1 is not a function

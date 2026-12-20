@@ -1,0 +1,8 @@
+<!doctype html>
+<script>
+  // 引数が undefined のタイマーが残っているときの GC が終わる
+  setTimeout(() => console.log("timer"), 0, undefined, null, true, 1);
+  let n = 0;
+  for (let i = 0; i < 300000; i++) n += [i, i].length;
+  console.log(n);
+</script>

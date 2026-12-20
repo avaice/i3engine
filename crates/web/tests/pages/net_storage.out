@@ -1,0 +1,21 @@
+true,[object Storage],function,true
+TypeError: TypeError: Illegal constructor
+1|1|1|seed||
+5|1|2|string|[object Object]|null
+prop|prop|five|five|true|false|
+5,seed,a,b,c,d,e
+{"5":"five","seed":"1","a":"1","b":"2","c":"[object Object]","d":"null","e":"prop"}
+seed,a,b,c,d,e,5
+5|||false
+function|shadow|7|L
+QuotaExceededError: QuotaExceededError: Failed to execute 'setItem' on 'Storage': Setting the value of 'big' exceeded the quota.
+null
+TypeError: TypeError: Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present.
+TypeError: TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required, but only 1 present.
+TypeError: TypeError: Illegal invocation
+2|1|v2||
+0
+[saved http://test] seed=1&a=1&b=2&c=[object Object]&d=null
+--- later
+0
+[saved http://test] 

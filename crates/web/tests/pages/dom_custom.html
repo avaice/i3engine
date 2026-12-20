@@ -1,0 +1,133 @@
+<!doctype html>
+<html><head><title>custom</title></head><body>
+<x-a id="p1" a="1"><x-a id="p2"></x-a></x-a>
+<x-later id="later"></x-later>
+<div id="box"></div>
+<template id="t"><x-a id="t1"></x-a></template>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+function who(el) { return el.id || el.localName; }
+window.addEventListener("error", function (e) { log("error:", e.message); e.preventDefault(); });
+
+log(typeof customElements, customElements instanceof CustomElementRegistry, Object.prototype.toString.call(customElements), typeof CustomElementRegistry);
+log(err(function () { new CustomElementRegistry(); }), err(function () { new HTMLElement(); }), err(function () { HTMLElement(); }));
+log(document.getElementById("p1") instanceof HTMLElement, document.querySelectorAll(":defined").length > 0, document.querySelector("x-a:not(:defined)").id);
+
+class XA extends HTMLElement {
+  static get observedAttributes() { log("  observedAttributes read"); return ["a", "b"]; }
+  constructor() { super(); log("  ctor", who(this), this.isConnected); this.made = true; }
+  connectedCallback() { log("  connected", who(this)); }
+  disconnectedCallback() { log("  disconnected", who(this)); }
+  attributeChangedCallback(n, o, v, ns) { log("  attr", who(this), n, o, v, ns); }
+}
+log("-- define (upgrades in document order)");
+customElements.define("x-a", XA);
+log(customElements.get("x-a") === XA, customElements.getName(XA), customElements.get("x-none"), customElements.getName(function () {}));
+var p1 = document.getElementById("p1");
+log(p1 instanceof XA, p1.made, Object.getPrototypeOf(p1) === XA.prototype, p1.matches(":defined"), document.querySelectorAll("x-a:not(:defined)").length);
+
+log("-- define errors");
+log(err(function () { customElements.define("x-a", class extends HTMLElement {}); }),
+    err(function () { customElements.define("x-b", XA); }),
+    err(function () { customElements.define("nodash", class extends HTMLElement {}); }),
+    err(function () { customElements.define("X-up", class extends HTMLElement {}); }),
+    err(function () { customElements.define("font-face", class extends HTMLElement {}); }),
+    err(function () { customElements.define("x-c", function () {}.bind()); }),
+    err(function () { customElements.define("x-d", 1); }),
+    err(function () { var C = class extends HTMLElement {}; C.prototype.connectedCallback = 1; customElements.define("x-e", C); }));
+
+log("-- createElement / attributes / connect");
+var e = document.createElement("x-a");
+log(e instanceof XA, e.localName, e.tagName, e.parentNode);
+e.setAttribute("a", "2");
+e.setAttribute("c", "x");
+e.setAttribute("a", "2");
+e.id = "e";
+e.removeAttribute("a");
+e.removeAttribute("a");
+e.toggleAttribute("b");
+document.body.appendChild(e);
+log("moving");
+document.getElementById("box").appendChild(e);
+e.remove();
+log("-- new XA()");
+var n = new XA();
+log(n.localName, n instanceof XA, document.createElement("X-A") instanceof XA);
+
+log("-- reactions run after the whole operation");
+var seen = [];
+class XB extends HTMLElement {
+  connectedCallback() { seen.push(this.id + ":" + (this.nextSibling ? this.nextSibling.id : "-")); }
+}
+customElements.define("x-b", XB);
+var b1 = document.createElement("x-b"); b1.id = "b1";
+var b2 = document.createElement("x-b"); b2.id = "b2";
+document.body.append(b1, b2);
+log(seen.join());
+
+log("-- nested reactions");
+class XOuter extends HTMLElement {
+  connectedCallback() {
+    log("  outer connected start");
+    var inner = document.createElement("x-a"); inner.id = "inner";
+    this.appendChild(inner);
+    log("  outer connected end");
+  }
+}
+customElements.define("x-outer", XOuter);
+document.body.appendChild(document.createElement("x-outer"));
+
+log("-- innerHTML (connected)");
+var box = document.getElementById("box");
+box.innerHTML = '<x-a id="i1" b="7"><x-a id="i2"></x-a></x-a>';
+log("-- innerHTML (detached) then connect");
+var d = document.createElement("div");
+d.innerHTML = '<x-a id="d1"></x-a>';
+log(d.firstChild instanceof XA, d.firstChild.matches(":defined"));
+box.appendChild(d);
+log(d.firstChild instanceof XA);
+log("-- replaced by innerHTML");
+box.innerHTML = "";
+log("-- cloneNode / importNode / template");
+var c = p1.cloneNode(true);
+log(c instanceof XA, c.firstChild instanceof XA, c.isConnected);
+var t = document.getElementById("t");
+log(t.content.firstChild instanceof XA);
+var tc = t.content.cloneNode(true);
+log(tc.firstChild instanceof XA);
+var ti = document.importNode(t.content, true);
+log(ti.firstChild instanceof XA);
+log("-- customElements.upgrade");
+var u = document.createElement("div");
+u.innerHTML = '<x-a id="u1"></x-a>';
+customElements.upgrade(u);
+log(u.firstChild instanceof XA);
+
+log("-- whenDefined");
+customElements.whenDefined("x-later").then(function (C) { log("whenDefined x-later", C === XLater, document.getElementById("later") instanceof XLater); });
+customElements.whenDefined("x-a").then(function (C) { log("whenDefined x-a", C === XA); });
+customElements.whenDefined("bad").catch(function (e) { log("whenDefined bad", e.name); });
+log(customElements.whenDefined("x-later") === customElements.whenDefined("x-later"));
+class XLater extends HTMLElement { constructor() { super(); log("  ctor later"); } }
+customElements.define("x-later", XLater);
+log(document.getElementById("later").matches(":defined"));
+
+log("-- failures");
+class XBad extends HTMLElement { constructor() { super(); throw new Error("boom"); } }
+customElements.define("x-bad", XBad);
+var bad = document.createElement("x-bad");
+log(bad instanceof HTMLUnknownElement, bad.localName, bad.matches(":defined"));
+class XOther extends HTMLElement { constructor() { super(); return {}; } }
+customElements.define("x-other", XOther);
+box.innerHTML = "<x-other></x-other>";
+log(box.firstChild instanceof XOther, box.firstChild.matches(":defined"));
+class XTwice extends HTMLElement {
+  constructor() { super(); try { log("  again", Reflect.construct(HTMLElement, [], XTwice) === this); } catch (e) { log("  again", e.name); } }
+}
+customElements.define("x-twice", XTwice);
+box.innerHTML = "<x-twice></x-twice>";
+log(box.firstChild instanceof XTwice, document.createElement("x-twice") instanceof XTwice);
+log("-- script end");
+</script>
+</body></html>

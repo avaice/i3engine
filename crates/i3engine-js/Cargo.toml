@@ -1,0 +1,24 @@
+[package]
+name = "i3engine-js"
+version = "0.1.0"
+edition = "2024"
+
+# Kingy のブラウザの JavaScript エンジン。256MB の機械で X や YouTube を動かすため、メモリの密度を最優先する
+[dependencies]
+jsparse = { path = "../jsparse" }
+libm = "0.2"
+regexp = { path = "../regexp" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+
+# テストを回すときに使う（--profile fast）。変更後の再ビルドが短い
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 256
+incremental = true

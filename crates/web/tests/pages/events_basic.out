@@ -1,0 +1,29 @@
+true
+win-capture:1:w
+doc-capture:1:#document
+outer-capture:1:outer
+btn-capture:2:T
+btn-bubble:2:T
+btn-bubble2:2:T
+outer-bubble:3:outer
+doc-bubble:3:#document
+win-bubble:3:w
+0 null true false false 0
+win-capture:1:w,doc-capture:1:#document,outer-capture:1:outer,btn-capture:2:T,btn-bubble:2:T,btn-bubble2:2:T
+f1,f3,once
+f1,f3,f4
+a
+inner,inner2
+false true false
+true false passive:false
+true false
+handleEvent:true:h
+handleEvent:true:h,true
+[error] Uncaught Error: boom
+after throw
+TypeError Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.
+TypeError Failed to execute 'addEventListener' on 'EventTarget': 2 arguments required, but only 1 present.
+TypeError Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.
+TypeError Failed to construct 'Event': Please use the 'new' operator, this DOM object constructor cannot be called as a function.
+TypeError Failed to construct 'Event': 1 argument required, but only 0 present.
+InvalidStateError Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.

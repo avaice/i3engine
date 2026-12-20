@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<div id="a"></div>
+<script>
+const el = document.getElementById('a');
+const log = (...x) => console.log(...x);
+log(typeof el.animate, typeof Animation, typeof KeyframeEffect, typeof document.timeline.currentTime);
+const an = el.animate([{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(.4)', opacity: 0 }], { duration: 150, easing: 'ease-in', fill: 'forwards', id: 'x' });
+log(an.playState, an.id, an.effect.target === el, an.effect.getTiming().duration, an.effect.getTiming().fill, an.pending);
+log(JSON.stringify(an.effect.getKeyframes()));
+log(el.getAnimations().length, document.getAnimations().length, an instanceof EventTarget, String(an));
+an.onfinish = (e) => log('onfinish', e.type, e.currentTime, e instanceof AnimationPlaybackEvent, an.playState, an.currentTime, document.getAnimations().length);
+an.finished.then((x) => { log('finished', x === an); });
+const b = el.animate({ opacity: [0, 1], offset: [0, 1] }, 1000);
+log(JSON.stringify(b.effect.getKeyframes()));
+b.finished.then(() => log('b finished'), (e) => log('b rejected', e.name));
+b.addEventListener('cancel', (e) => log('cancel', e.type, b.playState, b.currentTime));
+b.cancel();
+const c = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1000, iterations: Infinity });
+log(c.playState, c.effect.getComputedTiming().endTime);
+try { c.finish(); } catch (e) { log(e.name); }
+c.pause(); log(c.playState); c.cancel(); log(c.playState);
+const d = el.animate([{ opacity: 0 }, { opacity: 1 }], 500);
+d.finish(); log(d.playState, d.currentTime);
+d.play(); log(d.playState, d.currentTime);
+d.reverse(); log(d.playbackRate, d.playState);
+d.cancel();
+const e2 = new Animation(new KeyframeEffect(el, null, 20));
+log(e2.playState, e2.currentTime); e2.play(); log(e2.playState);
+e2.onfinish = () => log('e2 finish', e2.currentTime);
+</script>

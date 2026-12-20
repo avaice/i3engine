@@ -1,0 +1,31 @@
+<!doctype html>
+<html><body>
+<div id="d" data-foo-bar="1" data-x="2" class="c" data-="e" data-Upper="u"></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var d = document.getElementById("d"), ds = d.dataset;
+log(ds instanceof DOMStringMap, ds === d.dataset, ds.fooBar, ds.x, ds.missing, "fooBar" in ds, "nope" in ds);
+log(Object.keys(ds).join());
+ds.newKey = "v"; log(d.getAttribute("data-new-key"));
+ds.num = 5; log(d.getAttribute("data-num"), typeof ds.num);
+delete ds.x; log(d.hasAttribute("data-x"), ds.x);
+log(err(function () { ds["a-b"] = 1; }));
+d.setAttribute("data-a-b-c", "z"); log(ds.aBC);
+var json = JSON.stringify(ds); log(json);
+for (var k in ds) if (k === "fooBar") log("in loop", k);
+var at = d.attributes;
+log(at instanceof NamedNodeMap, at === d.attributes, at.length, at[0].name, at[0].value, at.item(1).name, at.item(99), at.getNamedItem("class").value, at.class.value, at.getNamedItem("zz"));
+var a0 = at.getNamedItem("class");
+log(a0 instanceof Attr, a0.nodeType, a0.ownerElement === d, a0.nodeName, a0.localName, a0.specified, a0 === d.getAttributeNode("class"), a0 === at[1]);
+a0.value = "c2"; log(d.className);
+d.className = "c3"; log(a0.value);
+var removed = at.removeNamedItem("class"); log(removed === a0, removed.value, removed.ownerElement, d.hasAttribute("class"));
+log(err(function () { at.removeNamedItem("class"); }));
+var na = document.createAttribute("Title"); na.value = "tt"; log(na.name, na.ownerElement);
+log(d.setAttributeNode(na), d.title, na.ownerElement === d);
+var old = d.setAttributeNode(document.createAttribute("title")); log(old === na, d.title === "", na.ownerElement);
+log(Array.prototype.map.call(d.attributes, function (a) { return a.name; }).join());
+var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.dataset.k = "1"; log(svg.getAttribute("data-k"));
+</script>
+</body></html>

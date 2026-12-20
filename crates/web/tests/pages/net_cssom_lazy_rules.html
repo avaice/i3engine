@@ -1,0 +1,26 @@
+<!doctype html>
+<link id="l" rel="stylesheet" href="data:text/css,@namespace svg url(http://www.w3.org/2000/svg);p{color:red}svg|a{color:blue}">
+<style id="s">a { margin: 0 } b { margin: 1px }</style>
+<script>
+  onload = () => {
+    // 規則は読まれるまで解析しない。同じシートを返し、読めば中身がある
+    const sheet = l.sheet;
+    console.log(sheet === document.styleSheets[0], document.styleSheets.length, sheet.ownerNode === l, sheet.disabled);
+    console.log(Array.from(sheet.cssRules, (r) => r.cssText).join(" | "));
+    // はじめての操作が追加や削除でも、元の規則が残る
+    s.sheet.insertRule("i { margin: 2px }", 2);
+    s.sheet.deleteRule(0);
+    console.log(Array.from(s.sheet.cssRules, (r) => r.cssText).join(" | "));
+
+    const c = new CSSStyleSheet();
+    c.replaceSync("a { color: red }");
+    c.replaceSync("b { color: red } i { color: red }");
+    const rules = c.cssRules, old = rules[0];
+    console.log(rules.length, old.parentStyleSheet === c);
+    // 渡してある cssRules も新しい中身になる
+    c.replaceSync("u { color: red }");
+    console.log(rules === c.cssRules, rules.length, rules[0].cssText, old.parentStyleSheet);
+    c.replaceSync("");
+    console.log(rules.length);
+  };
+</script>

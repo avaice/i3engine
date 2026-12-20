@@ -1,0 +1,31 @@
+200 true OK http://test/hello.txt basic false false text/plain yes false
+"Hello, world!\nline two\n" true
+TypeError Failed to execute 'text' on 'Response': body stream already read
+http://test/data.json {"a":1,"b":[true,null,"x"]}
+23 true
+23 text/plain true
+true
+404 false not found
+204 null ""
+http://test/hello.txt true 23
+POST /echo?x=1 SameOrigin payload bar text/plain
+PUT Include {"a":1}
+a=1+2&b=%C3%A9 application/x-www-form-urlencoded;charset=UTF-8
+hi undefined
+multipart/form-data; boundary=B
+----B|Content-Disposition: form-data; name="k"||v|----B|Content-Disposition: form-data; name="f"; filename="a.txt"|Content-Type: text/x||file!|----B--|
+viaReq Omit
+TypeError Failed to fetch
+TypeError Failed to fetch
+TypeError Failed to fetch
+TypeError Failed to execute 'fetch' on 'Window': Request with GET/HEAD method cannot have body.
+TypeError network error
+Hi text/plain
+a b
+true blobby text/b
+TypeError
+srv=1
+srv=1; x=2
+""
+function true
+done

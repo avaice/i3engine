@@ -1,0 +1,24 @@
+headers at 0 true false false
+true false
+chunk 1 true "chunk0\n"
+chunk 2 true "chunk1\n"
+chunk 3 true "chunk2\n"
+chunk 4 true "chunk3\n"
+chunk 5 true "chunk4\n"
+done at 6 undefined
+true
+TypeError Failed to execute 'text' on 'Response': body stream already read
+cancelled 7
+{"done":true}
+total 35 13
+6 19
+TypeError Failed to execute 'text' on 'Response': body stream is locked
+TypeError
+true 23
+s0,s1,s2
+err boom
+closed boom
+from stream
+blob stream
+[object ReadableStream] function
+done

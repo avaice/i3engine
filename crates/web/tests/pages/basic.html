@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><title> Hello   World </title></head>
+<body>
+<div id="main" class="box big"><p>One <b>two</b></p><span>three</span><!-- c --></div>
+<script>
+console.log(document.title, document.nodeType, document.documentElement.tagName);
+var m = document.getElementById("main");
+console.log(m.tagName, m.className, m.id, m.getAttribute("CLASS"), m.hasAttribute("x"));
+console.log(m.textContent, m.childNodes.length, m.children.length, m.firstChild.nodeName, m.lastChild.nodeName);
+console.log(m === document.getElementById("main"), m.parentNode === document.body, m.isConnected);
+console.log(Object.prototype.toString.call(m), m instanceof HTMLDivElement, m instanceof Element, m instanceof Node, m instanceof EventTarget);
+console.log(String(document.body.constructor === HTMLBodyElement), typeof window, window === globalThis, self === window);
+m.expando = 42;
+try { HTMLElement() } catch (e) { console.log(e.constructor.name, e.message) }
+try { Object.getOwnPropertyDescriptor(Node.prototype, "firstChild").get.call({}) } catch (e) { console.log(e.message) }
+var order = [];
+setTimeout(function () { order.push("b"); }, 20);
+setTimeout(function () { order.push("a"); }, 10);
+var n = 0, iv = setInterval(function () { order.push("i" + (++n)); if (n === 3) clearInterval(iv); }, 5);
+requestAnimationFrame(function (t) { order.push("raf:" + (typeof t)); });
+Promise.resolve().then(function () { order.push("micro"); });
+setTimeout(function () { console.log(order.join(","), document.getElementById("main").expando, performance.now() >= 50); }, 50);
+</script>
+</body></html>

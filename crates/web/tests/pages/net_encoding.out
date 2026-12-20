@@ -1,0 +1,30 @@
+utf-8 97,226,130,172,240,159,152,128
+0 0
+{"read":2,"written":4}97,226,130,172,0
+{"read":0,"written":0}
+239,191,189,120
+utf-8falsefalse
+€a
+1
+2
+"a�b�"
+TypeError: Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid for encoding utf-8
+utf-8utf-16lewindows-1252windows-1252
+shift_jis
+TypeError: Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.
+hi
+|€|
+["","�"]
+a€😀
+fffd
+€éAŸ
+ABC
+xy
+|YQ==|YWI=|YWJj|//4=
+DOMException: Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.
+aaabc
+DOMException: Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded.
+DOMException: Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded.
+a
+2
+[object TextEncoder][object TextDecoder]

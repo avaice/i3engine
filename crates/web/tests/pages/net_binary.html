@@ -1,0 +1,114 @@
+<script>
+var log = (...a) => console.log(...a);
+var N = 8 * 1024 * 1024;
+// (i*7+3)&255 の並びか
+function check(u8, off) {
+  off = off || 0;
+  for (var i = 0; i < u8.length; i += 4093) if (u8[i] !== (((off + i) * 7 + 3) & 255)) return "bad@" + (off + i);
+  return u8.length ? (u8[u8.length - 1] === (((off + u8.length - 1) * 7 + 3) & 255) ? "ok" : "bad@end") : "ok";
+}
+function xhr(url, type, setup) {
+  return new Promise((res) => {
+    var x = new XMLHttpRequest();
+    x.open("GET", url);
+    x.responseType = type;
+    var prog = 0, rsc = [];
+    x.onprogress = () => prog++;
+    x.onreadystatechange = () => { if (rsc[rsc.length - 1] !== x.readyState) rsc.push(x.readyState); };
+    if (setup) setup(x);
+    x.onloadend = (e) => res([x, prog, rsc.join(""), e.loaded, e.total, e.lengthComputable]);
+    x.send();
+  });
+}
+async function main() {
+  // XHR arraybuffer（Content-Length あり / なし）
+  var [x, prog, rsc, loaded, total, lc] = await xhr("/bin?n=" + N, "arraybuffer");
+  var ab = x.response;
+  log("ab", ab instanceof ArrayBuffer, ab.byteLength, check(new Uint8Array(ab)), x.response === ab, prog > 1, rsc, loaded, total, lc);
+  ab = null; x = null;
+  [x, prog, rsc, loaded, total, lc] = await xhr("/bin?nolen&n=" + (N + 5), "arraybuffer");
+  log("ab nolen", x.response.byteLength, check(new Uint8Array(x.response)), loaded, total, lc);
+  // 届いている途中の response は null、LOADING では responseType を変えられない
+  [x] = await xhr("/bin?n=200000", "arraybuffer", (x) => {
+    x.addEventListener("progress", () => {
+      if (x.__seen) return;
+      x.__seen = 1;
+      log("loading", x.readyState, x.response);
+      try { x.responseType = "text"; } catch (e) { log(e.name, e.message); }
+    });
+  });
+  // blob / json / text
+  [x] = await xhr("/bin?n=100000", "blob");
+  var b = x.response;
+  log("blob", b instanceof Blob, b.size, b.type, x.response === b, check(new Uint8Array(await b.arrayBuffer())));
+  [x] = await xhr("/data.json", "json");
+  log("json", JSON.stringify(x.response), x.response === x.response);
+  [x] = await xhr("/hello.txt", "json");
+  log("json bad", x.response);
+  [x] = await xhr("/hello.txt", "document");
+  log("document", x.response, x.responseXML);
+  [x] = await xhr("/hello.txt", "text", (x) => x.overrideMimeType("text/plain; charset=windows-1252"));
+  log("text", JSON.stringify(x.response));
+  [x] = await xhr("/hello.txt", "blob", (x) => x.overrideMimeType("image/x-test"));
+  log("override blob", x.response.type);
+  // エラーのあとは response が null
+  [x] = await xhr("http://test/failmid", "arraybuffer");
+  log("failmid", x.status, x.readyState, x.response);
+  [x] = await xhr("http://test/failmid", "");
+  log("failmid text", JSON.stringify(x.responseText));
+  // load のあとで同じ XHR をもう一度使う
+  x = new XMLHttpRequest();
+  var n = 0;
+  await new Promise((res) => {
+    x.onload = () => {
+      log("reuse", n, x.status, x.responseText.length);
+      if (++n < 2) { x.open("GET", "/data.json"); x.send(); } else res();
+    };
+    x.open("GET", "/hello.txt"); x.send();
+  });
+  // abort のあとは UNSENT
+  x.abort();
+  log("abort after done", x.readyState, x.status, JSON.stringify(x.responseText));
+  // upload のイベント
+  x = new XMLHttpRequest();
+  x.open("POST", "/echo");
+  ["loadstart", "progress", "load", "loadend"].forEach((t) => x.upload.addEventListener(t, (e) => log("upload", t, e.loaded, e.total)));
+  await new Promise((res) => { x.onloadend = res; x.send(new Uint8Array(1000)); });
+  log("upload done", JSON.parse(x.responseText).body.length);
+
+  // fetch の本文をストリームで読む
+  var r = await fetch("/bin?n=" + N);
+  var rd = r.body.getReader(), got = 0, chunks = 0, ok = "ok";
+  for (;;) {
+    var c = await rd.read();
+    if (c.done) break;
+    if (!(c.value instanceof Uint8Array)) ok = "not u8";
+    if (check(c.value, got) !== "ok") ok = check(c.value, got);
+    got += c.value.length; chunks++;
+  }
+  log("stream", got, chunks > 100, ok, r.headers.get("content-length"));
+  r = await fetch("/bin?n=" + N);
+  ab = await r.arrayBuffer();
+  log("fetch ab", ab.byteLength, check(new Uint8Array(ab)));
+  ab = null;
+  r = await fetch("/bin?n=300000");
+  var u = await r.bytes();
+  log("fetch bytes", u instanceof Uint8Array, u.length, check(u));
+  r = await fetch("/bin?n=300000");
+  b = await r.blob();
+  log("fetch blob", b.size, b.type, check(new Uint8Array(await b.arrayBuffer())));
+  // 途中で中止
+  var ac = new AbortController();
+  r = await fetch("/bin?n=" + N, { signal: ac.signal });
+  rd = r.body.getReader();
+  await rd.read();
+  ac.abort();
+  try { for (;;) { if ((await rd.read()).done) break; } log("no error"); } catch (e) { log("aborted", e.name); }
+  // clone した応答を両方読む
+  r = await fetch("/bin?n=200000");
+  var r2 = r.clone();
+  var [a1, a2] = await Promise.all([r.arrayBuffer(), r2.arrayBuffer()]);
+  log("clone", a1.byteLength, a2.byteLength, check(new Uint8Array(a2)));
+}
+main().then(() => log("done"), (e) => log("ERR", e, e && e.stack));
+</script>

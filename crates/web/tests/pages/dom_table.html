@@ -1,0 +1,24 @@
+<table id=t></table>
+<dialog id=d></dialog>
+<output id=o for="a b">x</output>
+<script>
+const t = document.getElementById("t");
+const r = t.insertRow();
+r.insertCell().textContent = "a";
+r.insertCell();
+t.createTHead().insertRow(0);
+console.log(t.rows.length, t.tBodies.length, r.cells.length, r.rowIndex, r.sectionRowIndex, r.cells[1].cellIndex);
+t.deleteRow(-1);
+console.log(t.rows.length, t.outerHTML);
+try { t.insertRow(5); } catch (e) { console.log(e.name); }
+const d = document.getElementById("d");
+d.addEventListener("close", () => console.log("close", d.returnValue));
+d.addEventListener("toggle", e => console.log("toggle", e.oldState, e.newState));
+d.showModal();
+d.close("ok");
+console.log(d.open);
+const o = document.getElementById("o");
+console.log(o.htmlFor.length, o.htmlFor.contains("b"), o.value);
+o.value = "y";
+console.log(o.defaultValue, o.value);
+</script>

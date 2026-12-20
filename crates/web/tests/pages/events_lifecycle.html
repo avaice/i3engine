@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head>
+<script>
+console.log("head script", document.readyState);
+document.addEventListener("readystatechange", function () { console.log("rsc 1", document.readyState); });
+document.onreadystatechange = function () { console.log("onrsc", document.readyState); };
+document.addEventListener("DOMContentLoaded", function (e) { console.log("DCL doc", document.readyState, e.target === document, e.bubbles, e.isTrusted, e.eventPhase); });
+window.addEventListener("DOMContentLoaded", function (e) { console.log("DCL window", e.currentTarget === window, e.target === document, e.eventPhase); });
+window.addEventListener("load", function (e) { console.log("load window", document.readyState, e.target === document, e.currentTarget === window, e.bubbles, e.eventPhase, e.composedPath().length); });
+document.addEventListener("load", function (e) { console.log("load doc (capture only)"); }, true);
+window.addEventListener("load", function () { Promise.resolve().then(function () { console.log("microtask after load listener 1"); }); });
+window.addEventListener("load", function () { console.log("load listener 2"); });
+document.addEventListener("DOMContentLoaded", function () {
+  Promise.resolve().then(function () { console.log("microtask after DCL listener"); });
+  setTimeout(function () { console.log("timeout from DCL"); }, 0);
+});
+document.addEventListener("DOMContentLoaded", function () { console.log("DCL second listener"); });
+</script></head>
+<body>
+<script>
+console.log("body script", document.readyState);
+setTimeout(function () { console.log("timer", document.readyState); }, 0);
+</script>
+</body></html>

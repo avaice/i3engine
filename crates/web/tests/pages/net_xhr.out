@@ -1,0 +1,145 @@
+== text 0 4 4
+text readystatechange Event 1 
+text loadstart ProgressEvent 1 0/0
+text readystatechange Event 2 
+text readystatechange Event 3 
+text progress ProgressEvent 3 16/23
+text progress ProgressEvent 3 23/23
+text readystatechange Event 4 
+text load ProgressEvent 4 23/23
+text loadend ProgressEvent 4 23/23
+200 OK http://test/hello.txt "Hello, world!\nline two\n" true text/plain null
+content-length: 23|content-type: text/plain|x-test: yes|
+== json 0 4 4
+json readystatechange Event 1 
+json loadstart ProgressEvent 1 0/0
+json readystatechange Event 2 
+json readystatechange Event 3 
+json progress ProgressEvent 3 16/27
+json progress ProgressEvent 3 27/27
+json readystatechange Event 4 
+json load ProgressEvent 4 27/27
+json loadend ProgressEvent 4 27/27
+{"a":1,"b":[true,null,"x"]} json
+DOMException Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was 'json').
+== ab 0 4 4
+ab readystatechange Event 1 
+ab loadstart ProgressEvent 1 0/0
+ab readystatechange Event 2 
+ab readystatechange Event 3 
+ab progress ProgressEvent 3 16/23
+ab progress ProgressEvent 3 23/23
+ab readystatechange Event 4 
+ab load ProgressEvent 4 23/23
+ab loadend ProgressEvent 4 23/23
+23 true
+== blob 0 4 4
+blob readystatechange Event 1 
+blob loadstart ProgressEvent 1 0/0
+blob readystatechange Event 2 
+blob readystatechange Event 3 
+blob progress ProgressEvent 3 16/23
+blob progress ProgressEvent 3 23/23
+blob readystatechange Event 4 
+blob load ProgressEvent 4 23/23
+blob loadend ProgressEvent 4 23/23
+23 text/plain
+== post 0 4 4
+post readystatechange Event 1 
+post loadstart ProgressEvent 1 0/0
+post readystatechange Event 2 
+post readystatechange Event 3 
+post progress ProgressEvent 3 130/0
+post progress ProgressEvent 3 130/0
+post readystatechange Event 4 
+post load ProgressEvent 4 130/0
+post loadend ProgressEvent 4 130/0
+POST body! 1, 2 text/plain;charset=UTF-8 Include undefined
+== 404 0 4 4
+404 readystatechange Event 1 
+404 loadstart ProgressEvent 1 0/0
+404 readystatechange Event 2 
+404 readystatechange Event 3 
+404 progress ProgressEvent 3 9/0
+404 progress ProgressEvent 3 9/0
+404 readystatechange Event 4 
+404 load ProgressEvent 4 9/0
+404 loadend ProgressEvent 4 9/0
+404 not found
+== fail 0 4 4
+fail readystatechange Event 1 
+fail loadstart ProgressEvent 1 0/0
+fail readystatechange Event 4 
+fail error ProgressEvent 4 0/0
+fail loadend ProgressEvent 4 0/0
+0 4 ""
+== timeout 0 4 4
+timeout readystatechange Event 1 
+timeout loadstart ProgressEvent 1 0/0
+timeout readystatechange Event 4 
+timeout timeout ProgressEvent 4 0/0
+timeout loadend ProgressEvent 4 0/0
+0 4
+== abort 0 4 4
+abort readystatechange Event 1 
+abort loadstart ProgressEvent 1 0/0
+abort readystatechange Event 2 
+abort readystatechange Event 3 
+abort progress ProgressEvent 3 7/0
+abort readystatechange Event 3 
+abort progress ProgressEvent 3 14/0
+abort readystatechange Event 4 
+abort abort ProgressEvent 4 0/0
+abort loadend ProgressEvent 4 0/0
+0 0
+== onprops 0 4 4
+onprops readystatechange Event 1 
+onprops loadstart ProgressEvent 1 0/0
+onprops readystatechange Event 2 
+onrsc 2
+onprops readystatechange Event 3 
+onrsc 3
+onprops progress ProgressEvent 3 16/23
+onprops progress ProgressEvent 3 23/23
+onprops readystatechange Event 4 
+onrsc 4
+onprops load ProgressEvent 4 23/23
+onload 200
+onprops loadend ProgressEvent 4 23/23
+== prog 0 4 4
+prog readystatechange Event 1 
+prog loadstart ProgressEvent 1 0/0
+prog readystatechange Event 2 
+prog readystatechange Event 3 
+prog progress ProgressEvent 3 7/0
+prog readystatechange Event 3 
+prog progress ProgressEvent 3 14/0
+prog readystatechange Event 3 
+prog progress ProgressEvent 3 21/0
+prog readystatechange Event 3 
+prog progress ProgressEvent 3 28/0
+prog readystatechange Event 3 
+prog progress ProgressEvent 3 35/0
+prog progress ProgressEvent 3 35/0
+prog readystatechange Event 4 
+prog load ProgressEvent 4 35/0
+prog loadend ProgressEvent 4 35/0
+7,14,21,28,35,35
+DOMException Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.
+DOMException Failed to execute 'open' on 'XMLHttpRequest': Invalid URL
+DOMException
+DOMException
+DOMException
+[object XMLHttpRequest] true true 0 false true
+== data 0 4 4
+data readystatechange Event 1 
+data loadstart ProgressEvent 1 0/0
+data readystatechange Event 2 
+data readystatechange Event 3 
+data progress ProgressEvent 3 3/0
+data progress ProgressEvent 3 3/0
+data readystatechange Event 4 
+data load ProgressEvent 4 3/0
+data loadend ProgressEvent 4 3/0
+hey 200
+done

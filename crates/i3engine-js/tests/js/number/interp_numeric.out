@@ -1,0 +1,18 @@
+1073741823 3221225472
+-1073741824 1073741823
+0 2147483647
+0 1073741823
+0 1
+-2 0
+true false false true false true
+false true true true false false
+true false false true false true
+false true true true false false
+false true false false true true
+false true true true false false
+false true false false false false
+false true false false false false
+false true true true false false
+true false false true false true
+false true false true false true
+abababab

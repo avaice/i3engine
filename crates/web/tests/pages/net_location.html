@@ -1,0 +1,61 @@
+<script>
+var log = (...a) => console.log(...a);
+function t(f) { try { log(f()); } catch (e) { log(e.constructor.name + ': ' + e.name + ': ' + e.message); } }
+var L = location;
+t(() => [L.href, L.origin, L.protocol, L.host, L.hostname, L.port, L.pathname, L.search, L.hash, String(L), L.toString()].join("|"));
+t(() => [document.URL, document.documentURI, document.domain, document.location === L, window.location === L, L instanceof Location].join("|"));
+t(() => Object.prototype.toString.call(L) + Object.prototype.toString.call(history));
+t(() => [history.length, history.state, history.scrollRestoration].join("|"));
+window.addEventListener("hashchange", (e) => log("hashchange", e.oldURL, "->", e.newURL, location.hash));
+window.addEventListener("popstate", (e) => log("popstate", JSON.stringify(e.state), location.href));
+var steps = [
+  () => { location.hash = "a"; log("after hash", location.href, history.length); },
+  () => {
+    var st = { n: 1, d: [1, 2] };
+    history.pushState(st, "", "/p/q?x=1");
+    log("pushed", location.pathname, location.search, history.length, JSON.stringify(history.state), history.state === st);
+    history.pushState({ n: 2 }, "", "r");
+    log("pushed", location.href, history.length);
+    history.replaceState({ n: 3 }, "");
+    log("replaced", location.href, JSON.stringify(history.state), history.length);
+    history.replaceState(null, "", "#frag");
+    log("replaced", location.href);
+  },
+  () => { t(() => history.pushState({}, "", "http://other.example/")); },
+  () => { t(() => history.pushState(() => 1, "")); },
+  () => { t(() => history.pushState({})); },
+  () => { history.back(); log("back is async", location.href); },
+  () => { log("now", location.href, JSON.stringify(history.state)); history.go(-1); },
+  () => { history.forward(); },
+  () => { history.go(-10); history.go(5); log(location.href); },
+  () => { history.scrollRestoration = "manual"; history.scrollRestoration = "bad"; log(history.scrollRestoration); },
+  // 別の文書への移動はアプリに頼むだけ
+  () => {
+    location.assign("/other?a=1");
+    location.replace("rel");
+    location.href = "https://elsewhere.example/x";
+    location.search = "q=1";
+    location.pathname = "/np";
+    location = "/via-window";
+    location.reload();
+    history.go(0);
+    location.href = "javascript:void 0";
+    log("still", location.href);
+  },
+  () => { t(() => location.assign("http://[")); },
+  () => { t(() => { location.origin = "x"; return location.origin; }); },
+  // 同じ URL の hash を入れても hashchange は出ない
+  () => { location.hash = "#frag"; log("hash", history.length); location.hash = "frag"; log("same hash", history.length); },
+  () => { location.hash = ""; log("empty hash", location.href); },
+  // cookie
+  () => {
+    log(JSON.stringify(document.cookie));
+    document.cookie = "a=1";
+    document.cookie = "b=2; path=/; max-age=100";
+    document.cookie = "a=3";
+    log(document.cookie);
+  },
+];
+var i = 0;
+(function next() { if (i < steps.length) { steps[i++](); setTimeout(next, 10); } else log("done"); })();
+</script>

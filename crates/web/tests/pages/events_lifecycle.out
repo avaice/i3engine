@@ -1,0 +1,15 @@
+head script loading
+body script loading
+rsc 1 interactive
+onrsc interactive
+DCL doc interactive true true true 2
+microtask after DCL listener
+DCL second listener
+DCL window true true 3
+rsc 1 complete
+onrsc complete
+load window complete true true false 2 1
+microtask after load listener 1
+load listener 2
+timer complete
+timeout from DCL

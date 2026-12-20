@@ -1,0 +1,27 @@
+ab true 8388608 ok true true 234 8388608 8388608 true
+ab nolen 8388613 ok 8388613 0 false
+loading 3 null
+InvalidStateError Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.
+blob true 100000 application/octet-stream true ok
+json {"a":1,"b":[true,null,"x"]} true
+json bad null
+document null null
+text "Hello, world!\nline two\n"
+override blob image/x-test
+failmid 0 4 null
+failmid text ""
+reuse 0 200 23
+reuse 1 200 27
+abort after done 0 0 ""
+upload loadstart 0 1000
+upload progress 1000 1000
+upload load 1000 1000
+upload loadend 1000 1000
+upload done 1000
+stream 8388608 true ok 8388608
+fetch ab 8388608 ok
+fetch bytes true 300000 ok
+fetch blob 300000 application/octet-stream ok
+aborted AbortError
+clone 200000 200000 ok
+done

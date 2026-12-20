@@ -1,0 +1,40 @@
+hello 1 true false false true true [object CustomEvent]
+null false
+got 1 true true
+got 1 true true
+doc got 3
+true bus [object EventTarget]
+bus msg 42 true
+true 7 my
+false
+function true
+Illegal constructor
+Failed to construct 'EventTarget': Please use the 'new' operator, this DOM object constructor cannot be called as a function.
+t true false false 0 null null false number true false
+0 1 2 3 2
+true
+legacy true true
+InvalidStateError
+cust det
+10 20 10 true false 2 0 null 0 null true true
+a KeyA true 65 0 false 3
+0 100 1 true 2
+3 touch true 1 1 0
+true x
+m f.js 3 4 5
+true r
+TypeError
+TypeError
+1 https://a.example 9 null true 0
+true 5 10
+1 b
+k null v 
+opacity 0.5 true spin
+TypeError Failed to construct 'Event': The provided value is not of type 'EventInit'.
+true true MouseEvent 1
+DIV>BODY>HTML>#document>window
+0
+window capture stops
+false
+signal listener
+end

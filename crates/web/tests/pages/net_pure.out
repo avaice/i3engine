@@ -1,0 +1,95 @@
+1, 3|2|true||a=1, b=2
+[["set-cookie","a=1"],["set-cookie","b=2"],["x-a","1, 3"],["x-b","2"]]
+["a=1","b=2"]
+["set-cookie","set-cookie","x-a"]["a=1","b=2","z"]
+THROW TypeError
+THROW TypeError
+THROW TypeError
+1
+a=1,b=2
+undefined
+http://test/a?b#c|POST|text/plain;charset=UTF-8|1|false|cors|same-origin|default|follow|true
+patch,DELETE,Custom
+THROW TypeError
+THROW TypeError
+THROW TypeError
+hi|hi|true|true
+THROW TypeError
+PUT|http://test/x|1||b
+application/x-www-form-urlencoded;charset=UTF-8|a/b|
+201|true|Made|v|text/plain;charset=UTF-8|default||false|false|true
+200||
+THROW TypeError
+THROW RangeError
+THROW RangeError
+202|application/json|{"a":[1]}
+THROW TypeError
+301|http://test/x|
+THROW RangeError
+error|0|false||
+abc|abc
+true|2|true
+true|195,169
+3|text/plain
+1|" x"
+REJECT TypeError
+REJECT TypeError
+REJECT SyntaxError
+REJECT TypeError
+true|3|false|true||true
+6|text/plain|abcdef|bcde|ef|0|x/y
+|0|
+THROW TypeError
+6|6|true
+true|6
+n.txt|1|text/x|42|true|[object File]|[object Blob]
+THROW TypeError
+pulls before read 2
+read 1,2,3 3
+1
+0
+THROW TypeError
+THROW TypeError
+{"value":"a","done":false} {"done":true}
+closed resolved
+THROW TypeError
+false
+REJECT TypeError
+REJECT TypeError
+false
+source cancel why
+true
+iter 1
+iter cancel undefined
+false
+REJECT TypeError
+REJECT RangeError
+tee {"value":"x","done":false} {"value":"x","done":false}
+THROW TypeError
+THROW TypeError
+THROW TypeError
+true|1
+ws a,b,closed true
+REJECT TypeError
+false
+transform X,Y,!
+pipeTo 1,2
+REJECT RangeError
+REJECT SyntaxError
+REJECT AbortError
+tds "héllo"
+tes 195,169
+from 1,2,3
+[object WritableStream]|[object TransformStream]|function
+false|
+onabort abort true
+2|true|true|AbortError|signal is aborted without reason
+THROW AbortError
+custom
+true|r|AbortError
+true|second
+true|TimeoutError
+THROW TypeError
+[object AbortController]|[object AbortSignal]|true
+REJECT AbortError
+done

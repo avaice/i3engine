@@ -1,0 +1,31 @@
+api function function function true 0 0 NaN null 0
+canPlayType "probably" "" "probably"
+isTypeSupported true false true
+closed closed NaN 0
+add while closed: InvalidStateError
+after src blob: open 2
+sourceopen open 2 blob:
+buffers 2 true 2 false segments 0 Infinity
+video:loadstart t=0.0 rs=0 paused=true 0x0 dur=NaN
+after appendBuffer: updating true
+append while updating: InvalidStateError
+updatestart true
+video:durationchange t=0.0 rs=0 paused=true 0x0 dur=NaN
+init done rs=0 dur=Infinity
+video:loadedmetadata t=0.0 rs=1 paused=true 320x240 dur=Infinity
+seg1 video [0.00-2.00] audio [0.00-2.02] element [0.00-2.00] seekable [0.00-2.00]
+play() resolved false
+video:play t=0.0 rs=4 paused=false 320x240 dur=Infinity
+video:waiting t=0.0 rs=4 paused=false 320x240 dur=Infinity
+video:loadeddata t=0.0 rs=4 paused=false 320x240 dur=Infinity
+video:canplay t=0.0 rs=4 paused=false 320x240 dur=Infinity
+video:playing t=0.0 rs=4 paused=false 320x240 dur=Infinity
+video:canplaythrough t=0.0 rs=4 paused=false 320x240 dur=Infinity
+all appended [0.00-6.00]
+ended state ended dur=6.06
+sourceended
+video:pause t=6.1 rs=4 paused=true 320x240 dur=6.06
+video:ended t=6.1 rs=4 paused=true 320x240 dur=6.06
+at end t=6.06 ended=true frames>0 true dropped 0
+after unload 0 0 NaN closed
+sourceclose closed 0

@@ -1,0 +1,18 @@
+undefined,function,hundefined
+3 NaN function
+caught inner 13
+finally 1
+1,2,3,4 undefined undefined
+string
+finally loop 0
+finally loop 1
+finally loop 2
+ret2
+finally 2
+outer 1
+finally 3
+try
+function
+gen done
+1,2
+async x

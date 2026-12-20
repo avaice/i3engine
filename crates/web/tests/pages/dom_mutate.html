@@ -1,0 +1,195 @@
+<!doctype html>
+<html><head><title>t</title></head>
+<body>
+<div id="main" class="box big"><p>One <b>two</b></p><span>three</span><!-- c --></div>
+<ul id="list"><li class="a">1</li><li class="b">2</li><li class="a b">3</li></ul>
+<template id="tpl"><i>x</i><i>y</i></template>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name + (e instanceof DOMException ? "(DOM)" : ""); } }
+var m = document.getElementById("main"), list = document.getElementById("list");
+
+// 作る・入れる・外す
+var d = document.createElement("DIV");
+log(d.tagName, d.parentNode, d.isConnected, d.childNodes.length, d instanceof HTMLDivElement);
+var t = document.createTextNode("hi");
+log(d.appendChild(t) === t, d.firstChild === t, t.parentNode === d, d.textContent);
+var s = document.createElement("span");
+log(d.insertBefore(s, t) === s, d.firstChild === s, s.nextSibling === t, d.childNodes.length);
+d.insertBefore(s, null);
+log(d.lastChild === s, d.innerHTML);
+log(d.removeChild(t) === t, t.parentNode, d.innerHTML);
+log(err(function () { d.removeChild(t); }), err(function () { d.appendChild(d); }), err(function () { s.appendChild(d); }), err(function () { d.appendChild(null); }));
+log(err(function () { d.insertBefore(t, m); }), err(function () { document.createElement("a b"); }), err(function () { document.createElement(""); }));
+document.body.appendChild(d);
+log(d.isConnected, s.isConnected, document.body.lastChild === d, d.getRootNode() === document, t.getRootNode() === t);
+var c = document.createComment("cm");
+log(d.replaceChild(c, s) === s, d.firstChild.nodeType, d.firstChild.data, s.parentNode);
+log(err(function () { d.replaceChild(s, t); }));
+
+// フラグメント
+var f = document.createDocumentFragment();
+f.append("a", document.createElement("b"), "c");
+log(f.nodeType, f.nodeName, f.childNodes.length, f.textContent, f.children.length, f.firstElementChild.tagName);
+d.appendChild(f);
+log(f.childNodes.length, d.childNodes.length, d.innerHTML);
+
+// append / prepend / before / after / replaceWith / remove / replaceChildren
+var e = document.createElement("p");
+e.append("x");
+e.prepend(document.createElement("i"), "w");
+log(e.innerHTML, e.childElementCount);
+e.firstChild.after("A", "B");
+e.lastChild.before(document.createElement("u"));
+log(e.innerHTML);
+e.firstChild.replaceWith("I");
+log(e.innerHTML, e.firstElementChild.tagName, e.lastElementChild.tagName);
+e.firstElementChild.remove();
+log(e.innerHTML);
+e.replaceChildren("z", document.createElement("em"));
+log(e.innerHTML, e.firstChild.nextElementSibling.tagName, e.lastChild.previousElementSibling);
+e.replaceChildren();
+log(e.innerHTML === "", e.hasChildNodes());
+
+// 生きているリスト
+var kids = list.children, cn = list.childNodes, lis = list.getElementsByTagName("li"), as = document.getElementsByClassName("a");
+log(kids.length, cn.length, lis.length, as.length, kids === list.children, cn === list.childNodes);
+var li = document.createElement("li");
+li.className = "a";
+list.appendChild(li);
+log(kids.length, cn.length, lis.length, as.length, kids[3] === li, kids.item(3) === li, kids[9], kids.item(9));
+li.className = "c";
+log(as.length, lis[lis.length - 1] === li, document.getElementsByClassName("a b").length, document.getElementsByTagName("LI").length);
+li.id = "last";
+log(kids.namedItem("last") === li, kids.last === li, kids.nothing, "last" in kids, 3 in kids, 4 in kids);
+var qs = list.querySelectorAll("li");
+li.remove();
+log(qs.length, kids.length, qs[3] === li, Object.prototype.toString.call(qs), Object.prototype.toString.call(kids));
+var seen = [];
+qs.forEach(function (x, i) { seen.push(i + ":" + x.textContent); });
+log(seen.join(","), Array.from(kids).length, [].slice.call(cn).length);
+var n = 0;
+for (var x of kids) n++;
+for (var y of cn) n++;
+log(n, Object.keys(kids).join(","), Array.isArray(qs), qs instanceof NodeList, kids instanceof HTMLCollection);
+
+// セレクタ
+log(document.querySelector("#list > .b").textContent, document.querySelectorAll("li.a").length, list.querySelector("p"), document.querySelector("ul li:last-child").textContent);
+log(kids[0].matches("li.a"), kids[0].matches("ul > li:first-child"), kids[0].matches(".b"), kids[2].closest("ul") === list, kids[2].closest("li") === kids[2], kids[2].closest("table"));
+log(err(function () { document.querySelector("li["); }), err(function () { kids[0].matches(""); }));
+log(m.querySelector(":scope > span").textContent, m.querySelectorAll("*").length, document.getElementsByTagName("*").length > 10);
+
+// 属性
+var a = document.createElement("a");
+a.setAttribute("HREF", "/x");
+a.setAttribute("data-n", 5);
+log(a.getAttribute("href"), a.getAttribute("data-n"), a.hasAttribute("HREF"), a.getAttributeNames().join(","), a.hasAttributes(), a.outerHTML);
+a.removeAttribute("href");
+log(a.getAttribute("href"), a.toggleAttribute("hidden"), a.toggleAttribute("hidden"), a.toggleAttribute("x", true), a.toggleAttribute("y", false), a.outerHTML);
+log(err(function () { a.setAttribute("a b", 1); }), err(function () { a.setAttribute("", 1); }));
+a.id = "aid";
+a.className = "k1 k2";
+log(a.id, a.className, a.getAttribute("class"), a.outerHTML);
+
+// classList
+var cl = a.classList;
+log(cl.length, cl[0], cl.item(1), cl[2], cl.item(2), cl.contains("k1"), cl.contains("k"), cl === a.classList, String(cl), cl.value);
+cl.add("k3", "k1");
+cl.remove("k2", "zz");
+log(a.className, cl.toggle("k4"), cl.toggle("k4"), cl.toggle("k5", true), cl.toggle("k6", false), a.className);
+log(cl.replace("k1", "k0"), cl.replace("nope", "q"), a.className, Array.from(cl).join("|"));
+log(err(function () { cl.add(""); }), err(function () { cl.add("a b"); }), Object.prototype.toString.call(cl));
+a.className = "  p   q p ";
+log(cl.length, cl[0], cl[1], a.className === "  p   q p ");
+cl.add("r");
+log(a.className);
+var b0 = document.createElement("b");
+b0.classList.remove("x");
+log(b0.hasAttribute("class"), b0.outerHTML);
+b0.classList.value = "v w";
+log(b0.className);
+
+// innerHTML / outerHTML / insertAdjacent
+var h = document.createElement("div");
+h.innerHTML = "<p class=x>a &amp; b</p><!--c--><br>text<img src=a.png>";
+log(h.childNodes.length, h.firstChild.className, h.firstChild.textContent, h.innerHTML);
+h.innerHTML = "";
+log(h.childNodes.length, h.innerHTML === "");
+h.innerHTML = "<td>cell</td><li>item";
+log(h.innerHTML);
+var tb = document.createElement("table");
+tb.innerHTML = "<tr><td>1</td></tr>";
+log(tb.innerHTML, tb.querySelector("td").parentNode.parentNode.tagName);
+h.innerHTML = "<b>1</b><b>2</b>";
+h.firstChild.outerHTML = "<i>x</i><u>y</u>";
+log(h.innerHTML, h.outerHTML);
+h.lastChild.insertAdjacentHTML("beforebegin", "<s>bb</s>");
+h.lastChild.insertAdjacentHTML("afterbegin", "ab");
+h.lastChild.insertAdjacentHTML("beforeEnd", "be");
+h.lastChild.insertAdjacentHTML("AFTEREND", "<q>ae</q>");
+log(h.innerHTML);
+log(h.insertAdjacentElement("afterbegin", document.createElement("hr")).tagName, h.insertAdjacentElement("beforebegin", document.createElement("hr")), err(function () { h.insertAdjacentHTML("middle", "x"); }));
+h.insertAdjacentText("beforeend", "<raw>");
+log(h.innerHTML);
+h.innerHTML = null;
+log(h.innerHTML === "", h.textContent === "");
+h.textContent = "<b>&";
+log(h.innerHTML, h.childNodes.length, h.firstChild.nodeType);
+h.textContent = null;
+log(h.childNodes.length);
+
+// template
+var tpl = document.getElementById("tpl");
+log(tpl.childNodes.length, tpl.content.nodeType, tpl.content.childNodes.length, tpl.innerHTML, tpl.content === tpl.content);
+var tc = tpl.content.cloneNode(true);
+log(tc.childNodes.length, tc.firstChild.tagName, tc !== tpl.content, tpl.content.childNodes.length);
+tpl.innerHTML = "<p>new</p>";
+log(tpl.content.firstChild.tagName, tpl.childNodes.length);
+var t2 = tpl.cloneNode(true);
+log(t2.content.firstChild.textContent, t2.content !== tpl.content);
+
+// cloneNode
+var mc = m.cloneNode(true), ms = m.cloneNode(false), mi = document.importNode(m, true);
+log(mc.outerHTML === m.outerHTML, mc !== m, mc.parentNode, ms.outerHTML, mi.isEqualNode(m), ms.isEqualNode(m), m.isEqualNode(m), m.isSameNode(m), mc.isSameNode(m));
+mc.firstChild.firstChild.data = "Uno ";
+log(mc.textContent, m.textContent);
+
+// CharacterData
+var tx = document.createTextNode("hello");
+log(tx.data, tx.length, tx.nodeValue, tx.textContent, tx.nodeName);
+tx.appendData(" world");
+tx.insertData(0, ">");
+tx.deleteData(1, 6);
+tx.replaceData(0, 1, "<<");
+log(tx.data, tx.substringData(2, 3), tx.substringData(2, 99), err(function () { tx.substringData(99, 1); }), err(function () { tx.insertData(99, "x"); }));
+tx.data = "ab😀cd";
+log(tx.length, tx.substringData(4, 2), tx.data.length);
+tx.nodeValue = null;
+log(tx.data === "", tx.length);
+var holder = document.createElement("div");
+holder.append("abcdef");
+var tail = holder.firstChild.splitText(2);
+log(holder.childNodes.length, holder.firstChild.data, tail.data, tail.wholeText, tail.previousSibling === holder.firstChild);
+holder.append("", "gh", document.createElement("i"), "", "ij");
+log(holder.childNodes.length);
+holder.normalize();
+log(holder.childNodes.length, holder.firstChild.data, holder.lastChild.data);
+log(document.createComment("x").nodeName, document.createComment("x").nodeType, document.createComment("x").data);
+
+// 位置
+var P = Node.DOCUMENT_POSITION_PRECEDING, F = Node.DOCUMENT_POSITION_FOLLOWING;
+log(m.compareDocumentPosition(m), m.compareDocumentPosition(list) === F, list.compareDocumentPosition(m) === P, m.compareDocumentPosition(m.firstChild), m.firstChild.compareDocumentPosition(m), document.body.contains(m), m.contains(document.body));
+log((m.compareDocumentPosition(document.createElement("x")) & 1) === 1, m.nextElementSibling === list, list.previousElementSibling === m, m.firstChild.firstChild.nextElementSibling.tagName);
+
+// document
+document.title = "new title";
+log(document.title, document.querySelector("title").textContent, document.getElementsByName("nm").length);
+var nm = document.createElement("input");
+nm.setAttribute("name", "nm");
+document.body.append(nm);
+log(document.getElementsByName("nm").length, document.adoptNode(nm) === nm, nm.parentNode, document.getElementsByName("nm").length);
+var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+log(svg.namespaceURI, svg.tagName, d.namespaceURI, svg instanceof SVGElement, document.createElementNS("http://www.w3.org/1999/xhtml", "div") instanceof HTMLDivElement);
+log(document.childNodes.length, document.children.length, document.firstElementChild === document.documentElement, document.childElementCount);
+</script>
+</body></html>

@@ -1,0 +1,44 @@
+1 undefined
+["get a","get zz"]
+["set c","gopd c","define c"]
+3 true false
+["has a","has zz"]
+true undefined
+["delete c"]
+["a","b"]
+["ownKeys","gopd a","gopd b"]
+["a","b"]
+["ownKeys"]
+true
+["getProto"]
+["setProto"]
+true
+["isExt"]
+true
+["get hasOwnProperty","gopd a"]
+["define d"]
+{value:4,writable:false,enumerable:false,configurable:true}
+["gopd d"]
+[["a",1],["b",2]]
+["ownKeys","gopd a","get a","gopd b","get b","gopd d"]
+{a:1,b:2}
+["ownKeys","gopd a","get a","gopd b","get b","gopd d"]
+["prevent"]
+false false
+["isExt","isExt","ownKeys","gopd a"]
+1 2 true ["x","y"] true ["y"]
+"apply:3:2" "function" 7 true
+8 "function" 1 10
+3 true
+30
+TypeError: proxy [[Construct]] must return an object
+TypeError: #<Object> is not a constructor
+"object"
+TypeError: Constructor Proxy requires 'new'
+TypeError: Cannot create proxy with a non-object as target or handler
+TypeError: Cannot create proxy with a non-object as target or handler
+TypeError: 1 returned for property 'get' of object '#<Object>' is not a function
+"[object Array]" "[object Function]" "[object Object]"
+true
+"inherited foo" true false
+2 "Proxy" undefined

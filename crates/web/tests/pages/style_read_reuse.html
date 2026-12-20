@@ -1,0 +1,17 @@
+<!doctype html><div id="a" style="width: 15px; --X: one; height: 7px !important"></div><div id="b"></div>
+<script>
+const a = document.getElementById("a"), b = document.getElementById("b");
+const s = a.style, t = b.style;
+console.log(s.width, s.height, s.getPropertyPriority("height"), s.getPropertyValue("--X"));
+b.setAttribute("style", a.getAttribute("style"));
+console.log(t.width, t.height, t.getPropertyValue("--X"));
+a.setAttribute("style", "width: 25px; --X: two; height: 6px");
+console.log(s.width, s.height, s.getPropertyValue("--X"), t.width);
+a.removeAttribute("style");
+console.log(s.length, s.width === "", s.getPropertyValue("--X") === "");
+s.cssText = "width: 31px; height: 4px";
+console.log(s.width, s.height, t.height);
+console.log(s.getPropertyValue({toString() { a.setAttribute("style", "width: 41px"); return "width"; }}));
+s.cssText = "width: 1px !important; width: 2px; --X: one; --x: two; all: initial; --X: three; height: 3px; height: 4px";
+console.log(s.cssText, s.height, s.getPropertyValue("--X"), s.getPropertyValue("--x"));
+</script>

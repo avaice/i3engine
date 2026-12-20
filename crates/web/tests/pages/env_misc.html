@@ -1,0 +1,30 @@
+<!doctype html>
+<html><body><div id="a"></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+log(typeof requestIdleCallback, typeof cancelIdleCallback, typeof reportError, typeof CSS, typeof ResizeObserver, typeof IntersectionObserver, typeof visualViewport, typeof MediaMetadata);
+var id = requestIdleCallback(function (d) { log("idle", d.didTimeout, d.timeRemaining() > 0, typeof d.timeRemaining()); });
+var id2 = requestIdleCallback(function () { log("must not run"); });
+cancelIdleCallback(id2);
+log("ids", id > 0, id2 > id);
+log("escape", CSS.escape("a.b"), CSS.escape("1a"), CSS.escape("-"), CSS.escape("a b#c"), CSS.escape("é_-9"), CSS.escape("-1"));
+log("supports", CSS.supports("display", "flex"), CSS.supports("(color: red)"), CSS.supports("color: red"), CSS.supports("not-a-prop", "1"));
+window.addEventListener("error", function (e) { log("error event", e.message, e.error instanceof RangeError); e.preventDefault(); });
+reportError(new RangeError("r"));
+var a = document.getElementById("a");
+var io = new IntersectionObserver(function (es, o) { log("io", es.length, es[0].target === a, es[0].isIntersecting, es[0].intersectionRatio, o === io, typeof es[0].time); io.disconnect(); }, { threshold: [0.5, 0], rootMargin: "10px 5%" });
+log("io props", io.root, io.rootMargin, io.thresholds.join(","));
+io.observe(a);
+try { new IntersectionObserver(function () {}, { threshold: 2 }); } catch (e) { log(e.name); }
+try { io.observe({}); } catch (e) { log(e.name); }
+try { new ResizeObserver(); } catch (e) { log(e.name); }
+var ro = new ResizeObserver(function () { log("ro: no size, must not run"); });
+ro.observe(a);
+setTimeout(function () { ro.disconnect(); log("vv", visualViewport.width === innerWidth, visualViewport.scale, visualViewport instanceof EventTarget); }, 300);
+log("open", window.open("x"), confirm("?"), prompt("?"), typeof window.focus);
+navigator.permissions.query({ name: "notifications" }).then(function (s) { log("permission", s.state); });
+var m = new MediaMetadata({ title: "t", artwork: [{ src: "a.png" }] });
+log("meta", m.title, m.artist === "", m.artwork.length, m.artwork[0].src);
+navigator.mediaSession.metadata = m; navigator.mediaSession.setActionHandler("play", function () {});
+log("session", navigator.mediaSession.metadata === m);
+</script></body></html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html data-box="0 0 1024 2000 0 0 3000"><body data-box="8 8 1008 1984">
+<div id="rel" data-box="10 20 300 200 2 0 0 relative"><span id="in" data-box="15 30 50.6 10.4"></span></div>
+<div id="plain" data-box="10 300 100 50"><p id="p" data-box="12 310 20 20"></p></div>
+<div id="sc" data-box="0 400 100 100 1 100 500"></div>
+<div id="fx" data-box="0 0 10 10 0 0 0 fixed"></div>
+<div id="none"></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var $ = function (id) { return document.getElementById(id); };
+var r = $("rel").getBoundingClientRect();
+log(r instanceof DOMRect, r.x, r.y, r.width, r.height, r.top, r.right, r.bottom, r.left, JSON.stringify(r));
+var n = $("none").getBoundingClientRect(); log(n.x, n.width, $("none").getClientRects().length, $("rel").getClientRects().length, $("rel").getClientRects()[0].width);
+log($("in").offsetParent === $("rel"), $("in").offsetTop, $("in").offsetLeft, $("in").offsetWidth, $("in").offsetHeight);
+log($("p").offsetParent === document.body, $("p").offsetTop, $("p").offsetLeft);
+log($("rel").offsetParent === document.body, document.body.offsetParent, $("fx").offsetParent, $("none").offsetParent, $("none").offsetWidth);
+log($("rel").clientTop, $("rel").clientLeft, $("rel").clientWidth, $("rel").clientHeight, $("in").clientWidth);
+log($("sc").scrollWidth, $("sc").scrollHeight, $("sc").scrollTop, $("none").scrollTop);
+$("sc").scrollTop = 50; log($("sc").scrollTop, $("sc").scrollLeft);
+$("sc").scrollTo({ left: 5 }); log($("sc").scrollTop, $("sc").scrollLeft);
+$("sc").scrollBy(1, 2); log($("sc").scrollTop, $("sc").scrollLeft);
+log(document.documentElement.clientWidth, document.documentElement.clientHeight, document.documentElement.scrollHeight, document.scrollingElement === document.documentElement);
+log(window.scrollY, window.pageYOffset, innerWidth, devicePixelRatio);
+window.scrollTo(0, 100); log(window.scrollY, document.documentElement.scrollTop, $("rel").getBoundingClientRect().top);
+window.scrollBy({ top: 10 }); log(scrollY);
+document.documentElement.scrollTop = 0; log(scrollY);
+$("plain").scrollIntoView(); log(scrollY);
+window.scrollTo(0, 0);
+$("plain").scrollIntoView({ block: "center" }); log(scrollY);
+$("plain").scrollIntoView({ block: "nearest" }); log(scrollY);
+window.scrollTo(0, 0); $("plain").scrollIntoView({ block: "nearest" }); log(scrollY);
+window.scrollTo(0, 0); $("plain").scrollIntoView(false); log(scrollY);
+window.scrollTo(0, 0);
+log(document.elementFromPoint(16, 32) === $("in"), document.elementFromPoint(500, 700) === document.body, document.elementFromPoint(-1, 0), document.elementsFromPoint(16, 32).length);
+log(err(function () { document.elementFromPoint(NaN, 0); }));
+var cs = getComputedStyle($("rel"));
+log(cs.display, cs.color, cs.marginTop, cs.margin, getComputedStyle($("none")).display, cs.getPropertyValue("display"), cs.length > 0);
+log($("rel").checkVisibility(), $("none").checkVisibility());
+var d = new DOMRect(1, 2, -3, 4); log(d.left, d.right, d.top, d.bottom); d.x = 10; log(d.x, d.right);
+var ro = DOMRectReadOnly.fromRect({ width: 5 }); log(ro.width, ro.height, ro instanceof DOMRect);
+</script>
+</body></html>

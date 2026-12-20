@@ -1,0 +1,32 @@
+"[object Array]" "[object Function]" "[object Error]" "[object Error]"
+"[object Arguments]"
+"[object Object]"
+"[object Custom]"
+"[object Object]"
+"[object TT]"
+"[object Object]" "[object Object]" "ts"
+TypeError: Cannot read properties of null (reading 'toString')
+TypeError: Cannot convert undefined or null to object
+TypeError: Cannot convert undefined or null to object
+true false false true
+true undefined
+1 true
+true
+null
+1 ["z"]
+"function" "function" false true
+TypeError: Cannot convert undefined or null to object
+TypeError: Object.prototype.__proto__ called on null or undefined
+TypeError: Cyclic __proto__ value
+42 9 ["g","_g"]
+"function" "function" undefined true
+TypeError: Object.prototype.__defineGetter__: Expecting function
+TypeError: Object.prototype.__defineSetter__: Expecting function
+TypeError: Cannot define property x, object is not extensible
+{odd:[1,3,5],even:[2,4]} null
+{a0:["a"],a1:["a"],b2:["b"]}
+TypeError: 1 is not a function
+TypeError: null is not iterable
+{}
+{false:[1],true:[2,3]}
+1 1 false "F"

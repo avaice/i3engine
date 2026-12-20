@@ -1,0 +1,27 @@
+16 | 0 | false | true | true | false | true
+4 | 4,5,6,7 | 2 | 0 | 16 | 14,15
+4 | 4
+4
+RangeError | Invalid array buffer length
+TypeError | Constructor ArrayBuffer requires 'new'
+TypeError
+true | true | 4
+8 | 2 | true | 2 | 2 | 515 | 770 | 33752069 | 84148994 | 33752069
+255 | 254 | 52 | 18 | 200 | 44 | -2 | -56 | 200 | 44
+1.5 | 6.896490392174587e-41 | 63 | 192
+3.141592653589793 | 3.207375630676366e-192 | 3370280550400
+3735928559 | -559038737 | 4022250974 | 222 | 239
+4294967295 | 65535 | -1
+-5 | true | 255 | 251
+7 | 7 | 7
+RangeError | Offset is outside the bounds of the DataView
+RangeError | Offset is outside the bounds of the DataView
+RangeError | Offset is outside the bounds of the DataView
+TypeError | Cannot convert 1 to a BigInt
+TypeError | First argument to DataView constructor must be an ArrayBuffer
+RangeError | Start offset 17 is outside the bounds of the buffer
+RangeError | Invalid DataView length 9
+TypeError | Constructor DataView requires 'new'
+TypeError
+16 | 12 | 1 | 2 | getInt8 | setFloat64
+513 | 2 | true

@@ -1,0 +1,71 @@
+<!doctype html>
+<html dir="rtl"><head><title>t</title></head>
+<body>
+<form id="f1"></form><img id="im"><a href="#x" id="l1">a</a><a name="n1">n</a><area href="/z">
+<div id="tree"><p id="p1">one<b id="b">two</b></p><!--c--><p id="p2">three</p></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var $ = function (id) { return document.getElementById(id); };
+log(document.forms.length, document.forms === document.forms, document.forms[0].id, document.images.length, document.links.length, document.anchors.length, document.scripts.length, document.embeds.length);
+var nf = document.createElement("form"); document.body.appendChild(nf); log(document.forms.length); nf.remove();
+log(document.defaultView === window, document.compatMode, document.characterSet, document.contentType, document.doctype.name, document.dir, document.hidden, document.visibilityState);
+document.dir = "ltr"; log(document.documentElement.getAttribute("dir"));
+log(document.styleSheets.length, document.styleSheets.item(0), typeof document.fonts.ready.then, document.execCommand("copy"));
+// TreeWalker
+var tw = document.createTreeWalker($("tree"), NodeFilter.SHOW_ELEMENT);
+var seen = []; while (tw.nextNode()) seen.push(tw.currentNode.id); log(seen.join());
+seen = []; while (tw.previousNode()) seen.push(tw.currentNode.id || tw.currentNode.nodeName); log(seen.join());
+tw = document.createTreeWalker($("tree"), NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+seen = []; for (var n = tw.firstChild(); n; n = tw.nextSibling()) seen.push(n.data); log(seen.join(), tw.currentNode.data, tw.parentNode());
+tw = document.createTreeWalker($("tree"), NodeFilter.SHOW_ALL, function (n) { return n.nodeName === "P" ? NodeFilter.FILTER_SKIP : n.nodeName === "B" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; });
+seen = []; while (tw.nextNode()) seen.push(tw.currentNode.nodeName + (tw.currentNode.data ? ":" + tw.currentNode.data : "")); log(seen.join());
+tw.currentNode = $("tree"); log(tw.firstChild().data, tw.lastChild && tw.currentNode.data);
+tw = document.createTreeWalker($("tree"), 1, { acceptNode: function (n) { return n.id === "b" ? 3 : 1; } });
+log(tw.whatToShow, typeof tw.filter.acceptNode, tw.root === $("tree"));
+// NodeIterator
+var it = document.createNodeIterator($("tree"), NodeFilter.SHOW_TEXT);
+seen = []; for (var t; (t = it.nextNode());) seen.push(t.data); log(seen.join(), it.referenceNode.data, it.pointerBeforeReferenceNode);
+log(it.previousNode().data, it.previousNode().data, it.pointerBeforeReferenceNode);
+// Range
+var r = document.createRange();
+log(r.startContainer === document, r.startOffset, r.collapsed, r instanceof Range);
+var p1 = $("p1"), one = p1.firstChild;
+r.setStart(one, 1); r.setEnd($("b").firstChild, 2);
+log(r.toString(), r.collapsed, r.commonAncestorContainer === p1);
+var frag = r.cloneContents(); log(frag.childNodes.length, frag.firstChild.data, frag.lastChild.outerHTML, p1.innerHTML);
+r.selectNodeContents($("tree")); log(r.startOffset, r.endOffset, r.toString());
+r.selectNode($("p2")); log(r.startContainer.id, r.startOffset, r.endOffset);
+var r2 = document.createRange(); r2.selectNodeContents($("p2"));
+log(r.compareBoundaryPoints(Range.START_TO_START, r2), r.compareBoundaryPoints(Range.END_TO_END, r2), r.comparePoint($("p1"), 0), r.isPointInRange($("p2").firstChild, 2), r.intersectsNode($("p1")), r.intersectsNode($("p2").firstChild));
+log(err(function () { r.setStart(one, 99); }), err(function () { r.setStart(document.doctype, 0); }));
+r.setStart(one, 1); r.setEnd($("b").firstChild, 2);
+var ex = r.extractContents(); log(p1.innerHTML, ex.childNodes.length, r.collapsed, r.startContainer === p1, r.startOffset);
+r.setStart($("p2").firstChild, 2); r.collapse(true); var ins = document.createElement("i"); r.insertNode(ins); log($("p2").innerHTML, r.collapsed);
+r.selectNodeContents($("p2")); r.deleteContents(); log(JSON.stringify($("p2").innerHTML));
+var cf = r.createContextualFragment("<td>x</td><span>y</span>"); log(cf.childNodes.length, cf.lastChild.nodeName);
+r.selectNodeContents(p1); var sp = document.createElement("span"); r.surroundContents(sp); log(p1.innerHTML);
+var rc = r.cloneRange(); log(rc !== r, rc.startContainer === r.startContainer);
+// Selection
+var sel = getSelection(); log(sel === document.getSelection(), sel.rangeCount, sel.type, sel.isCollapsed, sel.anchorNode, String(sel));
+var r3 = document.createRange(); r3.selectNodeContents($("tree")); sel.addRange(r3); log(sel.rangeCount, sel.type, sel.getRangeAt(0) === r3, sel.toString());
+sel.collapse($("tree"), 0); log(sel.type, sel.anchorNode.id, sel.focusOffset);
+sel.removeAllRanges(); log(sel.rangeCount, err(function () { sel.getRangeAt(0); }));
+// コンストラクタ
+var tx = new Text("hi"); log(tx.nodeType, tx.data, tx instanceof Text, tx instanceof CharacterData, Text.prototype.constructor === Text, new Text().data === "");
+var cm = new Comment("c"); log(cm.nodeType, cm.data);
+var df = new DocumentFragment(); log(df.nodeType, df instanceof DocumentFragment);
+log(err(function () { Text("x"); }));
+var au = new Audio("s.mp3"); log(au.outerHTML);
+// implementation・DOMParser
+var hd = document.implementation.createHTMLDocument("T"); log(hd.title, hd.body.nodeName, hd.head.nodeName, hd.documentElement.nodeName);
+hd.body.innerHTML = "<form></form><form></form>"; log(hd.body.childNodes.length, document.forms.length);
+var pd = new DOMParser().parseFromString("<p id=q>hello</p>", "text/html"); log(pd.body.firstChild.textContent, pd.getElementById("q").nodeName, pd.querySelector("p").id);
+// write
+document.write("<i id='w1'>w</i>", "<i id='w2'></i>");
+log($("w1").previousElementSibling.nodeName, $("w1").nextElementSibling.id);
+document.body.appendChild(document.createElement("div"));
+var nb = document.createElement("body"); log(err(function () { document.body = document.createElement("div"); }));
+document.body = nb; log(document.body === nb, document.querySelectorAll("body").length);
+</script>
+</body></html>

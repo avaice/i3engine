@@ -1,0 +1,21 @@
+[package]
+name = "aac"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[dev-dependencies]
+mp4 = { path = "../mp4" }
+
+[profile.dev]
+opt-level = 2 # テストが遅すぎないように（桁あふれの検査は残る）
+
+[profile.release]
+panic = "abort"
+opt-level = 3 # 速度を優先する
+lto = true
+codegen-units = 1
+
+[profile.bench]
+debug = true

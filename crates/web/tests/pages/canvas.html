@@ -1,0 +1,27 @@
+<canvas id="c" width="4" height="2"></canvas>
+<script>
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+console.log(ctx === c.getContext("2d"), c.getContext("webgl"), ctx.canvas === c);
+console.log(Object.prototype.toString.call(ctx), typeof CanvasRenderingContext2D);
+console.log(ctx.fillStyle, ctx.font, ctx.textAlign, ctx.textBaseline);
+ctx.fillStyle = "red";
+console.log(ctx.fillStyle);
+ctx.fillStyle = "rgba(0, 0, 255, 0.5)";
+console.log(ctx.fillStyle);
+ctx.fillStyle = "not a color";
+console.log(ctx.fillStyle);
+ctx.fillStyle = 42;
+console.log(ctx.fillStyle);
+ctx.font = "bold 12px sans-serif";
+ctx.font = "nonsense";
+ctx.textAlign = "center";
+ctx.textAlign = "middle";
+console.log(ctx.font, ctx.textAlign);
+ctx.fillRect(0, 0, 2, 2);
+ctx.clearRect(1, 0, 1, 1);
+console.log(typeof ctx.measureText("abc").width, typeof ctx.arc);
+c.width = 4;
+console.log(ctx.fillStyle, ctx.font, ctx.textAlign);
+try { CanvasRenderingContext2D.prototype.fillRect.call({}, 0, 0, 1, 1); } catch (e) { console.log(e.name); }
+</script>

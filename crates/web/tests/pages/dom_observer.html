@@ -1,0 +1,127 @@
+<!doctype html>
+<html><head><title>observer</title></head><body>
+<div id="root"><p id="a">one</p><p id="b">two</p></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function name(n) { return n === null ? "null" : n.nodeType === 3 ? '"' + n.data + '"' : n.nodeType === 11 ? "#frag" : n.id ? "#" + n.id : n.nodeName; }
+function names(l) { return "[" + Array.prototype.map.call(l, name).join(",") + "]"; }
+function show(tag, rs) {
+  log(tag, rs.length);
+  rs.forEach(function (r) {
+    if (r.type === "childList") log(" ", r.type, name(r.target), "+" + names(r.addedNodes), "-" + names(r.removedNodes), name(r.previousSibling), name(r.nextSibling));
+    else log(" ", r.type, name(r.target), r.attributeName, r.attributeNamespace, JSON.stringify(r.oldValue), r.addedNodes.length, r.removedNodes.length);
+  });
+}
+var root = document.getElementById("root"), a = document.getElementById("a"), b = document.getElementById("b");
+log(typeof MutationObserver, typeof MutationRecord, MutationObserver.length, Object.prototype.toString.call(new MutationObserver(function () {})));
+try { new MutationObserver(); } catch (e) { log(e.name); }
+try { new MutationObserver(function () {}).observe(root); } catch (e) { log(e.name); }
+try { new MutationObserver(function () {}).observe(root, { attributeOldValue: true, attributes: false }); } catch (e) { log(e.name); }
+try { new MutationObserver(function () {}).observe({}, { childList: true }); } catch (e) { log(e.name); }
+try { new MutationRecord(); } catch (e) { log(e.name); }
+
+var steps = [];
+function step(f) { steps.push(f); }
+var mo = new MutationObserver(function (rs, o) { show("cb", rs); log("  this/arg", this === mo, o === mo, rs[0] instanceof MutationRecord, rs[0].addedNodes instanceof NodeList); });
+mo.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true });
+
+step(function () {
+  log("-- append / insert / remove");
+  var c = document.createElement("p"); c.id = "c";
+  root.appendChild(c);
+  root.insertBefore(c, a);
+  root.removeChild(b);
+  log("sync: nothing delivered yet");
+});
+step(function () {
+  log("-- fragment");
+  var f = document.createDocumentFragment();
+  var x = document.createElement("i"); x.id = "x"; var y = document.createElement("i"); y.id = "y";
+  f.appendChild(x); f.appendChild(y);
+  root.appendChild(f);
+});
+step(function () {
+  log("-- attributes");
+  a.setAttribute("title", "t1");
+  a.setAttribute("title", "t1");
+  a.title = "t2";
+  a.removeAttribute("title");
+  a.removeAttribute("nothing");
+  a.className = "k";
+  a.classList.add("m");
+  a.id = "a";
+});
+step(function () {
+  log("-- characterData");
+  var t = a.firstChild;
+  t.data = "uno";
+  t.nodeValue = "eins";
+  t.appendData("!");
+});
+step(function () {
+  log("-- textContent / innerHTML");
+  a.textContent = "new";
+  a.innerHTML = "<b id=b1>x</b><b id=b2>y</b>";
+  a.innerHTML = "";
+  a.textContent = "";
+});
+step(function () {
+  log("-- replaceChild / replaceWith / replaceChildren");
+  var n = document.createElement("u"); n.id = "n";
+  root.replaceChild(n, a);
+  var m = document.createElement("u"); m.id = "m";
+  n.replaceWith(m);
+  var k = document.createElement("u"); k.id = "k";
+  root.replaceChildren(k, "txt");
+});
+step(function () {
+  log("-- move between parents");
+  var k = document.getElementById("k");
+  var h = document.createElement("div"); h.id = "h";
+  root.appendChild(h);
+  h.appendChild(k);
+});
+step(function () {
+  log("-- takeRecords / disconnect");
+  root.setAttribute("data-x", "1");
+  show("take", mo.takeRecords());
+  root.setAttribute("data-x", "2");
+  mo.disconnect();
+  root.setAttribute("data-x", "3");
+  log("take after disconnect", mo.takeRecords().length);
+});
+step(function () {
+  log("-- filter, no subtree, two observers, re-observe");
+  var o1 = new MutationObserver(function (rs) { show("o1", rs); });
+  var o2 = new MutationObserver(function (rs) { show("o2", rs); });
+  o2.observe(root, { attributes: true });
+  o1.observe(root, { attributeFilter: ["data-y", "lang"] });
+  root.setAttribute("data-x", "4");
+  root.setAttribute("data-y", "5");
+  root.lang = "ja";
+  document.getElementById("h").setAttribute("data-y", "6");
+  o2.observe(root, { childList: true });
+  root.setAttribute("data-y", "7");
+  root.appendChild(document.createElement("s"));
+  Promise.resolve().then(function () { log("microtask after mutations"); });
+});
+step(function () {
+  log("-- detached tree");
+  var d = document.createElement("div"); d.id = "d";
+  var o = new MutationObserver(function (rs) { show("detached", rs); });
+  o.observe(d, { childList: true, subtree: true, characterData: true });
+  d.appendChild(document.createElement("em")).appendChild(document.createTextNode("q"));
+  d.firstChild.firstChild.data = "r";
+});
+step(function () {
+  log("-- callback mutates");
+  var count = 0;
+  var o = new MutationObserver(function (rs) { count++; log("loop", count, rs.length); if (count < 3) root.setAttribute("data-z", String(count)); else o.disconnect(); });
+  o.observe(root, { attributes: true });
+  root.setAttribute("data-z", "0");
+});
+step(function () { log("done"); });
+function run() { var f = steps.shift(); if (f) { f(); setTimeout(run, 0); } }
+run();
+</script>
+</body></html>

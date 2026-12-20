@@ -1,0 +1,101 @@
+<!doctype html>
+<html><body><div id="d"></div>
+<script>
+var d = document.getElementById("d");
+// CustomEvent
+var c = new CustomEvent("hello", { detail: { a: 1 }, bubbles: true });
+console.log(c.type, c.detail.a, c.bubbles, c.cancelable, c.composed, c instanceof Event, c instanceof CustomEvent, Object.prototype.toString.call(c));
+console.log(new CustomEvent("x").detail, new Event("x").bubbles);
+d.addEventListener("hello", function (e) { console.log("got", e.detail.a, e.target === d, e.srcElement === d); });
+d.dispatchEvent(c);
+document.addEventListener("hello", function (e) { console.log("doc got", e.eventPhase); });
+d.dispatchEvent(c);
+// subclassing EventTarget and Event
+class Bus extends EventTarget {
+  constructor() { super(); this.name = "bus"; }
+  emit(t, v) { return this.dispatchEvent(new CustomEvent(t, { detail: v })); }
+}
+var bus = new Bus();
+console.log(bus instanceof EventTarget, bus.name, Object.prototype.toString.call(bus));
+bus.addEventListener("msg", function (e) { console.log("bus msg", e.detail, this === bus); });
+bus.emit("msg", 42);
+class MyEvent extends Event {
+  constructor(t, extra) { super(t, { cancelable: true }); this.extra = extra; }
+}
+var me = new MyEvent("my", 7);
+bus.addEventListener("my", function (e) { console.log(e instanceof MyEvent, e.extra, e.type); e.preventDefault(); });
+console.log(bus.dispatchEvent(me));
+// new EventTarget; Node stays illegal
+var et = new EventTarget();
+console.log(typeof et.addEventListener, et.dispatchEvent(new Event("none")));
+try { new Node(); } catch (e) { console.log(e.message); }
+try { EventTarget(); } catch (e) { console.log(e.message); }
+// Event members
+var e = new Event("t", { bubbles: true });
+console.log(e.type, e.bubbles, e.cancelable, e.defaultPrevented, e.eventPhase, e.target, e.currentTarget, e.isTrusted, typeof e.timeStamp, e.returnValue, e.cancelBubble);
+console.log(Event.NONE, Event.CAPTURING_PHASE, Event.AT_TARGET, Event.BUBBLING_PHASE, e.AT_TARGET);
+e.cancelBubble = true; console.log(e.cancelBubble);
+var ie = document.createEvent("Event"); ie.initEvent("legacy", true, true);
+d.addEventListener("legacy", function (x) { console.log("legacy", x.bubbles, x.cancelable); });
+d.dispatchEvent(ie);
+try { d.dispatchEvent(document.createEvent("Event")); } catch (x) { console.log(x.name); }
+var ce = document.createEvent("CustomEvent"); ce.initCustomEvent("cust", false, false, "det");
+d.addEventListener("cust", function (x) { console.log("cust", x.detail); });
+d.dispatchEvent(ce);
+// init dictionaries
+var m = new MouseEvent("click", { clientX: 10, clientY: 20, ctrlKey: true, button: 2, bubbles: true });
+console.log(m.clientX, m.clientY, m.x, m.ctrlKey, m.shiftKey, m.button, m.buttons, m.relatedTarget, m.detail, m.view, m instanceof UIEvent, m.getModifierState("Control"));
+var k = new KeyboardEvent("keydown", { key: "a", code: "KeyA", repeat: true, keyCode: 65 });
+console.log(k.key, k.code, k.repeat, k.keyCode, k.location, k.isComposing, KeyboardEvent.DOM_KEY_LOCATION_NUMPAD);
+var w = new WheelEvent("wheel", { deltaY: 100, deltaMode: 1 });
+console.log(w.deltaX, w.deltaY, w.deltaMode, w instanceof MouseEvent, WheelEvent.DOM_DELTA_PAGE);
+var p = new PointerEvent("pointerdown", { pointerId: 3, pointerType: "touch", isPrimary: true });
+console.log(p.pointerId, p.pointerType, p.isPrimary, p.width, p.height, p.pressure);
+var f = new FocusEvent("focus", { relatedTarget: d });
+console.log(f.relatedTarget === d, new InputEvent("input", { data: "x", inputType: "insertText" }).data);
+var er = new ErrorEvent("error", { message: "m", filename: "f.js", lineno: 3, colno: 4, error: 5 });
+console.log(er.message, er.filename, er.lineno, er.colno, er.error);
+var pr = Promise.resolve(1);
+var pe = new PromiseRejectionEvent("unhandledrejection", { promise: pr, reason: "r" });
+console.log(pe.promise === pr, pe.reason);
+try { new PromiseRejectionEvent("x"); } catch (x) { console.log(x.name); }
+try { new PromiseRejectionEvent("x", {}); } catch (x) { console.log(x.name); }
+var ms = new MessageEvent("message", { data: { q: 1 }, origin: "https://a.example", lastEventId: "9" });
+console.log(ms.data.q, ms.origin, ms.lastEventId, ms.source, Array.isArray(ms.ports), ms.ports.length);
+var pg = new ProgressEvent("progress", { lengthComputable: true, loaded: 5, total: 10 });
+console.log(pg.lengthComputable, pg.loaded, pg.total);
+console.log(new PopStateEvent("popstate", { state: { s: 1 } }).state.s, new HashChangeEvent("hashchange", { oldURL: "a", newURL: "b" }).newURL);
+var se = new StorageEvent("storage", { key: "k", newValue: "v" });
+console.log(se.key, se.oldValue, se.newValue, se.url);
+var te = new TransitionEvent("transitionend", { propertyName: "opacity", elapsedTime: 0.5 });
+var ae = new AnimationEvent("animationend", { animationName: "spin" });
+console.log(te.propertyName, te.elapsedTime, te.pseudoElement === "", ae.animationName);
+try { new Event("x", 5); } catch (x) { console.log(x.name, x.message); }
+console.log(Object.getPrototypeOf(MouseEvent) === UIEvent, Object.getPrototypeOf(UIEvent) === Event, MouseEvent.name, MouseEvent.length);
+// composedPath
+d.addEventListener("path", function (e) { console.log(e.composedPath().map(function (n) { return n === window ? "window" : n.nodeName; }).join(">")); });
+d.dispatchEvent(new Event("path", { bubbles: true }));
+console.log(new Event("x").composedPath().length);
+// detached tree: no window / document in path
+var det = document.createElement ? null : null;
+// stopPropagation from capture on window
+window.addEventListener("cap", function (e) { console.log("window capture stops"); e.stopPropagation(); }, true);
+d.addEventListener("cap", function () { console.log("never"); });
+d.dispatchEvent(new Event("cap"));
+// passive default for wheel on window/document
+var seen = [];
+document.addEventListener("wheel", function (e) { e.preventDefault(); seen.push(e.defaultPrevented); });
+d.dispatchEvent(new WheelEvent("wheel", { cancelable: true, bubbles: true }));
+console.log(seen.join());
+// signal
+var ctl = { aborted: false, listeners: [], addEventListener: function (t, f) { this.listeners.push(f); } };
+var s2 = new EventTarget();
+s2.addEventListener("s", function () { console.log("signal listener"); }, { signal: ctl });
+s2.dispatchEvent(new Event("s"));
+ctl.listeners[0]();
+s2.dispatchEvent(new Event("s"));
+ctl.aborted = true;
+s2.addEventListener("s", function () { console.log("never"); }, { signal: ctl });
+s2.dispatchEvent(new Event("s"));
+console.log("end");
+</script></body></html>

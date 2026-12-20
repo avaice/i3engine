@@ -1,0 +1,54 @@
+true,[object Navigator],true
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+Netscape|Mozilla|Gecko|Linux x86_64|Google Inc.|ja-JP|ja-JP/en-US/en|true|true|false|2|0|false
+false|Linux|Chromium+Google Chrome+Not_A Brand
+functionfunctionfalse
+800|600|820|680|1.5|0|10|10
+1280|720|1280|24|landscape-primary|true
+http://test|false
+"(min-width: 700px)" true
+"(max-width: 700px)" false
+"(min-width: 50em)" true
+"(width: 800px)" true
+"screen and (min-width: 801px)" false
+"(prefers-color-scheme: dark)" true
+"(prefers-color-scheme: light)" false
+"(orientation: landscape)" true
+"(min-resolution: 1.5dppx)" true
+"(-webkit-min-device-pixel-ratio: 2)" false
+"print" false
+"not print" true
+"all" true
+"" true
+"(hover: hover)" true
+"(pointer: coarse)" false
+"(prefers-reduced-motion: reduce)" false
+"(min-width: 100px) and (max-width: 200px)" false
+"(max-width: 100px), (min-width: 500px)" true
+"(foo: bar)" false
+"only screen and (max-height: 600px)" true
+"(min-aspect-ratio: 4/3)" true
+(min-width: 1px)|true|true|function||[object MediaQueryList]
+TypeError: TypeError: Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.
+true,true,true
+true
+DOMException: TypeMismatchError: Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of type 'Float32Array', which is not an integer array type.
+QuotaExceededError: QuotaExceededError: Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (65537) exceeds the number of bytes of entropy available via this API (65536).
+65536
+100,true
+true,[object Crypto]
+object,true,function,function
+true,true,pending
+DOMException: InvalidStateError: Failed to read the 'result' property from 'IDBRequest': The request has not finished.
+-1,1,0,1,1
+DOMException: DataError: Failed to execute 'cmp' on 'IDBFactory': The parameter is not a valid key.
+1,5,true,false,false,true,true
+DOMException: DataError: Failed to execute 'bound' on 'IDBKeyRange': The lower key is greater than the upper key.
+TypeError: TypeError: Failed to execute 'open' on 'IDBFactory': The version provided must not be 0.
+true,true,false
+TypeError: TypeError: Failed to execute 'sendBeacon' on 'Navigator': The URL 'ftp://x/' is invalid.
+estimate number 0
+persisted false
+databases 0
+idb upgrade?
+idb success?

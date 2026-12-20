@@ -1,0 +1,20 @@
+[package]
+name = "svg"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# 描くのは tiny-skia に任せる。Kingy には SSE がないので SIMD なし
+tiny-skia = { version = "0.12", default-features = false, features = ["no-std-float"] }
+bytemuck = "1"
+libm = "0.2"
+image = { path = "../image" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3 # 速度を優先する
+lto = true
+codegen-units = 1
+
+[profile.bench]
+debug = true

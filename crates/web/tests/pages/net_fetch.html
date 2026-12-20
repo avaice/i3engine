@@ -1,0 +1,73 @@
+<script>
+function t(f) { try { console.log(f()); } catch (e) { console.log(e.constructor.name + ': ' + e.message); } }
+var log = (...a) => console.log(...a);
+async function main() {
+  var r = await fetch("http://test/hello.txt");
+  log(r.status, r.ok, r.statusText, r.url, r.type, r.redirected, r.bodyUsed, r.headers.get("Content-Type"), r.headers.get("x-test"), r.headers.has("set-cookie"));
+  log(JSON.stringify(await r.text()), r.bodyUsed);
+  try { await r.text(); } catch (e) { log(e.constructor.name, e.message); }
+  r = await fetch("/data.json");
+  log(r.url, JSON.stringify(await r.json()));
+  r = await fetch(new URL("http://test/hello.txt"));
+  var buf = await r.arrayBuffer();
+  log(buf.byteLength, buf instanceof ArrayBuffer);
+  r = await fetch("hello.txt");
+  var b = await r.blob();
+  log(b.size, b.type, await b.text() === "Hello, world!\nline two\n");
+  r = await fetch("http://test/hello.txt");
+  var c = r.clone();
+  log(await r.text() === await c.text());
+  r = await fetch("http://test/nothere.bin");
+  log(r.status, r.ok, await r.text());
+  r = await fetch("http://test/status/204");
+  log(r.status, r.body, JSON.stringify(await r.text()));
+  r = await fetch("http://test/redirect");
+  log(r.url, r.redirected, (await r.text()).length);
+  // POST
+  r = await fetch("/echo?x=1", { method: "post", headers: { "X-Foo": "bar", "Content-Type": "text/plain" }, body: "payload" });
+  var j = await r.json();
+  log(j.method, j.url, j.cred, j.body, j.headers["x-foo"], j.headers["content-type"]);
+  r = await fetch("/echo", { method: "PUT", body: JSON.stringify({ a: 1 }), headers: new Headers([["content-type", "application/json"]]), credentials: "include" });
+  j = await r.json();
+  log(j.method, j.cred, j.body);
+  r = await fetch("/echo", { method: "POST", body: new URLSearchParams({ a: "1 2", b: "é" }) });
+  j = await r.json();
+  log(j.body, j.headers["content-type"]);
+  r = await fetch("/echo", { method: "POST", body: new Uint8Array([104, 105]) });
+  j = await r.json();
+  log(j.body, j.headers["content-type"]);
+  var fd = new FormData(); fd.append("k", "v"); fd.append("f", new Blob(["file!"], { type: "text/x" }), "a.txt");
+  r = await fetch("/echo", { method: "POST", body: fd });
+  j = await r.json();
+  log(j.headers["content-type"].replace(/boundary=.*/, "boundary=B"));
+  log(j.body.replace(/----WebKitFormBoundary[A-Za-z0-9]+/g, "--B").split("\r\n").join("|"));
+  r = await fetch(new Request("/echo", { method: "POST", body: "viaReq", credentials: "omit" }));
+  j = await r.json();
+  log(j.body, j.cred);
+  // errors
+  try { await fetch("http://test/fail"); } catch (e) { log(e.constructor.name, e.message); }
+  try { await fetch("http://nonexistent.example/"); } catch (e) { log(e.constructor.name, e.message); }
+  try { await fetch("ftp://x/"); } catch (e) { log(e.constructor.name, e.message); }
+  try { await fetch("/echo", { method: "GET", body: "x" }); } catch (e) { log(e.constructor.name, e.message); }
+  r = await fetch("http://test/failmid");
+  try { await r.text(); } catch (e) { log(e.constructor.name, e.message); }
+  // data: / blob:
+  r = await fetch("data:text/plain;base64,SGk=");
+  log(await r.text(), r.headers.get("content-type"));
+  r = await fetch("data:,a%20b");
+  log(await r.text());
+  var u = URL.createObjectURL(new Blob(["blobby"], { type: "text/b" }));
+  r = await fetch(u);
+  log(u.startsWith("blob:http://test/"), await r.text(), r.headers.get("content-type"));
+  URL.revokeObjectURL(u);
+  try { await fetch(u); } catch (e) { log(e.constructor.name); }
+  // cookies
+  r = await fetch("http://test/cookie"); await r.text();
+  log(document.cookie);
+  document.cookie = "x=2; path=/";
+  r = await fetch("http://test/cookies"); log(await r.text());
+  r = await fetch("http://test/cookies", { credentials: "omit" }); log(JSON.stringify(await r.text()));
+  log(typeof navigator.sendBeacon, navigator.sendBeacon("/echo", "b"));
+}
+main().then(() => log("done"), (e) => log("ERR", e));
+</script>

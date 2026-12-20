@@ -1,0 +1,16 @@
+[package]
+name = "jsparse"
+version = "0.1.0"
+edition = "2024"
+
+# JavaScript の字句解析と構文解析（ES2023）。遅延パースと自由変数の解析つき
+[dependencies]
+
+[profile.release]
+panic = "abort"
+opt-level = 3 # 速度を優先する
+lto = true
+codegen-units = 1
+
+[profile.bench]
+debug = true

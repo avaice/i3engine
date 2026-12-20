@@ -1,0 +1,12 @@
+Symbol(foo) foo symbol
+true true
+true false
+k true
+"x" is not a symbol
+Symbol is not a constructor
+Cannot convert a Symbol value to a string
+Symbol(Symbol.iterator) Symbol.asyncIterator
+Symbol(Symbol.hasInstance) Symbol
+__proto__
+1 undefined
+9

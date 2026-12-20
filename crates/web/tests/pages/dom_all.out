@@ -1,0 +1,12 @@
+undefined true true true false false true true true
+true [object HTMLAllCollection] true true
+root root undefined x x undefined m undefined
+2 true 2 null null 0
+x root root null null null null x
+x root null null
+true root,m,x,y,dup,0,1073741824 true false
+1
+undefined null b
+item,length,namedItem true
+TypeError TypeError TypeError TypeError
+TypeError TypeError TypeError TypeError

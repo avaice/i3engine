@@ -1,0 +1,14 @@
+[package]
+name = "layout"
+version = "0.1.0"
+edition = "2024"
+
+# 文書と計算済みスタイルから、描くものの並び（表示リスト）を作る
+[dependencies]
+engine = { path = "../engine" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1

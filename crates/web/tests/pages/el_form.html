@@ -1,0 +1,71 @@
+<!doctype html>
+<html><body>
+<form id="f" action="/go">
+  <label id="l1" for="t">Name</label><input id="t" name="t" value="def" maxlength="10">
+  <label id="l2"><input type="checkbox" id="c" name="c" checked> check</label>
+  <input type="radio" name="r" id="r1" value="1" checked><input type="radio" name="r" id="r2" value="2">
+  <select id="s" name="s"><option value="a">A</option><option id="ob" selected>  B  x </option><optgroup><option value="c" disabled>C</option></optgroup></select>
+  <select id="m" multiple><option value="1" selected>1</option><option value="2">2</option></select>
+  <textarea id="ta">hello</textarea>
+  <button id="b">Go</button>
+  <input type="image" id="img">
+</form>
+<input id="out" form="f" value="outside">
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+var $ = function (id) { return document.getElementById(id); };
+var f = $("f"), t = $("t"), c = $("c"), s = $("s"), m = $("m"), ta = $("ta"), b = $("b");
+log(t.value, t.defaultValue, t.maxLength, t.form === f, $("out").form === f, t.labels.length, t.labels[0] === $("l1"), $("l1").control === t, $("l2").control === c);
+t.value = "typed"; log(t.value, t.defaultValue, t.getAttribute("value"), t.selectionStart, t.selectionEnd);
+t.setSelectionRange(1, 3); log(t.selectionStart, t.selectionEnd, t.selectionDirection);
+t.setSelectionRange(4, 2); log(t.selectionStart, t.selectionEnd);
+t.select(); log(t.selectionStart, t.selectionEnd);
+t.setRangeText("XY", 0, 2, "select"); log(t.value, t.selectionStart, t.selectionEnd);
+t.defaultValue = "nd"; log(t.value, t.getAttribute("value"));
+log(c.checked, c.defaultChecked, c.value); c.checked = false; log(c.checked, c.hasAttribute("checked"));
+log($("r1").checked, $("r2").checked); $("r2").checked = true; log($("r1").checked, $("r2").checked);
+log(s.value, s.selectedIndex, s.options.length, s.length, s.type, $("ob").text, $("ob").value, $("ob").index, s.options[2].form === f);
+s.selectedIndex = 0; log(s.value, s.options[0].selected, $("ob").selected);
+s.value = "c"; log(s.selectedIndex); s.value = "zzz"; log(s.selectedIndex, JSON.stringify(s.value));
+log(m.type, m.selectedOptions.length, m.value); m.options[1].selected = true; log(m.selectedOptions.length);
+log(ta.value, ta.defaultValue, ta.textLength, ta.type); ta.value = "changed"; log(ta.value, ta.textContent);
+log(f.elements.length, f.length, f.elements[0] === t, f.action.slice(-3));
+log(b.type, b.form === f, t.type, t.validity.valid, t.checkValidity(), t.willValidate);
+t.setCustomValidity("bad"); log(t.validity.valid, t.validity.customError, t.validationMessage, f.checkValidity());
+t.setCustomValidity("");
+var o = new Option("Text", "val", true, false); log(o.outerHTML, o.selected, o instanceof HTMLOptionElement, o instanceof Option);
+var img = new Image(5); log(img.outerHTML, img instanceof HTMLImageElement);
+log(err(function () { Option(); }));
+// click
+var events = [];
+c.addEventListener("click", function (e) { events.push("click:" + c.checked); });
+c.addEventListener("input", function () { events.push("input"); });
+c.addEventListener("change", function () { events.push("change"); });
+c.click(); log(events.join(), c.checked);
+events = [];
+c.addEventListener("click", function (e) { e.preventDefault(); });
+c.click(); log(events.join(), c.checked);
+$("l1").addEventListener("click", function () { events.push("label"); });
+t.addEventListener("click", function () { events.push("t"); });
+events = []; $("l1").click(); log(events.join());
+f.addEventListener("submit", function (e) { log("submit", e.type, e.cancelable); e.preventDefault(); });
+f.addEventListener("reset", function (e) { log("reset"); });
+b.click();
+f.requestSubmit();
+log(err(function () { f.requestSubmit(t); }));
+f.reset(); log(t.value, c.checked, s.selectedIndex, ta.value);
+var f2 = document.createElement("form"); f2.id = "f2"; var sb = document.createElement("button"); sb.id = "sb"; f2.appendChild(sb); document.body.appendChild(f2);
+f2.addEventListener("submit", function () { log("f2 submit event"); });
+f2.submit(); f2.requestSubmit(sb); sb.click();
+// focus
+var fe = [];
+["focus", "blur", "focusin", "focusout"].forEach(function (k) { document.addEventListener(k, function (e) { fe.push(k + ":" + e.target.id); }, true); });
+log(document.activeElement === document.body, document.hasFocus());
+t.focus(); log(document.activeElement === t);
+ta.focus(); log(document.activeElement === ta, fe.join());
+document.createElement("div").focus(); log(document.activeElement === ta);
+ta.blur(); log(document.activeElement === document.body);
+var dv = document.createElement("div"); dv.tabIndex = 0; document.body.appendChild(dv); dv.focus(); log(document.activeElement === dv);
+</script>
+</body></html>

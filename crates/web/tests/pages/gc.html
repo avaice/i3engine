@@ -1,0 +1,11 @@
+<!doctype html><body><div id="a"><span></span><span></span></div>
+<script>
+var a = document.getElementById("a");
+a.foo = { deep: [1, 2, 3] };
+a.firstChild.bar = "kept";
+var junk = [];
+for (var i = 0; i < 20000; i++) junk.push({ i: i, s: "x" + i });
+junk = null;
+for (var i = 0; i < 2000; i++) document.body.firstChild.childNodes;
+console.log(document.getElementById("a").foo.deep.join(), document.getElementById("a").firstChild.bar, a === document.body.firstChild);
+</script>

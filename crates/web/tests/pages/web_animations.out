@@ -1,0 +1,19 @@
+function function function number
+running x true 150 forwards false
+[{"offset":null,"computedOffset":0,"easing":"linear","composite":"auto","transform":"scale(1)","opacity":"1"},{"offset":null,"computedOffset":1,"easing":"linear","composite":"auto","transform":"scale(.4)","opacity":"0"}]
+1 1 true [object Animation]
+[{"offset":0,"computedOffset":0,"easing":"linear","composite":"auto","opacity":"0"},{"offset":1,"computedOffset":1,"easing":"linear","composite":"auto","opacity":"1"}]
+cancel cancel idle null
+running Infinity
+InvalidStateError
+paused
+idle
+finished 500
+running 0
+-1 running
+idle null
+running
+b rejected AbortError
+e2 finish 20
+onfinish finish 150 true finished 150 1
+finished true

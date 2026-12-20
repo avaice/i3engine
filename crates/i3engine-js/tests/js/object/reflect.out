@@ -1,0 +1,30 @@
+6
+TypeError: Function.prototype.apply was called on 1, which is a number and not a function
+TypeError: CreateListFromArrayLike called on non-object
+5 true true
+true
+TypeError: 1 is not a constructor
+true false 1
+false
+TypeError: Reflect.defineProperty called on non-object
+false true true
+1 99 undefined 8
+TypeError: Reflect.get called on non-object
+{value:1,writable:true,enumerable:true,configurable:true} undefined
+TypeError: Reflect.getOwnPropertyDescriptor called on non-object
+true null
+TypeError: Reflect.getPrototypeOf called on non-object
+true true true false
+true false
+5 "1" "2" "b" "a" true
+["0","1","length"]
+true false
+true 1 true 2 undefined
+false
+true 5 undefined
+false
+true false false
+TypeError: Object prototype may only be an Object or null: 1
+TypeError: Reflect.setPrototypeOf called on non-object
+true
+"[object Reflect]" "Reflect" 3 2 3 2

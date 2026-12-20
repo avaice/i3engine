@@ -1,0 +1,36 @@
+["2","10","b","a"]
+["y","x",2,1]
+[["2","y"],["10","x"],["b",2],["a",1]]
+["0","2"]
+["a","b","c"]
+[["0",1],["1",2]]
+["0","1","2","extra"] [1,2,3,"e"]
+["q"]
+["v"] ["h","v"]
+[7,1] [["g",7],["n",1]]
+100 99
+99 "k6"
+{a:3,b:2}
+{0:9,1:"b"}
+TypeError: Cannot assign to read only property 'a' of object '#<Object>'
+TypeError: Cannot convert undefined or null to object
+{a:1,b:2}
+{x:1,y:2}
+TypeError: Iterator value 1 is not an entry object
+TypeError: undefined is not iterable
+true false true false
+true false true true
+TypeError: Cannot convert undefined or null to object
+1 5 true null
+TypeError: Object prototype may only be an Object or null: 1
+TypeError: Object prototype may only be an Object or null: undefined
+true true
+TypeError: Cannot convert undefined or null to object
+true 1 1
+TypeError: Object prototype may only be an Object or null: 1
+TypeError: Object.setPrototypeOf called on null or undefined
+TypeError: Cyclic __proto__ value
+TypeError: #<Object> is not extensible
+TypeError: Immutable prototype object 'Object.prototype' cannot have their prototype set
+"object" "object" "object" 1 "Object"
+true

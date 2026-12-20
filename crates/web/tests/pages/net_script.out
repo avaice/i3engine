@@ -1,0 +1,29 @@
+inline 1 loading SCRIPT
+a.js js/a.js loading
+inline 2 true
+b.js true number
+missing error error SCRIPT
+inline 3 number true
+before append undefined
+after append undefined
+ran before undefined
+dynamic inline true
+ran after 1
+clone ran copy
+clone ran orig
+end of body script
+async.js true
+defer.js interactive true
+module runs after the document
+DOMContentLoaded interactive number
+dyn error error
+throws.js
+window.onerror Uncaught Error: boom
+throws onload
+dyn.js dyn1 true
+dyn1 onload load true null
+dyn.js jsonp false
+jsonp onload jsonp false
+dyn.js  true
+late onload 3
+load complete 3

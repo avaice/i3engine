@@ -1,0 +1,140 @@
+<!doctype html>
+<html><head><title>shadow</title></head><body>
+<div id="host"><span id="s1" slot="a">one</span>text<b id="b1">bold</b><!--c--></div>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+function err(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+function name(n) { return n === null ? "null" : n === window ? "window" : n === document ? "document" : n.nodeType === 3 ? '"' + n.data + '"' : n.nodeType === 11 ? "#root" : n.id || n.localName; }
+function names(l) { return "[" + Array.prototype.map.call(l, name).join(",") + "]"; }
+var host = document.getElementById("host");
+
+log("-- interfaces");
+log(typeof ShadowRoot, typeof HTMLSlotElement, typeof CDATASection, typeof ProcessingInstruction, typeof HTMLDocument);
+log(ShadowRoot.prototype instanceof DocumentFragment, CDATASection.prototype instanceof Text, ProcessingInstruction.prototype instanceof CharacterData);
+log(document instanceof HTMLDocument, document instanceof Document, Object.getPrototypeOf(document) === HTMLDocument.prototype, err(function () { new ShadowRoot(); }));
+
+var tp = document.createElement("template"); tp.innerHTML = "<i>t</i>";
+document.head.appendChild(tp.content);
+log(document.head.lastChild.localName, tp.content.childNodes.length, document.head.lastChild.parentNode === document.head);
+log([...host.attributes].map(function (a) { return a.name + "=" + a.value; }).join());
+log("-- attachShadow");
+log(host.shadowRoot, err(function () { host.attachShadow(); }), err(function () { host.attachShadow({}); }), err(function () { host.attachShadow({ mode: "x" }); }));
+log(err(function () { document.createElement("a").attachShadow({ mode: "open" }); }), err(function () { document.createElement("x-y").attachShadow({ mode: "open" }); }));
+var sr = host.attachShadow({ mode: "open" });
+log(sr instanceof ShadowRoot, sr instanceof DocumentFragment, Object.prototype.toString.call(sr), sr.nodeType, sr.nodeName);
+log(host.shadowRoot === sr, sr.host === host, sr.mode, sr.delegatesFocus, sr.slotAssignment, sr.parentNode, sr.childNodes.length);
+log(err(function () { host.attachShadow({ mode: "open" }); }), err(function () { sr.cloneNode(); }), host.cloneNode(true).shadowRoot);
+log(Array.isArray(sr.adoptedStyleSheets), sr.activeElement);
+var closedHost = document.createElement("section");
+document.body.appendChild(closedHost);
+var csr = closedHost.attachShadow({ mode: "closed", delegatesFocus: true });
+log(closedHost.shadowRoot, csr.mode, csr.delegatesFocus);
+
+log("-- content and boundaries");
+sr.innerHTML = '<p id="in">inside<i id="deep">d</i></p><slot name="a" id="sa"></slot><slot id="sd"><em id="fb">fallback</em></slot>';
+var inner = sr.getElementById("in"), deep = sr.querySelector("#deep");
+log(sr.childNodes.length, sr.firstChild === inner, inner.parentNode === sr, inner.parentElement, sr.innerHTML.slice(0, 22));
+log(document.getElementById("in"), document.querySelector("#deep"), host.querySelector("p"), sr.querySelector("span"), deep.closest("div"));
+log(host.contains(inner), sr.contains(deep), document.contains(inner), inner.isConnected, sr.isConnected);
+log(name(deep.getRootNode()), name(deep.getRootNode({ composed: true })), name(host.getRootNode()), name(sr.getRootNode({ composed: true })));
+
+log("-- slots");
+var sa = sr.getElementById("sa"), sd = sr.getElementById("sd"), s1 = document.getElementById("s1"), b1 = document.getElementById("b1");
+log(sa instanceof HTMLSlotElement, sa.name, sd.name, names(sa.assignedNodes()), names(sd.assignedNodes()), names(sd.assignedElements()));
+log(name(s1.assignedSlot), name(host.childNodes[1].assignedSlot), name(b1.assignedSlot), host.lastChild.assignedSlot, inner.assignedSlot);
+var sx = document.createElement("slot");
+sr.appendChild(sx);
+log(names(sx.assignedNodes()), names(sx.assignedNodes({ flatten: true })));
+var loose = document.createElement("slot"); loose.innerHTML = "<u>x</u>";
+log(names(loose.assignedNodes({ flatten: true })));
+
+log("-- slotchange");
+sr.addEventListener("slotchange", function (e) { log("slotchange", name(e.target), name(e.currentTarget), e.bubbles, e.composed, names(e.target.assignedNodes())); });
+s1.slot = "zzz";
+log("sync", names(sa.assignedNodes()), names(sd.assignedNodes()), s1.assignedSlot);
+Promise.resolve().then(function () {
+  log("-- after microtask");
+  var it = document.createElement("i"); it.id = "it";
+  host.appendChild(it);
+  sa.name = "zzz";
+  return Promise.resolve();
+}).then(function () {
+  log("-- remove slot / fallback");
+  sa.addEventListener("slotchange", function (e) { log("slotchange on removed", name(e.target), names(e.target.assignedNodes())); });
+  sa.remove();
+  sd.firstChild.remove();
+  sx.appendChild(document.createTextNode("fb"));
+  return Promise.resolve();
+}).then(function () {
+  log("-- events");
+  events();
+});
+
+function events() {
+  var tag = function (where) { return function (e) { log(" ", where, e.eventPhase, name(e.currentTarget), "target", name(e.target)); }; };
+  for (var t of [deep, inner, sr, host, document.body, document, window]) {
+    t.addEventListener("ping", tag(name(t)));
+  }
+  var ev = new Event("ping", { bubbles: true, composed: true });
+  deep.addEventListener("ping", function (e) { log("  path", names(e.composedPath())); }, { once: true });
+  deep.dispatchEvent(ev);
+  log("after", ev.target, ev.composedPath().length);
+  log("-- not composed");
+  deep.dispatchEvent(new Event("ping", { bubbles: true }));
+  log("-- slotted target");
+  b1.addEventListener("ping", tag("b1"));
+  sd.addEventListener("ping", tag("slot"));
+  var e2 = new Event("ping", { bubbles: true });
+  host.addEventListener("ping", function (e) { log("  path", names(e.composedPath())); }, { once: true });
+  b1.dispatchEvent(e2);
+  log("after", name(e2.target));
+  log("-- closed");
+  var cin = document.createElement("p"); cin.id = "cin";
+  csr.appendChild(cin);
+  cin.addEventListener("pong", function (e) { log("  inner", names(e.composedPath())); });
+  closedHost.addEventListener("pong", function (e) { log("  host", name(e.target), names(e.composedPath())); });
+  cin.dispatchEvent(new Event("pong", { bubbles: true, composed: true }));
+  manual();
+}
+
+function manual() {
+  log("-- manual assignment");
+  var h = document.createElement("div");
+  h.innerHTML = "<a id='m1'></a><a id='m2'></a>";
+  var m = h.attachShadow({ mode: "open", slotAssignment: "manual" });
+  m.innerHTML = "<slot id='ma'></slot><slot id='mb'></slot>";
+  var ma = m.firstChild, mb = m.lastChild;
+  log(m.slotAssignment, names(ma.assignedNodes()));
+  ma.assign(h.lastChild, h.firstChild);
+  log(names(ma.assignedNodes()), name(h.firstChild.assignedSlot));
+  mb.assign(h.firstChild);
+  log(names(ma.assignedNodes()), names(mb.assignedNodes()));
+  log(err(function () { ma.assign({}); }));
+  custom();
+}
+
+function custom() {
+  log("-- custom element with shadow");
+  class XCard extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = "<h2 id='title'><slot name='t'></slot></h2><slot></slot>";
+    }
+    connectedCallback() { log("  connected", this.shadowRoot.childNodes.length, this.shadowRoot.querySelector("slot").assignedNodes().length); }
+  }
+  customElements.define("x-card", XCard);
+  var c = document.createElement("x-card");
+  c.innerHTML = "<b slot='t'>T</b>body";
+  document.body.appendChild(c);
+  var t = c.shadowRoot.getElementById("title");
+  log(t.isConnected, name(t.getRootNode()), names(c.shadowRoot.querySelectorAll("slot")[1].assignedNodes()));
+  c.remove();
+  log(t.isConnected);
+  var mo = new MutationObserver(function (rs) { log("mutations", rs.length, rs.map(function (r) { return name(r.target); }).join()); });
+  mo.observe(document, { childList: true, subtree: true });
+  sr.appendChild(document.createElement("hr"));
+  host.appendChild(document.createElement("hr"));
+  setTimeout(function () { log("-- end"); }, 0);
+}
+</script>
+</body></html>

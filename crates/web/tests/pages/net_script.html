@@ -1,0 +1,85 @@
+<!doctype html>
+<html><head>
+<script>
+function log() { console.log(Array.prototype.map.call(arguments, String).join(" ")); }
+log("inline 1", document.readyState, document.currentScript.tagName);
+document.addEventListener("DOMContentLoaded", function () { log("DOMContentLoaded", document.readyState, typeof fromB); });
+window.addEventListener("load", function () { log("load", document.readyState, window.dynLoaded); });
+</script>
+<script src="js/defer.js" defer></script>
+<script src="js/a.js"></script>
+<script>var fromA = 1; log("inline 2", document.currentScript.src === undefined || true);</script>
+<script id="b" src="/js/b.js"></script>
+<script type="application/json">{"not": "run"}</script>
+<script type="module">log("module runs after the document");</script>
+<script src="js/missing.js" onerror="log('missing error', event.type, this.tagName)" onload="log('missing loaded?')"></script>
+<script>log("inline 3", typeof fromB, document.currentScript.textContent.length > 0);</script>
+</head>
+<body>
+<script>
+// JS が後から足すスクリプト
+var s = document.createElement("script");
+s.id = "dyn1";
+s.onload = function (e) { log("dyn1 onload", e.type, e.target === s, document.currentScript); };
+s.setAttribute("src", "js/dyn.js");
+log("before append", window.dynLoaded);
+document.head.appendChild(s);
+log("after append", window.dynLoaded);
+
+// 中身つきは入れた瞬間に実行
+var i = document.createElement("script");
+i.textContent = "log('dynamic inline', document.currentScript === i); window.ran = 1;";
+log("ran before", window.ran);
+document.body.appendChild(i);
+log("ran after", window.ran);
+// 2 度目は実行しない
+document.body.removeChild(i);
+document.body.appendChild(i);
+
+// innerHTML のスクリプトは実行しない
+var d = document.createElement("div");
+d.innerHTML = "<script>log('innerHTML must not run')<\/script>";
+document.body.appendChild(d);
+
+// 入れてすぐ外しても読み込みは続き、onload が呼ばれる（JSONP の書き方）
+(function () {
+  var j = document.createElement("script");
+  j.id = "jsonp";
+  j.onload = function () { log("jsonp onload", this.id, this.isConnected); };
+  j.setAttribute("src", "js/dyn.js");
+  document.head.appendChild(j);
+  document.head.removeChild(j);
+})();
+
+// 失敗と例外
+var f = document.createElement("script");
+f.onerror = function (e) { log("dyn error", e.type); };
+f.onload = function () { log("dyn error loaded?"); };
+f.setAttribute("src", "/status/500");
+document.head.appendChild(f);
+var t = document.createElement("script");
+t.onload = function () { log("throws onload"); };
+t.setAttribute("src", "js/throws.js");
+document.head.appendChild(t);
+window.onerror = function (m) { log("window.onerror", m); return true; };
+
+// 入れてから src を付ける
+var late = document.createElement("script");
+document.head.appendChild(late);
+late.onload = function () { log("late onload", window.dynLoaded); };
+late.setAttribute("src", "js/dyn.js");
+
+// 写しは、元が未実行なら実行される
+var c0 = document.createElement("script");
+c0.textContent = "log('clone ran', document.currentScript.id);";
+c0.id = "orig";
+var c1 = c0.cloneNode(true);
+c1.id = "copy";
+document.body.appendChild(c1);
+document.body.appendChild(c0);
+document.body.appendChild(c0.cloneNode(true));
+log("end of body script");
+</script>
+<script src="js/async.js" async></script>
+<p id="end"></p>
+</body></html>

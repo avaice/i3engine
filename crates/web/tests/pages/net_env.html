@@ -1,0 +1,54 @@
+<script>
+var log = (...a) => console.log(...a);
+function t(f) { try { log(f()); } catch (e) { log(e.constructor.name + ': ' + e.name + ': ' + e.message); } }
+var n = navigator;
+t(() => [n instanceof Navigator, Object.prototype.toString.call(n), n === window.navigator].join());
+t(() => n.userAgent);
+t(() => [n.appName, n.appCodeName, n.product, n.platform, n.vendor, n.language, n.languages.join("/"), n.onLine, n.cookieEnabled, n.webdriver, n.hardwareConcurrency, n.maxTouchPoints, n.pdfViewerEnabled].join("|"));
+t(() => [n.userAgentData.mobile, n.userAgentData.platform, n.userAgentData.brands.map((b) => b.brand).join("+")].join("|"));
+t(() => typeof n.sendBeacon + typeof n.javaEnabled + n.javaEnabled());
+t(() => [innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio, scrollX, scrollY, pageYOffset].join("|"));
+t(() => [screen.width, screen.height, screen.availWidth, screen.colorDepth, screen.orientation.type, screen instanceof Screen].join("|"));
+t(() => [origin, isSecureContext].join("|"));
+// matchMedia（幅 800、高さ 600、dpr 1.5、ダーク）
+var qs = ["(min-width: 700px)", "(max-width: 700px)", "(min-width: 50em)", "(width: 800px)", "screen and (min-width: 801px)", "(prefers-color-scheme: dark)", "(prefers-color-scheme: light)",
+  "(orientation: landscape)", "(min-resolution: 1.5dppx)", "(-webkit-min-device-pixel-ratio: 2)", "print", "not print", "all", "", "(hover: hover)", "(pointer: coarse)", "(prefers-reduced-motion: reduce)",
+  "(min-width: 100px) and (max-width: 200px)", "(max-width: 100px), (min-width: 500px)", "(foo: bar)", "only screen and (max-height: 600px)", "(min-aspect-ratio: 4/3)"];
+qs.forEach((q) => t(() => JSON.stringify(q) + " " + matchMedia(q).matches));
+var mq = matchMedia("(min-width: 1px)");
+t(() => [mq.media, mq instanceof MediaQueryList, mq instanceof EventTarget, typeof mq.addListener, mq.onchange, Object.prototype.toString.call(mq)].join("|"));
+t(() => matchMedia());
+// crypto
+var a = new Uint8Array(32), b = new Uint8Array(32);
+crypto.getRandomValues(a); crypto.getRandomValues(b);
+t(() => [a.some((x) => x !== 0), a.join() !== b.join(), crypto.getRandomValues(a) === a].join());
+var u32 = crypto.getRandomValues(new Uint32Array(4));
+t(() => u32.every((x) => x >= 0 && x < 4294967296) && u32.some((x) => x > 65535));
+t(() => crypto.getRandomValues(new Float32Array(2)));
+t(() => crypto.getRandomValues(new Uint8Array(65537)));
+t(() => crypto.getRandomValues(new Uint8Array(65536)).length);
+var ids = new Set();
+for (var i = 0; i < 100; i++) ids.add(crypto.randomUUID());
+t(() => [ids.size, [...ids].every((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s))].join());
+t(() => [crypto instanceof Crypto, Object.prototype.toString.call(crypto)].join());
+// navigator.storage / indexedDB
+n.storage.estimate().then((e) => log("estimate", typeof e.quota, e.usage));
+n.storage.persisted().then((p) => log("persisted", p));
+t(() => [typeof indexedDB, indexedDB instanceof IDBFactory, typeof IDBKeyRange, typeof IDBDatabase].join());
+var req = indexedDB.open("db", 1);
+t(() => [req instanceof IDBOpenDBRequest, req instanceof IDBRequest, req.readyState].join());
+t(() => req.result);
+req.onsuccess = () => log("idb success?");
+req.onupgradeneeded = () => log("idb upgrade?");
+req.onerror = (e) => log("idb error", e.type, e.bubbles, e.cancelable, req.readyState, req.error.name, req.result, e.target === req);
+indexedDB.deleteDatabase("db").addEventListener("error", (e) => log("idb delete error", e.target.error.name));
+indexedDB.databases().then((d) => log("databases", d.length));
+t(() => [indexedDB.cmp(1, 2), indexedDB.cmp("b", "a"), indexedDB.cmp([1, "a"], [1, "a"]), indexedDB.cmp("a", 1), indexedDB.cmp(new Date(5), 9)].join());
+t(() => indexedDB.cmp({}, 1));
+t(() => { var r = IDBKeyRange.bound(1, 5, true); return [r.lower, r.upper, r.lowerOpen, r.upperOpen, r.includes(1), r.includes(3), r.includes(5)].join(); });
+t(() => IDBKeyRange.bound(5, 1));
+t(() => indexedDB.open("x", 0));
+// sendBeacon
+t(() => [n.sendBeacon("/echo", "data"), n.sendBeacon("/echo"), n.sendBeacon("/echo", new Uint8Array(70000))].join());
+t(() => n.sendBeacon("ftp://x/"));
+</script>
