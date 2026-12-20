@@ -9,7 +9,9 @@
 mod paint;
 mod raster;
 
+use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{NodeId, names};
@@ -522,7 +524,63 @@ fn cv_measure(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     Ok(vm.array_from(&[w, a, d]))
 }
 
-// ctx, text, x, y（画面の座標）, font, align, baseline, paint, pixels, cs
+// font の px の語を k 倍にする
+fn scale_font(font: &str, k: f64) -> String {
+    let mut done = false;
+    let words: Vec<String> = font
+        .split_whitespace()
+        .map(|word| {
+            let size = word.split('/').next().unwrap_or(word);
+            match size.strip_suffix("px").and_then(|px| px.parse::<f64>().ok()) {
+                Some(px) if !done => {
+                    done = true;
+                    format!("{}px", px * k)
+                }
+                _ => word.into(),
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+// raster の座標に描いた字の濃さを、m で画面の座標に写す（双一次補間）
+fn transform_mask(src: &Mask, m: &Mat, bounds: (i32, i32, i32, i32)) -> Option<Mask> {
+    let inv = raster::invert(m)?;
+    let (x0, y0) = (f64::from(src.x0), f64::from(src.y0));
+    let (x1, y1) = (x0 + src.w as f64, y0 + src.h as f64);
+    let corners = [raster::apply(m, x0, y0), raster::apply(m, x1, y0), raster::apply(m, x0, y1), raster::apply(m, x1, y1)];
+    let left = corners.iter().fold(f64::INFINITY, |v, p| v.min(p.0));
+    let top = corners.iter().fold(f64::INFINITY, |v, p| v.min(p.1));
+    let right = corners.iter().fold(f64::NEG_INFINITY, |v, p| v.max(p.0));
+    let bottom = corners.iter().fold(f64::NEG_INFINITY, |v, p| v.max(p.1));
+    let (left, top) = ((floor(left) as i32).max(bounds.0), (floor(top) as i32).max(bounds.1));
+    let (right, bottom) = ((ceil(right) as i32).min(bounds.2), (ceil(bottom) as i32).min(bounds.3));
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let (w, h) = ((right - left) as usize, (bottom - top) as usize);
+    let at = |x: f64, y: f64| {
+        if x < 0.0 || y < 0.0 || x >= src.w as f64 || y >= src.h as f64 {
+            0.0
+        } else {
+            f64::from(src.a[y as usize * src.w + x as usize])
+        }
+    };
+    let mut a = alloc::vec![0u8; w * h];
+    for (i, out) in a.iter_mut().enumerate() {
+        let (x, y) = (f64::from(left) + (i % w) as f64 + 0.5, f64::from(top) + (i / w) as f64 + 0.5);
+        let (u, v) = raster::apply(&inv, x, y);
+        let (u, v) = (u - x0 - 0.5, v - y0 - 0.5);
+        let (iu, iv) = (floor(u), floor(v));
+        let (fu, fv) = (u - iu, v - iv);
+        let upper = at(iu, iv) * (1.0 - fu) + at(iu + 1.0, iv) * fu;
+        let lower = at(iu, iv + 1.0) * (1.0 - fu) + at(iu + 1.0, iv + 1.0) * fu;
+        *out = (upper * (1.0 - fv) + lower * fv + 0.5) as u8;
+    }
+    Some(Mask { x0: left, y0: top, w, h, a })
+}
+
+// ctx, text, x, y, font, align, baseline, paint, pixels, cs, matrix
 fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let index = canvas_of(vm, arg(args, 0))?;
     let text = str_arg(vm, args, 1)?;
@@ -531,11 +589,17 @@ fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let align = str_arg(vm, args, 5)?;
     let baseline = str_arg(vm, args, 6)?;
     let cs = parse_cs(&f64s(vm, arg(args, 9)));
+    let m = mat_of(&f64s(vm, arg(args, 10)));
     let mut store = Vec::new();
     let Some(paint) = paint_args(vm, arg(args, 7), arg(args, 8), &mut store) else { return Ok(Value::UNDEFINED) };
-    if !x.is_finite() || !y.is_finite() || text.is_empty() {
+    // 字は k 倍の大きさで作る。縦横同じ倍率の拡大と移動だけなら、画面の座標に直接描ける
+    let k = libm::sqrt(m[2] * m[2] + m[3] * m[3]);
+    if !x.is_finite() || !y.is_finite() || text.is_empty() || !(k > 0.0 && k.is_finite()) {
         return Ok(Value::UNDEFINED);
     }
+    let direct = m[1] == 0.0 && m[2] == 0.0 && m[0] == m[3] && m[0] > 0.0;
+    let (x, y) = if direct { raster::apply(&m, x, y) } else { (x * k, y * k) };
+    let font = scale_font(&font, k);
     let (width, ascent, descent) = page(vm).embedder.text_metrics(&font, &text);
     let left = match align.as_str() {
         "center" => x - width / 2.0,
@@ -556,8 +620,13 @@ fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let (bw, bh) = (bw as usize, bh as usize);
     let mut coverage = alloc::vec![0u8; bw * bh];
     page(vm).embedder.text_coverage(&font, &text, left - bx, base - by, &mut coverage, bw);
-    let mask = Mask { x0: bx as i32, y0: by as i32, w: bw, h: bh, a: coverage };
+    let mut mask = Mask { x0: bx as i32, y0: by as i32, w: bw, h: bh, a: coverage };
     let c = &mut page(vm).canvas.list[index];
+    if !direct {
+        let to_screen = [m[0] / k, m[1] / k, m[2] / k, m[3] / k, m[4], m[5]];
+        let Some(moved) = transform_mask(&mask, &to_screen, c.bounds()) else { return Ok(Value::UNDEFINED) };
+        mask = moved;
+    }
     draw(c, &Geo::Mask(mask), &paint, &cs);
     Ok(Value::UNDEFINED)
 }
@@ -689,7 +758,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
         ("cvInPath", 4, cv_in_path),
         ("cvInStroke", 5, cv_in_stroke),
         ("cvMeasure", 2, cv_measure),
-        ("cvText", 10, cv_text),
+        ("cvText", 11, cv_text),
         ("cvPng", 1, cv_png),
     ];
     for &(name, len, f) in list {

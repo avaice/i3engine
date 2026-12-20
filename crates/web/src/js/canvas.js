@@ -755,8 +755,7 @@
       if (!fin(x, y)) return;
       const p = paintOf(s, s.fillStyle);
       if (!p) return;
-      const [px, py] = pt(s.m, x, y);
-      N.cvText(this, text, px, py, s.font, s.align, s.baseline, p[0], p[1], csOf(s));
+      N.cvText(this, text, x, y, s.font, s.align, s.baseline, p[0], p[1], csOf(s), new Float64Array(s.m));
     },
     strokeText(text, x, y, maxWidth) { need(arguments, 3, 'strokeText'); S(this); },
     measureText(text) {
