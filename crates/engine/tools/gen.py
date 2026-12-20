@@ -441,7 +441,7 @@ def gen_atoms():
 
 
 def gen_entities():
-    path = os.path.join(ROOT, "target/testdata/spec/entities.json")
+    path = os.path.join(ROOT, "testdata/spec/entities.json")
     ents = json.load(open(path))
     items = sorted((k[1:].encode(), v["codepoints"]) for k, v in ents.items())
     blob = b"".join(k for k, _ in items)
@@ -489,5 +489,5 @@ def gen_entities():
 
 
 gen_atoms()
-if os.path.exists(os.path.join(ROOT, "target/testdata/spec/entities.json")):
+if os.path.exists(os.path.join(ROOT, "testdata/spec/entities.json")):
     gen_entities()

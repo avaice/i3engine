@@ -72,7 +72,7 @@ fn run(data: &[u8], step: usize, scripting: bool) -> String {
 
 #[test]
 fn html5lib_tree_construction() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/tree-construction");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tree-construction");
     let Ok(entries) = std::fs::read_dir(dir) else {
         {
             use std::io::Write;

@@ -22,7 +22,7 @@ let (pixels, skipped) = image.render(48, 48, 0xFF20_2020)?; // skipped.text、sk
 | 上限 | 入力 16MB、出力 400 万画素、要素 10 万、入れ子 48、描く要素の延べ数 20 万、重ね描きの入れ子 4、画素にした座標 ±100 万 |
 
 ```sh
-tools/fetch-testdata.sh                    # 見本を target/testdata に取得
+tools/fetch-testdata.sh                    # 見本を testdata に取得
 cargo test                                 # 見本がなければ、それを使うテストは飛ばす
 cargo run --release --example bench        # 読む・描く速さ
 cargo run --release --example png -- <出力フォルダ> <長い辺の画素数> <SVG>...

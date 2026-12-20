@@ -30,7 +30,7 @@ loop {
 各段は単独でも使える: `url::Url`、`http::{Request, ResponseParser}`、`inflate::Inflate`、`encoding::{Decoder, TextDecoder}`、`data_url::decode`。
 
 ```sh
-tools/fetch-testdata.sh             # テストとベンチのデータを target/testdata に取得
+tools/fetch-testdata.sh             # テストとベンチのデータを testdata に取得
 cargo test                          # データがなければ、それを使うテストは飛ばす
 cargo run --release --example bench # 速さ（tools/bench-zlib.py が比較相手）
 python3 tools/gen.py                # src/encoding_gen.rs を作り直す

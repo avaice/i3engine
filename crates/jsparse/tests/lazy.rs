@@ -65,7 +65,7 @@ fn reparse_module() {
 
 #[test]
 fn reparse_test262_pass() {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/testdata/test262-parser-tests/pass");
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/test262-parser-tests/pass");
     if !base.is_dir() {
         eprintln!("skip: run tools/fetch-testdata.sh");
         return;

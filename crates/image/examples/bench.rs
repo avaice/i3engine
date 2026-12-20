@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 fn data(path: &str) -> Option<Vec<u8>> {
-    let full = format!("{}/target/testdata/{path}", env!("CARGO_MANIFEST_DIR"));
+    let full = format!("{}/testdata/{path}", env!("CARGO_MANIFEST_DIR"));
     let found = std::fs::read(&full).ok();
     if found.is_none() {
         eprintln!("{full}: not found (run tools/fetch-testdata.sh)");

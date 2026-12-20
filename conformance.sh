@@ -12,7 +12,7 @@ esac
 cd "$(dirname "$0")"
 
 WEB=crates/web
-WPT_TREE="${WPT_ROOT:-$WEB/target/testdata/wpt}"
+WPT_TREE="${WPT_ROOT:-$WEB/testdata/wpt}"
 # テストではないフォルダ
 NOT_AREA=" resources common support reference tools META.yml WEB_FEATURES.yml "
 

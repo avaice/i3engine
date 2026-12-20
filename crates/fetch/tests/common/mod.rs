@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-/// target/testdata の下のファイル。なければ None（取得していない）
+/// testdata の下のファイル。なければ None（取得していない）
 pub fn data(path: &str) -> Option<Vec<u8>> {
-    let full = format!("{}/target/testdata/{path}", env!("CARGO_MANIFEST_DIR"));
+    let full = format!("{}/testdata/{path}", env!("CARGO_MANIFEST_DIR"));
     let found = std::fs::read(full).ok();
     if found.is_none() {
         note(&format!("skipped: no {path} (run tools/fetch-testdata.sh)"));
@@ -17,9 +17,9 @@ pub fn text(path: &str) -> Option<String> {
     data(path).map(|d| String::from_utf8(d).unwrap())
 }
 
-/// target/testdata の下のディレクトリにあるファイル名
+/// testdata の下のディレクトリにあるファイル名
 pub fn list(dir: &str) -> Vec<String> {
-    let full = format!("{}/target/testdata/{dir}", env!("CARGO_MANIFEST_DIR"));
+    let full = format!("{}/testdata/{dir}", env!("CARGO_MANIFEST_DIR"));
     let Ok(entries) = std::fs::read_dir(full) else {
         note(&format!("skipped: no {dir} (run tools/fetch-testdata.sh)"));
         return Vec::new();

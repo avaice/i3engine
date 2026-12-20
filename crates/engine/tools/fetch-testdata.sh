@@ -1,5 +1,5 @@
 #!/bin/sh
-# テストとベンチのデータを engine/target/testdata に取得する
+# テストとベンチのデータを engine/testdata に取得する
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -8,7 +8,7 @@ HTML5LIB=c5495c539ca8a79c3c5107f5f14010bcff9a35d5 # トークナイザ（html5li
 WPT=8746bafe086e036b5e5be028ac200e4a595ef3d0      # ツリー構築（html5lib-tests から WPT へ移管された）
 CSS=203ce36bffd617db7f118c551e32794561fb273d      # CSS の構文と色（css-parsing-tests）
 
-OUT=target/testdata
+OUT=testdata
 mkdir -p "$OUT/tokenizer" "$OUT/tree-construction" "$OUT/spec" "$OUT/css-parsing"
 
 curl -fsSL "https://github.com/SimonSapin/css-parsing-tests/archive/$CSS.tar.gz" \

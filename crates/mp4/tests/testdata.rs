@@ -1,11 +1,11 @@
-// target/testdata（tools/gen_testdata.sh が作る）を使った検査。無ければ飛ばす
+// testdata（tools/gen_testdata.sh が作る）を使った検査。無ければ飛ばす
 mod common;
 use common::*;
 use mp4::{Demuxer, Event, Mp4File, Sample};
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/testdata")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
 
 fn load(name: &str) -> Option<Vec<u8>> {

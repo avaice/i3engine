@@ -11,7 +11,7 @@ fn main() {
     let only = args.next().filter(|a| a != "all");
     let runs: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(10);
     let verbose = std::env::var("VERBOSE").is_ok();
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/pages");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/pages");
     let Ok(entries) = std::fs::read_dir(dir) else {
         eprintln!("no data (run tools/fetch-pages.py)");
         return;

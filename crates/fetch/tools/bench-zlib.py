@@ -17,11 +17,11 @@ def best(run):
 
 print("zlib", zlib.ZLIB_RUNTIME_VERSION)
 for name in ("whatwg.html", "ja.html"):
-    gz = open(f"{ROOT}/target/testdata/bench/{name}.gz", "rb").read()
+    gz = open(f"{ROOT}/testdata/bench/{name}.gz", "rb").read()
     size = len(zlib.decompress(gz, 31))
     print(f"{name}.gz gzip        {size / 1048576 / best(lambda: zlib.decompress(gz, 31)):8.1f} MB/s")
     raw = gz[10:-8]
     print(f"{name}.gz raw deflate {size / 1048576 / best(lambda: zlib.decompress(raw, -15)):8.1f} MB/s")
 for name, codec in (("ja.sjis", "cp932"), ("ja.euc", "euc_jp"), ("ja.jis", "iso2022_jp"), ("ja.utf8", "utf-8")):
-    data = open(f"{ROOT}/target/testdata/text/{name}", "rb").read()
+    data = open(f"{ROOT}/testdata/text/{name}", "rb").read()
     print(f"{name} decode + encode utf-8 {len(data) / 1048576 / best(lambda: data.decode(codec, 'replace').encode('utf-8')):8.1f} MB/s")

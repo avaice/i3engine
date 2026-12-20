@@ -1,9 +1,9 @@
 //! web-platform-tests (testharness) を Kingy のエンジンで流して、通った数を数える
 //! cargo run --profile fast --example wpt -- [パスの先頭 ...] [--all] [--compare] [--update] [--no-write] [-v] [-j N]
-//! - WPT は target/testdata/wpt（tools/fetch-wpt.sh で取る。WPT_ROOT で差し替え可）
+//! - WPT は testdata/wpt（tools/fetch-wpt.sh で取る。WPT_ROOT で差し替え可）
 //! - 親が子プロセス（--child）を N 個動かし、テストを 1 件ずつ stdin で渡して結果を stdout で受ける。
 //!   子が死んだら（panic = abort）CRASH にして子を立て直す
-//! - 結果: tests/wpt/results.txt（基準）、target/wpt-details.jsonl（失敗の中身）
+//! - 結果: tests/wpt/results.txt（基準）、<ワークスペース>/target/wpt-details.jsonl（失敗の中身）
 //! - SLOW_SECS 秒以上かかったテストは tests/wpt/slow.txt に残し、次から飛ばす（--all か id をそのまま指定すると流す）
 #![allow(dead_code)]
 #[path = "../tests/common/fakenet.rs"]
@@ -41,7 +41,7 @@ fn manifest() -> PathBuf {
 }
 
 fn wpt_root() -> PathBuf {
-    std::env::var("WPT_ROOT").map(PathBuf::from).unwrap_or_else(|_| manifest().join("target/testdata/wpt"))
+    std::env::var("WPT_ROOT").map(PathBuf::from).unwrap_or_else(|_| manifest().join("testdata/wpt"))
 }
 
 // ---- 小さな JSON ----
@@ -1384,7 +1384,7 @@ fn main() {
             let fails: Vec<String> = r.fails.iter().map(|f| format!("[{},{},{}]", jstr(&f.0), jstr(&f.1), jstr(&f.2))).collect();
             d.push_str(&format!("{{\"id\":{},\"status\":{},\"secs\":{:.2},\"passed\":{},\"total\":{},\"msg\":{},\"fails\":[{}]}}\n", jstr(&r.id), jstr(&r.status), r.secs, r.passed, r.total, jstr(&r.msg), fails.join(",")));
         }
-        let dp = manifest().join("target/wpt-details.jsonl");
+        let dp = manifest().join("../../target/wpt-details.jsonl");
         let _ = std::fs::create_dir_all(dp.parent().unwrap());
         std::fs::write(dp, d).expect("write details");
     }

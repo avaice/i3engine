@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# ベンチ用に、実物のページと、そのページが読み込むスタイルシートを target/testdata/pages に取得する
+# ベンチ用に、実物のページと、そのページが読み込むスタイルシートを testdata/pages に取得する
 #   python3 tools/fetch-pages.py
 import os, re, subprocess, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "target/testdata/pages")
+OUT = os.path.join(ROOT, "testdata/pages")
 PAGES = {
     "whatwg": "https://html.spec.whatwg.org/",
     "ecma262": "https://tc39.es/ecma262/",

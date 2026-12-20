@@ -8,9 +8,3 @@ edition = "2024"
 layout = { path = "../layout" }
 font = { path = "../font" }
 svg = { path = "../svg" }
-
-[profile.release]
-panic = "abort"
-opt-level = 3
-lto = true
-codegen-units = 1

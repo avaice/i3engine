@@ -766,7 +766,7 @@ fn normalize(msg: &str) -> String {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = crate_dir.join("target/testdata/test262");
+    let root = crate_dir.join("testdata/test262");
     if args.first().map(|s| s.as_str()) == Some("--worker") {
         worker(PathBuf::from(&args[1]));
         return;
@@ -861,8 +861,8 @@ fn main() {
             details.push_str(&format!("{{\"path\":{},\"status\":\"{}\",\"message\":{}}}\n", json_str(f), st.name(), json_str(msg)));
         }
     }
-    let _ = std::fs::create_dir_all(crate_dir.join("target"));
-    std::fs::write(crate_dir.join("target/test262-details.jsonl"), details).unwrap();
+    let _ = std::fs::create_dir_all(crate_dir.join("../../target"));
+    std::fs::write(crate_dir.join("../../target/test262-details.jsonl"), details).unwrap();
 
     // 集計
     let mut top: BTreeMap<String, (usize, usize)> = BTreeMap::new();

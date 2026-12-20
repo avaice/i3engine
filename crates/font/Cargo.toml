@@ -5,12 +5,3 @@ edition = "2024"
 
 [features]
 core-text = []
-
-[profile.release]
-panic = "abort"
-opt-level = 3 # 速度を優先する
-lto = true
-codegen-units = 1
-
-[profile.bench]
-debug = true

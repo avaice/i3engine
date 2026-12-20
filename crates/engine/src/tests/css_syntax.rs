@@ -142,7 +142,7 @@ fn same(got: &Json, want: &Json) -> bool {
 }
 
 fn run(file: &str, f: impl Fn(&str, &Tokens) -> Json) -> Option<(usize, usize)> {
-    let path = format!("{}/target/testdata/css-parsing/{file}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/testdata/css-parsing/{file}", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(path).ok()?;
     let doc = json::parse(&text);
     let (mut pass, mut fail) = (0, 0);
@@ -277,7 +277,7 @@ fn css_color_tests() {
     let (mut pass, mut near, mut fail) = (0, 0, 0);
     let mut tk = Tokens::new();
     for file in files {
-        let path = format!("{}/target/testdata/css-parsing/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/testdata/css-parsing/{file}", env!("CARGO_MANIFEST_DIR"));
         let Ok(text) = std::fs::read_to_string(path) else {
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "skipped: no test data (run tools/fetch-testdata.sh)");

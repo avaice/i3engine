@@ -137,7 +137,7 @@ fn expected(output: &Json, double: bool) -> Option<Vec<Token>> {
 
 #[test]
 fn html5lib_tokenizer() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/tokenizer");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tokenizer");
     let Ok(entries) = std::fs::read_dir(dir) else {
         {
             use std::io::Write;

@@ -305,7 +305,7 @@ fn chunk_sizes() {
 // html5lib のテストの入力を、でたらめな位置で切ったり混ぜたりして流す
 #[test]
 fn mutated_test_inputs() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/tree-construction");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tree-construction");
     let Ok(entries) = std::fs::read_dir(dir) else {
         {
             use std::io::Write;

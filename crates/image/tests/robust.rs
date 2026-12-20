@@ -45,7 +45,7 @@ struct Stats {
 }
 
 impl Stats {
-    /// 1 回読む。パニックしたら入力を target/testdata/crash に残す
+    /// 1 回読む。パニックしたら入力を testdata/crash に残す
     fn run(&mut self, label: &str, bytes: &[u8]) {
         let fit = if self.cases.is_multiple_of(2) { None } else { Some((8, 8)) };
         let estimate = image::memory(bytes, fit);

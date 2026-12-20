@@ -7,15 +7,3 @@ edition = "2024"
 mp4 = { path = "../mp4" }
 h264 = { path = "../h264" }
 aac = { path = "../aac" }
-
-[profile.dev]
-opt-level = 2 # テストが遅すぎないように（桁あふれの検査は残る）
-
-[profile.release]
-panic = "abort"
-opt-level = 3 # 速度を優先する
-lto = true
-codegen-units = 1
-
-[profile.bench]
-debug = true

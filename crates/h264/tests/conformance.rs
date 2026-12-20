@@ -1,5 +1,5 @@
 //! AVFoundation（VideoToolbox）の復号結果とビット単位で比べる。
-//! テストデータは tools/gen_testdata.sh で target/testdata/ に作る。なければスキップ
+//! テストデータは tools/gen_testdata.sh で testdata/ に作る。なければスキップ
 mod common;
 use h264::Decoder;
 

@@ -7,15 +7,3 @@ edition = "2024"
 zune-core = { version = "0.5", default-features = false }
 zune-jpeg = { version = "0.5", default-features = false }
 zune-png = { version = "0.5", default-features = false }
-
-[profile.dev]
-opt-level = 2 # テストが遅すぎないように（桁あふれの検査は残る）
-
-[profile.release]
-panic = "abort"
-opt-level = 3 # 速度を優先する
-lto = true
-codegen-units = 1
-
-[profile.bench]
-debug = true

@@ -15,7 +15,7 @@ fn split_adts(d: &[u8]) -> ([u8; 2], Vec<&[u8]>) {
 }
 
 fn main() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/");
     let mut files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
         files = ["music44_st_128", "music48_st_160", "music44_mono_64", "sweep48_st_256"]

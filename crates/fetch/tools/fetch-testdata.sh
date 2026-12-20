@@ -1,5 +1,5 @@
 #!/bin/sh
-# テストとベンチのデータを fetch/target/testdata に取得する
+# テストとベンチのデータを fetch/testdata に取得する
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -8,7 +8,7 @@ WPT=8746bafe086e036b5e5be028ac200e4a595ef3d0
 HTML5LIB=c5495c539ca8a79c3c5107f5f14010bcff9a35d5
 ENCODING=7d2e3e08e11f57ba1b080390b490d53648c6f69c # whatwg/encoding（変換表の元）
 
-OUT=target/testdata
+OUT=testdata
 mkdir -p "$OUT/wpt" "$OUT/prescan" "$OUT/encoding" "$OUT/http" "$OUT/bench"
 
 get() { [ -f "$2" ] || curl -fsSL "$1" -o "$2"; }

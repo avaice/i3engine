@@ -1,9 +1,9 @@
 //! WPT の reftest を、Kingy 本物の CSS・layout・paint で 800x600 に描いて、画素を比べる
 //! cargo run --profile fast --example reftest -- [パスの先頭 ...] [--compare] [--update] [--no-write] [-v] [-j N] [--png DIR]
-//! - WPT は target/testdata/wpt（tools/fetch-wpt.sh。WPT_ROOT で差し替え可）、フォントは <repo>/fonts（FONT_DIR で差し替え可）
+//! - WPT は testdata/wpt（tools/fetch-wpt.sh。WPT_ROOT で差し替え可）、フォントは <repo>/fonts（FONT_DIR で差し替え可）
 //! - 親が子プロセス（--child）を N 個動かし、テストを 1 件ずつ stdin で渡して結果を stdout で受ける。
 //!   子が死んだら CRASH、返事がなければ TIMEOUT にして子を立て直す（wpt.rs と同じ）
-//! - 結果: tests/reftest/results.txt（基準）、target/reftest-details.txt
+//! - 結果: tests/reftest/results.txt（基準）、<ワークスペース>/target/reftest-details.txt
 //! - 比較: <link rel=match|mismatch>（参照の先の参照もたどる）、<meta name=fuzzy>、reftest-wait
 #![allow(dead_code)]
 #[path = "../tests/common/fakenet.rs"]
@@ -36,7 +36,7 @@ fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 fn wpt_root() -> PathBuf {
-    std::env::var("WPT_ROOT").map(PathBuf::from).unwrap_or_else(|_| manifest().join("target/testdata/wpt"))
+    std::env::var("WPT_ROOT").map(PathBuf::from).unwrap_or_else(|_| manifest().join("testdata/wpt"))
 }
 fn font_dir() -> PathBuf {
     std::env::var("FONT_DIR").map(PathBuf::from).unwrap_or_else(|_| manifest().join("../../fonts"))
@@ -1011,7 +1011,7 @@ fn main() {
     }
     if !no_write {
         let d: String = results.iter().map(|r| format!("{} {} {}\n", r.id, r.status, r.msg)).collect();
-        let dp = manifest().join("target/reftest-details.txt");
+        let dp = manifest().join("../../target/reftest-details.txt");
         let _ = std::fs::create_dir_all(dp.parent().unwrap());
         let _ = std::fs::write(dp, d);
     }

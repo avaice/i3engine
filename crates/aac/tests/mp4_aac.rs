@@ -1,4 +1,4 @@
-// crates/mp4 で分解した標本をそのまま復号する（target/testdata が無ければ飛ばす）
+// crates/mp4 で分解した標本をそのまま復号する（testdata が無ければ飛ばす）
 mod common;
 use common::*;
 use mp4::{Codec, Demuxer, Event, Mp4File, TrackKind};
@@ -11,7 +11,7 @@ fn asc_of(t: &mp4::Track) -> Vec<u8> {
 }
 
 fn mp4_dir() -> std::path::PathBuf {
-    dir().join("../../../mp4/target/testdata")
+    dir().join("../../mp4/testdata")
 }
 
 /// 通常の MP4。先頭の遅れは編集リストがあればそれで落とす（afconvert の m4a は iTunSMPB なので探す）

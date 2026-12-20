@@ -15,7 +15,7 @@ let style = styles.get(node); // display: none の中は None
 ```
 
 ```sh
-tools/fetch-testdata.sh                # テストとベンチのデータを target/testdata に取得
+tools/fetch-testdata.sh                # テストとベンチのデータを testdata に取得
 python3 tools/fetch-pages.py           # CSS のベンチに使う実物のページを取得
 cargo test                             # データがなければ html5lib と css-parsing-tests のテストは飛ばす
 cargo run --release --example bench    # HTML の速さとメモリ量

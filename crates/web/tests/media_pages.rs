@@ -1,5 +1,5 @@
 //! tests/media/*.html（MediaSource で再生）を動かし、.out と比べる。
-//! 素材は crates/mp4/target/testdata（crates/mp4/tools/gen_testdata.sh で作る）。なければスキップ
+//! 素材は crates/mp4/testdata（crates/mp4/tools/gen_testdata.sh で作る）。なければスキップ
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -8,9 +8,9 @@ mod fakenet;
 
 #[test]
 fn media_pages() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mp4/target");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mp4");
     if !root.join("testdata/frag_video_init.mp4").exists() {
-        eprintln!("crates/mp4/target/testdata がないのでスキップ");
+        eprintln!("crates/mp4/testdata がないのでスキップ");
         return;
     }
     // http://testdata/<名前> を素材の置き場から返す

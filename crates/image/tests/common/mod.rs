@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
 
 /// `dir` の中の、拡張子が `exts` のどれかのファイル（名前順）。フォルダがなければ空

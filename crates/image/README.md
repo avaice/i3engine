@@ -24,7 +24,7 @@ for (y, row) in image.pixels.chunks_exact(image.width as usize).enumerate() {
 - 読んでいる間に使うメモリの見積もり（`memory`）が上限（`MEMORY`。`decode_within` なら渡した値）を超える画像は、読まずに `TooLarge` を返す
 
 ```sh
-tools/fetch-testdata.sh             # テストとベンチの画像を target/testdata に取得（正解の画素は sips・ImageMagick・dwebp で作る）
+tools/fetch-testdata.sh             # テストとベンチの画像を testdata に取得（正解の画素は sips・ImageMagick・dwebp で作る）
 cargo test                          # 画像がなければ、それを使うテストは飛ばす
 cargo run --release --example bench # 速さ（100 万画素あたりの ms）
 cargo run --release --example view -- <画像> <出力.png> [幅 高さ]

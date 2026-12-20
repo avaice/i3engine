@@ -45,7 +45,7 @@ static GLOBAL: Counting = Counting;
 fn main() {
     let mut args = std::env::args().skip(1);
     let path =
-        args.next().unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata/spec/whatwg.html").into());
+        args.next().unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/spec/whatwg.html").into());
     let runs: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(10);
     let data = match std::fs::read(&path) {
         Ok(d) => d,

@@ -4,7 +4,7 @@
 import json, os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "target/testdata/encoding")
+SRC = os.path.join(ROOT, "testdata/encoding")
 
 
 def index(name):

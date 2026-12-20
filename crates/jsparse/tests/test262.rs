@@ -4,7 +4,7 @@ use jsparse::{Options, parse};
 use std::path::Path;
 
 fn run_dir(dir: &str, lazy: bool, expect_ok: bool) -> (usize, Vec<String>) {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/testdata/test262-parser-tests").join(dir);
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/test262-parser-tests").join(dir);
     let mut total = 0;
     let mut bad = Vec::new();
     let mut files: Vec<_> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path()).collect();
@@ -31,7 +31,7 @@ fn run_dir(dir: &str, lazy: bool, expect_ok: bool) -> (usize, Vec<String>) {
 }
 
 fn available() -> bool {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/testdata/test262-parser-tests/pass").is_dir()
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/test262-parser-tests/pass").is_dir()
 }
 
 fn in_big_thread<F: FnOnce() + Send + 'static>(f: F) {

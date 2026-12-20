@@ -9,12 +9,3 @@ tiny-skia = { version = "0.12", default-features = false, features = ["no-std-fl
 bytemuck = "1"
 libm = "0.2"
 image = { path = "../image" }
-
-[profile.release]
-panic = "abort"
-opt-level = 3 # 速度を優先する
-lto = true
-codegen-units = 1
-
-[profile.bench]
-debug = true

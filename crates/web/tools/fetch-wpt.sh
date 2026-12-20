@@ -1,5 +1,5 @@
 #!/bin/sh
-# web-platform-tests の一部を target/testdata/wpt に取ってくる（版は固定）
+# web-platform-tests の一部を testdata/wpt に取ってくる（版は固定）
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -101,7 +101,7 @@ FileAPI
 web-animations
 "
 
-OUT=target/testdata/wpt
+OUT=testdata/wpt
 if [ ! -d "$OUT/.git" ]; then
   mkdir -p "$OUT"
   git -C "$OUT" init -q

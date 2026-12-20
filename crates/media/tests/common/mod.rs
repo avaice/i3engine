@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 pub fn crate_data(krate: &str, name: &str) -> Option<Vec<u8>> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(krate).join("target/testdata").join(name);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(krate).join("testdata").join(name);
     std::fs::read(p).ok()
 }
 

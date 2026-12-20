@@ -1,5 +1,5 @@
 #!/bin/sh
-# テストと見比べ用の SVG を svg/target/testdata に取得する
+# テストと見比べ用の SVG を svg/testdata に取得する
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -10,7 +10,7 @@ MATERIAL=4.0.0
 FLAGS=v7.2.3
 W3C=20110816
 
-OUT=target/testdata
+OUT=testdata
 mkdir -p "$OUT/ooui" "$OUT/feather" "$OUT/material" "$OUT/flags" "$OUT/w3c" "$OUT/logos" "$OUT/css"
 
 get() { [ -s "$2" ] || curl -fsSL -A 'Kingy/0.1' "$1" -o "$2" || echo "取得できない: $1"; }

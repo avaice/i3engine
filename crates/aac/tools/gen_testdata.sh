@@ -1,10 +1,10 @@
 #!/bin/bash
-# テスト用の AAC と、afconvert が復号した PCM を crates/aac/target/testdata/ に作る（macOS）
+# テスト用の AAC と、afconvert が復号した PCM を crates/aac/testdata/ に作る（macOS）
 #   NAME.aac（ADTS）・NAME.m4a・NAME.ref.wav（m4a を afconvert で 16bit に復号したもの）
 #   he_*: HE-AAC（SBR・PS）。frag_audio_all・plain.ref.wav: crates/mp4 のテストデータの復号（あれば）
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="$here/../target/testdata"
+out="$here/../testdata"
 src="$out/src"
 rm -rf "$out"; mkdir -p "$src"
 python3 "$here/gen_signals.py" "$src"
@@ -28,7 +28,7 @@ afconvert -f adts -d aach -b 64000 "$src/music44_st.wav" "$out/he_music44_st.aac
 afconvert -f m4af -d aach -b 64000 "$src/music44_st.wav" "$out/he_music44_st.m4a"
 afconvert -f m4af -d aacp -b 32000 "$src/music44_st.wav" "$out/he2_music44_st.m4a"
 afconvert -f WAVE -d LEI16 "$out/he_music44_st.m4a" "$out/he_music44_st.ref.wav"
-mp4="$here/../../mp4/target/testdata"
+mp4="$here/../../mp4/testdata"
 for f in frag_audio_all plain; do
     if [ -f "$mp4/$f.mp4" ]; then afconvert -f WAVE -d LEI16 "$mp4/$f.mp4" "$out/$f.ref.wav"; fi
 done

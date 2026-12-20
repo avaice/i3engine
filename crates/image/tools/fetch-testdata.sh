@@ -1,9 +1,9 @@
 #!/bin/sh
-# テストとベンチの画像を image/target/testdata に取得し、正解の画素（sips の BMP、ImageMagick・dwebp の PAM）を作る
+# テストとベンチの画像を image/testdata に取得し、正解の画素（sips の BMP、ImageMagick・dwebp の PAM）を作る
 set -eu
 cd "$(dirname "$0")/.."
 
-OUT=target/testdata
+OUT=testdata
 mkdir -p "$OUT/pngsuite" "$OUT/photo" "$OUT/jpeg" "$OUT/png" "$OUT/gif" "$OUT/webp" "$OUT/web"
 
 get() { [ -s "$2" ] || curl -fsSL -A 'Kingy/0.1' "$1" -o "$2"; }

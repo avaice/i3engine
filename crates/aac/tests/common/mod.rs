@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 pub fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/testdata")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
 
 pub fn load(name: &str) -> Option<Vec<u8>> {

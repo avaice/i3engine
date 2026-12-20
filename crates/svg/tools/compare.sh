@@ -1,17 +1,17 @@
 #!/bin/sh
-# 見本（target/testdata）を描いて、rsvg-convert の出力と並べた一覧を <出力フォルダ>/sheet-*.png に作る
+# 見本（testdata）を描いて、rsvg-convert の出力と並べた一覧を <出力フォルダ>/sheet-*.png に作る
 #   tools/compare.sh <出力フォルダ>
 set -eu
 cd "$(dirname "$0")/.."
 OUT=$1
-DATA=target/testdata
+DATA=testdata
 cargo build -q --release --example png
 
 run() { # 名前 長い辺 列の数 ファイル...
   name=$1 long=$2 columns=$3
   shift 3
   rm -rf "$OUT/$name" "$OUT/$name-ref"
-  target/release/examples/png "$OUT/$name" "$long" "$@" >"$OUT/$name.log"
+  ../../target/release/examples/png "$OUT/$name" "$long" "$@" >"$OUT/$name.log"
   grep -E '=|ではない|描けない' "$OUT/$name.log" || true
   python3 tools/compare.py "$OUT/sheet-$name.png" "$OUT/$name" "$(dirname "$1")" "$columns" | tail -1
 }

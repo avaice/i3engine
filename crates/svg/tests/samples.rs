@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata");
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata");
 
 #[test]
 fn samples_draw() {

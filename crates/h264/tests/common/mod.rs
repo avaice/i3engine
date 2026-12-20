@@ -91,6 +91,6 @@ pub fn read_mp4(d: &[u8]) -> Track {
 }
 
 pub fn testdata(name: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/testdata").join(name);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name);
     if p.exists() { Some(p) } else { None }
 }

@@ -1,7 +1,7 @@
 //! 合成ストリームを作る（VideoToolbox のエンコーダが出さない構文を試すため）。
 //! 残差は使わず（cbp = 0）、画は I_PCM で作る。複数参照・参照リストの並べ替え・重み付き予測・
 //! 時間／空間ダイレクト・B ピラミッド・MMCO と長期参照・複数スライス・デブロックの設定・POC の種類を乱数で混ぜる。
-//! 使い方: cargo run --release --example gen_synth → target/testdata/synth_*.syn
+//! 使い方: cargo run --release --example gen_synth → testdata/synth_*.syn
 //!         tools/gen_testdata.sh synth で MP4 と基準 YUV にする
 use std::collections::BTreeSet;
 
@@ -973,7 +973,7 @@ fn run(c: Cfg) {
         o.extend_from_slice(&(s.len() as u32).to_le_bytes());
         o.extend_from_slice(s);
     }
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/testdata");
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("synth_{name}.syn")), o).unwrap();
     println!("synth_{name}: {} フレーム", g.out.len());

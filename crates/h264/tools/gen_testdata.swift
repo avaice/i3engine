@@ -1,5 +1,5 @@
 // テスト用の H.264 を作る: 合成映像 → AVAssetWriter で MP4 → AVAssetReader（VideoToolbox）で基準の YUV
-// 使い方: tools/gen_testdata.sh（出力は target/testdata/）
+// 使い方: tools/gen_testdata.sh（出力は testdata/）
 import AVFoundation
 import CoreVideo
 import Foundation
@@ -374,7 +374,7 @@ func wrapSynth(_ src: URL, to url: URL) throws {
 }
 
 let args = CommandLine.arguments
-let outDir = URL(fileURLWithPath: args.count > 1 ? args[1] : "target/testdata")
+let outDir = URL(fileURLWithPath: args.count > 1 ? args[1] : "testdata")
 let only = args.count > 2 ? args[2] : nil
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 if only == "synth" {

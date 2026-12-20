@@ -1,4 +1,4 @@
-// afconvert で作った AAC-LC を復号し、afconvert が復号した PCM と比べる（target/testdata が無ければ飛ばす）
+// afconvert で作った AAC-LC を復号し、afconvert が復号した PCM と比べる（testdata が無ければ飛ばす）
 mod common;
 use common::*;
 

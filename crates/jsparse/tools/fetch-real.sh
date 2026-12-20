@@ -1,9 +1,9 @@
 #!/bin/sh
-# 実物の JS（YouTube の player と desktop 系）を target/testdata/real に取得する。URL は変わるので、HTML から探す
+# 実物の JS（YouTube の player と desktop 系）を testdata/real に取得する。URL は変わるので、HTML から探す
 set -eu
 cd "$(dirname "$0")/.."
 
-OUT=target/testdata/real
+OUT=testdata/real
 mkdir -p "$OUT"
 UA="Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
 

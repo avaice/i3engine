@@ -1,10 +1,10 @@
-// 見本（target/testdata）を読んで描く速さを表示する
+// 見本（testdata）を読んで描く速さを表示する
 //   cargo run --release --example bench
 
 use std::hint::black_box;
 use std::time::Instant;
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/target/testdata");
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata");
 
 // 何度かやって、一番速かった回のミリ秒
 fn best<T>(runs: usize, mut f: impl FnMut() -> T) -> f64 {
