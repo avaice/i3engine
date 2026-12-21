@@ -109,6 +109,8 @@ pub struct Loader {
     drained: u64,
     body_len: u64,
     pub max_redirects: u32,
+    /// false なら 3xx を追わず、そのまま応答として返す（Fetch の redirect mode "manual"）
+    pub follow_redirects: bool,
     pub max_body: u64,
     pub body_mode: BodyMode,
     /// 文字コードの手がかりがないときに使うもの
@@ -136,6 +138,7 @@ impl Loader {
             drained: 0,
             body_len: 0,
             max_redirects: MAX_REDIRECTS,
+            follow_redirects: true,
             max_body: MAX_BODY,
             body_mode: BodyMode::Auto,
             fallback: Encoding::Windows1252,
@@ -293,7 +296,7 @@ impl Loader {
 
     fn on_head(&mut self, sink: &mut dyn FnMut(Event)) {
         let Some(response) = self.parser.response() else { return };
-        if let Some(to) = response.redirect(&self.request.url) {
+        if let Some(to) = response.redirect(&self.request.url).filter(|_| self.follow_redirects) {
             let to = match to {
                 Ok(to) if matches!(to.scheme(), "http" | "https") => to,
                 Ok(_) => return self.state = State::Failed(LoadError::Scheme),
