@@ -110,6 +110,21 @@ impl Fake {
             self.push(now + 5.0, Ev::Done { id, err: Some("net::ERR_NAME_NOT_RESOLVED".into()) });
             return;
         };
+        // 保存したサイトは元の応答ヘッダーを持たないので、CORS は許す応答にする（プリフライトにも応える）
+        let hget = |n: &str| req.headers.iter().find(|h| h.0.eq_ignore_ascii_case(n)).map(|h| h.1.clone());
+        let mut cors = Vec::new();
+        if let Some(o) = hget("origin") {
+            cors.push(("access-control-allow-origin".to_string(), o));
+            cors.push(("access-control-allow-credentials".to_string(), "true".to_string()));
+        }
+        if req.method == "OPTIONS" && hget("access-control-request-method").is_some() {
+            cors.push(("access-control-allow-methods".to_string(), hget("access-control-request-method").unwrap_or_default()));
+            if let Some(h) = hget("access-control-request-headers") {
+                cors.push(("access-control-allow-headers".to_string(), h));
+            }
+            self.deliver(id, now + 10.0, 204, "No Content", cors, &req.url, b"", 64, 1.0);
+            return;
+        }
         let path = rest.split(['?', '#']).next().unwrap();
         let ct = if path.ends_with(".css") {
             "text/css"
@@ -122,13 +137,16 @@ impl Fake {
         };
         match std::fs::read(PathBuf::from(root).join(path)) {
             Ok(b) => {
-                let headers = vec![("content-type".to_string(), ct.to_string()), ("content-length".to_string(), b.len().to_string())];
+                let mut headers = vec![("content-type".to_string(), ct.to_string()), ("content-length".to_string(), b.len().to_string())];
+                headers.extend(cors);
                 self.deliver(id, now + 10.0, 200, "OK", headers, &req.url, &b, 65536, 1.0);
             }
             Err(_) if is_live(rest) => self.fetch_live(id, req),
             Err(_) => {
                 eprintln!("[net miss] {} {} ({} bytes)", req.method, req.url, req.body.len());
-                self.deliver(id, now + 10.0, 404, "Not Found", vec![("content-type".to_string(), "text/plain".to_string())], &req.url, b"not found", 64, 1.0);
+                let mut headers = vec![("content-type".to_string(), "text/plain".to_string())];
+                headers.extend(cors);
+                self.deliver(id, now + 10.0, 404, "Not Found", headers, &req.url, b"not found", 64, 1.0);
             }
         }
     }

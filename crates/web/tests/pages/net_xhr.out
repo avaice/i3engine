@@ -49,11 +49,11 @@ post readystatechange Event 1
 post loadstart ProgressEvent 1 0/0
 post readystatechange Event 2 
 post readystatechange Event 3 
-post progress ProgressEvent 3 130/0
-post progress ProgressEvent 3 130/0
+post progress ProgressEvent 3 168/0
+post progress ProgressEvent 3 168/0
 post readystatechange Event 4 
-post load ProgressEvent 4 130/0
-post loadend ProgressEvent 4 130/0
+post load ProgressEvent 4 168/0
+post loadend ProgressEvent 4 168/0
 POST body! 1, 2 text/plain;charset=UTF-8 Include undefined
 == 404 0 4 4
 404 readystatechange Event 1 

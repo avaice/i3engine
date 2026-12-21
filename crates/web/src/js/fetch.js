@@ -98,13 +98,18 @@ class Headers {
   append(name, value) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'append' on 'Headers': 2 arguments required, but only ${arguments.length} present.`);
     const n = hdrName('append', name), v = hdrValue('append', value);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'append' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'append' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors') {
+      const cur = this.get(n);
+      if (!noCorsSafelisted(n, cur === null ? v : cur + ', ' + v)) return;
+    }
     this[kHL].push([n, v]);
   }
   delete(name) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'delete' on 'Headers': 1 argument required, but only 0 present.");
     const n = hdrName('delete', name);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'delete' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'delete' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return;
     this[kHL] = this[kHL].filter((p) => p[0] !== n);
   }
   get(name) {
@@ -123,7 +128,8 @@ class Headers {
   set(name, value) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'set' on 'Headers': 2 arguments required, but only ${arguments.length} present.`);
     const n = hdrName('set', name), v = hdrValue('set', value);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'set' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'set' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
     const r = [];
     let done = false;
     for (const p of this[kHL]) {
@@ -381,6 +387,13 @@ class Request {
       r.signal = init.signal;
     }
     if (init.headers !== undefined) r.headers = new Headers(init.headers);
+    if (r.mode === 'no-cors') {
+      if (!corsSafeMethod(r.method)) throw new TypeError(`Failed to construct 'Request': '${r.method}' is unsupported in no-cors mode.`);
+      const old = r.headers[kHL];
+      r.headers = new Headers();
+      r.headers[kGuard] = 'request-no-cors';
+      for (const p of old) r.headers.append(p[0], p[1]);
+    }
     if (init.body !== undefined && init.body !== null) {
       if (r.method === 'GET' || r.method === 'HEAD') throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       const x = extractBody(init.body);
@@ -406,6 +419,7 @@ class Request {
     const c = Object.create(Request.prototype);
     c[kReq] = Object.assign({}, this[kReq]);
     c[kReq].headers = new Headers(this[kReq].headers);
+    c[kReq].headers[kGuard] = this[kReq].headers[kGuard];
     c[kB] = cloneBody(this[kB]);
     return c;
   }
@@ -436,7 +450,7 @@ class Response {
     this[kB] = b;
   }
   get type() { return this[kRes].type; }
-  get url() { return this[kRes].url; }
+  get url() { return this[kRes].url.replace(/#.*$/s, ''); }
   get redirected() { return this[kRes].redirected; }
   get status() { return this[kRes].status; }
   get ok() { const s = this[kRes].status; return s >= 200 && s <= 299; }
@@ -470,10 +484,10 @@ class Response {
 bodyMixin(Response.prototype, 'Response', (r) => r[kRes].headers.get('content-type'));
 Object.defineProperty(Response.prototype, Symbol.toStringTag, { value: 'Response', configurable: true });
 defG('Response', Response);
-function mkResponse(status, statusText, headers, url, body, redirected, cors) {
+function mkResponse(status, statusText, headers, url, body, redirected) {
   const r = Object.create(Response.prototype);
   headers[kGuard] = 'immutable';
-  r[kRes] = { type: cors ? 'cors' : 'basic', url, status, statusText, headers, redirected };
+  r[kRes] = { type: 'basic', url, status, statusText, headers, redirected };
   r[kB] = body;
   return r;
 }
@@ -496,6 +510,271 @@ function netHeaders(a) {
 }
 const NULLBODY_STATUS = (m, s) => m === 'HEAD' || NULL_BODY.indexOf(s) >= 0;
 function sameOrigin(a, b) { const x = N.urlParts(a), y = N.urlParts(b); return !!x && !!y && x[9] === y[9]; }
+
+// ---- Fetch の main fetch（応答の種類・CORS・プリフライト・リダイレクト） ----
+const REDIRECT_STATUS = [301, 302, 303, 307, 308];
+const originOf = (u) => { const p = N.urlParts(u); return p ? p[9] : 'null'; };
+const sameOrig = (a, b) => a !== 'null' && a === b;
+const isHttp = (u) => /^https?:/i.test(u);
+const corsSafeMethod = (m) => m === 'GET' || m === 'HEAD' || m === 'POST';
+// CORS-unsafe request-header byte
+const corsUnsafeByte = /[\x00-\x08\x0a-\x1f"():<>?@[\\\]{}\x7f]/;
+const MIME_ESSENCE = /^\s*([!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*(;|$)/;
+function corsSafelistedHeader(name, value) {
+  if (value.length > 128) return false;
+  switch (name) {
+    case 'accept': return !corsUnsafeByte.test(value);
+    case 'accept-language': case 'content-language': return /^[0-9A-Za-z *,\-.;=]*$/.test(value);
+    case 'content-type': {
+      if (corsUnsafeByte.test(value)) return false;
+      const m = MIME_ESSENCE.exec(value);
+      return !!m && ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(m[1].toLowerCase()) >= 0;
+    }
+    case 'range': return /^bytes=\d+-\d*$/.test(value);
+    default: return false;
+  }
+}
+const NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+const noCorsSafelisted = (name, value) => NO_CORS_NAMES.indexOf(name) >= 0 && corsSafelistedHeader(name, value);
+// CORS-unsafe request-header names（小文字・重複なし・並べたもの）
+function corsUnsafeNames(list) {
+  const unsafe = [], maybe = [];
+  let size = 0;
+  for (const [n, v] of list) {
+    if (!corsSafelistedHeader(n, v)) unsafe.push(n);
+    else { maybe.push(n); size += v.length; }
+  }
+  if (size > 1024) unsafe.push(...maybe);
+  return [...new Set(unsafe)].sort();
+}
+// 名前ごとにまとめた値（Headers の get と同じ）
+function listGet(list, name) {
+  let r = null;
+  for (const p of list) if (p[0] === name) r = r === null ? p[1] : r + ', ' + p[1];
+  return r;
+}
+// ヘッダーの値を , で分けた列（get, decode, and split の近似。"…" の中の , では分けない）
+function listSplit(list, name) {
+  const v = listGet(list, name);
+  if (v === null) return null;
+  const out = [];
+  let cur = '', q = false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (q) { cur += c; if (c === '\\' && i + 1 < v.length) cur += v[++i]; else if (c === '"') q = false; }
+    else if (c === '"') { q = true; cur += c; }
+    else if (c === ',') { out.push(cur.replace(/^[\t ]+|[\t ]+$/g, '')); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur.replace(/^[\t ]+|[\t ]+$/g, ''));
+  return out;
+}
+// 応答のヘッダー配列 [status, text, url, k, v, ...] を [[k, v], ...] に（小文字。Set-Cookie は渡さない）
+function netList(a) {
+  const l = [];
+  for (let i = 3; i + 1 < a.length; i += 2) {
+    const k = String(a[i]).toLowerCase();
+    if (k === 'set-cookie' || k === 'set-cookie2' || !tokenRe.test(k)) continue;
+    l.push([k, normVal(a[i + 1])]);
+  }
+  return l;
+}
+function listHeaders(list) {
+  const h = new Headers();
+  for (const p of list) if (!/[\0\r\n]/.test(p[1])) h[kHL].push([p[0], p[1]]);
+  h[kGuard] = 'immutable';
+  return h;
+}
+const CORS_SAFE_RESPONSE = ['cache-control', 'content-language', 'content-length', 'content-type', 'expires', 'last-modified', 'pragma'];
+// CORS-preflight cache: { origin, url, expires, credentials, method } / { ..., header }
+const preflightCache = [];
+const MAX_AGE_LIMIT = 7200;
+function cacheMatch(st, e) {
+  return e.origin === reqOrigin(st) && e.url === st.url && (e.credentials || !credInclude(st)) && e.expires > performance.now();
+}
+const methodCached = (st, m) => preflightCache.some((e) => cacheMatch(st, e) && e.method !== undefined && (e.method === m || (e.method === '*' && !credInclude(st))));
+const headerCached = (st, n) => preflightCache.some((e) => cacheMatch(st, e) && e.header !== undefined && (e.header === n || (e.header === '*' && !credInclude(st) && n !== 'authorization')));
+function cachePut(st, key, value, maxAge) {
+  const e = preflightCache.find((e) => e.origin === reqOrigin(st) && e.url === st.url && e.credentials === credInclude(st) && e[key] === value);
+  const expires = performance.now() + maxAge * 1000;
+  if (e) e.expires = expires;
+  else preflightCache.push({ origin: reqOrigin(st), url: st.url, credentials: credInclude(st), expires, [key]: value });
+}
+function cacheClear(st) {
+  for (let i = preflightCache.length - 1; i >= 0; i--) {
+    const e = preflightCache[i];
+    if (e.origin === reqOrigin(st) && e.url === st.url) preflightCache.splice(i, 1);
+  }
+}
+// request の origin を直列化したもの（リダイレクトで汚れていれば "null"）
+const reqOrigin = (st) => (st.tainted ? 'null' : st.origin);
+const credInclude = (st) => st.q.credentials === 'include';
+// CORS check
+function corsCheck(st, list) {
+  const o = listGet(list, 'access-control-allow-origin');
+  if (o === null) return false;
+  if (!credInclude(st) && o === '*') return true;
+  if (reqOrigin(st) !== o) return false;
+  if (!credInclude(st)) return true;
+  return listGet(list, 'access-control-allow-credentials') === 'true';
+}
+// 送るヘッダー（Origin を足す）
+function hopHeaders(st, method, list, cors) {
+  const h = list.slice();
+  let o = null;
+  const so = reqOrigin(st);
+  if (cors) o = so;
+  else if (method !== 'GET' && method !== 'HEAD') {
+    o = so;
+    if (st.q.mode !== 'cors') {
+      const pol = st.q.policy || 'strict-origin-when-cross-origin';
+      const down = /^https:/i.test(st.origin) && !/^https:/i.test(st.url);
+      if (pol === 'no-referrer') o = 'null';
+      else if ((pol === 'no-referrer-when-downgrade' || pol === 'strict-origin' || pol === 'strict-origin-when-cross-origin') && down) o = 'null';
+      else if (pol === 'same-origin' && !sameOrig(st.origin, originOf(st.url))) o = 'null';
+    }
+  }
+  if (o !== null) h.push(['origin', o]);
+  return [].concat(...h);
+}
+// q: { method, url, headers: [[小文字の名前, 値]...], body, mode, credentials, redirect, dest, policy, xhr, preflight, internal }
+// cb: { head(res), data(u8), done(err) }。res: { type, status, statusText, url, urlList, headers, redirected, body }
+// 戻りは abort() を持つもの
+function mainFetch(q, cb) {
+  const st = { q, url: q.url, urlList: [q.url], method: q.method, headers: q.headers.slice(), body: q.body, tainting: 'basic', tainted: false, count: 0, id: 0, dead: false, origin: originOf(N.getUrl()) };
+  // Accept は CORS-unsafe request-header names に数えない（送るときに足す）
+  const accept = listGet(st.headers, 'accept') === null;
+  const fail = (why) => { if (st.dead) return; st.dead = true; stop(); cb.done(why || 'network error'); };
+  const stop = () => { if (st.id) { pending.delete(st.id); N.netAbort(st.id); st.id = 0; } };
+  // 1 回の通信。onHead(status, text, url, list) → true なら本文を受ける
+  const hop = (method, url, list, body, cred, onHead, onData, onDone) => {
+    const id = nextId++;
+    st.id = id;
+    pending.set(id, (kind, a) => {
+      if (st.dead || st.id !== id) return;
+      if (kind === 0) onHead(a[0], a[1], a[2], netList(a));
+      else if (kind === 1) onData(a);
+      else { pending.delete(id); st.id = 0; onDone(a); }
+    });
+    N.netFetch(id, method, url, list, body, cred, 2, !!q.xhr, q.mode, q.dest, q.policy || undefined);
+  };
+  const run = () => {
+    const cur = originOf(st.url);
+    if (sameOrig(cur, st.origin) && st.tainting === 'basic') return network(false);
+    if (q.mode === 'same-origin') return fail();
+    if (q.mode === 'no-cors') {
+      if (q.redirect !== 'follow') return fail();
+      st.tainting = 'opaque';
+      return network(false);
+    }
+    if (!isHttp(st.url)) return fail();
+    st.tainting = 'cors';
+    const unsafe = corsUnsafeNames(st.headers);
+    if (q.preflight || !corsSafeMethod(st.method) || unsafe.length) {
+      const needMethod = !methodCached(st, st.method) && (!corsSafeMethod(st.method) || q.preflight);
+      const needHeader = unsafe.some((n) => !headerCached(st, n));
+      if (needMethod || needHeader) return preflight(unsafe);
+    }
+    return network(true);
+  };
+  const preflight = (unsafe) => {
+    const list = [['accept', '*/*'], ['access-control-request-method', st.method]];
+    if (unsafe.length) list.push(['access-control-request-headers', unsafe.join(',')]);
+    hop('OPTIONS', st.url, hopHeaders(st, 'OPTIONS', list, true), undefined, 0, (status, text, url, rl) => {
+      stop();
+      if (!corsCheck(st, rl) || status < 200 || status > 299) return fail();
+      let methods = listSplit(rl, 'access-control-allow-methods');
+      let names = listSplit(rl, 'access-control-allow-headers');
+      if ((methods && methods.some((m) => !tokenRe.test(m))) || (names && names.some((n) => !tokenRe.test(n)))) return fail();
+      if (methods === null && q.preflight) methods = [st.method];
+      methods = methods || [];
+      names = (names || []).map((n) => n.toLowerCase());
+      if (methods.indexOf(st.method) < 0 && !corsSafeMethod(st.method) && (credInclude(st) || methods.indexOf('*') < 0)) return fail();
+      if (st.headers.some((p) => p[0] === 'authorization') && names.indexOf('authorization') < 0) return fail();
+      for (const n of unsafe) if (names.indexOf(n) < 0 && (credInclude(st) || names.indexOf('*') < 0)) return fail();
+      const ma = listGet(rl, 'access-control-max-age');
+      let maxAge = ma !== null && /^\d+$/.test(ma) ? Number(ma) : 5;
+      if (maxAge > MAX_AGE_LIMIT) maxAge = MAX_AGE_LIMIT;
+      for (const m of methods) cachePut(st, 'method', m, maxAge);
+      for (const n of names) cachePut(st, 'header', n, maxAge);
+      network(true);
+    }, () => {}, (err) => { if (!st.dead) fail(err); });
+  };
+  const network = (cors) => {
+    // 0 omit / 1 same-origin（同一オリジンの basic のときだけ来る）/ 2 include
+    const cred = q.credentials === 'include' ? 2 : q.credentials === 'same-origin' && st.tainting === 'basic' ? 1 : 0;
+    const sent = st.url;
+    let res = null, opaqueBody = false;
+    hop(st.method, sent, hopHeaders(st, st.method, accept ? [['accept', '*/*'], ...st.headers] : st.headers, cors), st.body, cred, (status, text, url, rl) => {
+      const noFrag = (u) => u.replace(/#.*$/s, '');
+      if (url && noFrag(url) !== noFrag(sent)) {
+        // アプリが自分でリダイレクトを追った（途中の応答は見えない）。最後の URL で判断する
+        st.url = url; st.urlList.push(url);
+        if (st.tainting === 'basic' && !sameOrig(originOf(url), st.origin)) {
+          if (q.mode === 'same-origin') return fail();
+          st.tainting = q.mode === 'no-cors' ? 'opaque' : 'cors';
+        }
+      }
+      if (st.tainting === 'cors' && !corsCheck(st, rl)) { cacheClear(st); return fail(); }
+      const loc = REDIRECT_STATUS.indexOf(status) >= 0 ? listGet(rl, 'location') : null;
+      if (loc !== null) {
+        stop();
+        if (q.redirect === 'error') return fail();
+        if (q.redirect === 'manual') return deliver({ type: 'opaqueredirect', status: 0, statusText: '', list: [], body: false, internal: { status, statusText: text, list: rl } });
+        return redirect(status, loc);
+      }
+      const t = st.tainting;
+      let list = rl;
+      if (t === 'cors') {
+        const expose = listSplit(rl, 'access-control-expose-headers') || [];
+        const all = !credInclude(st) && expose.indexOf('*') >= 0;
+        const names = expose.map((n) => n.toLowerCase());
+        list = rl.filter((p) => all || CORS_SAFE_RESPONSE.indexOf(p[0]) >= 0 || names.indexOf(p[0]) >= 0);
+      }
+      if (t === 'opaque' && !q.internal) {
+        opaqueBody = true;
+        return deliver({ type: 'opaque', status: 0, statusText: '', list: [], body: false, url: '', urlList: [] });
+      }
+      res = deliver({ type: t === 'opaque' ? 'opaque' : t, status, statusText: text, list: q.internal ? rl : list, body: true });
+    }, (u8) => { if (res && !opaqueBody) cb.data(u8); }, (err) => {
+      if (st.dead) return;
+      if (err !== undefined) return fail(err);
+      st.dead = true;
+      cb.done(undefined);
+    });
+  };
+  const deliver = (r) => {
+    const res = { type: r.type, status: r.status, statusText: r.statusText, url: r.url !== undefined ? r.url : st.url, urlList: r.urlList || st.urlList.slice(), headers: listHeaders(r.list), redirected: st.urlList.length > 1, body: r.body };
+    if (!r.body) { stop(); st.dead = true; }
+    cb.head(res);
+    if (!r.body) cb.done(undefined);
+    return res;
+  };
+  const redirect = (status, loc) => {
+    let to = N.urlParse(loc, N.urlParse(st.url));
+    if (to === undefined) return fail();
+    if (!/#/.test(to) && /#/.test(st.url)) to += st.url.slice(st.url.indexOf('#'));
+    if (!isHttp(to)) return fail();
+    if (st.count >= 20) return fail();
+    st.count++;
+    const p = N.urlParts(to);
+    const creds = !!p && (p[1] !== '' || p[2] !== '');
+    if (q.mode === 'cors' && creds && !sameOrig(st.origin, originOf(to))) return fail();
+    if (st.tainting === 'cors' && creds) return fail();
+    const from = originOf(st.url), toO = originOf(to);
+    if (!sameOrig(toO, from) && !sameOrig(st.origin, from)) st.tainted = true;
+    if (((status === 301 || status === 302) && st.method === 'POST') || (status === 303 && st.method !== 'GET' && st.method !== 'HEAD')) {
+      st.method = 'GET'; st.body = undefined;
+      st.headers = st.headers.filter((h) => ['content-encoding', 'content-language', 'content-location', 'content-type'].indexOf(h[0]) < 0);
+    }
+    if (!sameOrig(from, toO)) st.headers = st.headers.filter((h) => h[0] !== 'authorization');
+    st.url = to; st.urlList.push(to);
+    run();
+  };
+  // 失敗も含めて、結果は send / fetch から戻ったあとに届ける
+  Promise.resolve().then(() => { if (!st.dead) run(); });
+  return { abort() { if (!st.dead) { st.dead = true; stop(); } } };
+}
 // data: / blob: の応答（{ u8, type }。なければ null）
 function localResponse(url, entry, method) {
   if (/^data:/i.test(url)) {
@@ -537,50 +816,47 @@ function fetch(input, init = undefined) {
     if (loc && loc.fail) { reject(new TypeError('Failed to fetch')); return; }
     if (loc) {
       const hd = new Headers(loc.blob ? [['content-length', String(loc.u8.length)], ['content-type', loc.type]] : [['content-type', loc.type]]);
-      resolve(mkResponse(200, 'OK', hd, url, newBody(loc.u8), false, false));
+      resolve(mkResponse(200, 'OK', hd, url, newBody(loc.u8), false));
       return;
     }
     if (!/^https?:/i.test(url)) { reject(new TypeError('Failed to fetch')); return; }
     const start = (bytes) => {
       if (sig && sig.aborted) { reject(sig.reason); return; }
-      const id = nextId++;
-      let body = null, got = false;
+      let body = null, got = false, ctl = null;
       const onabort = () => {
-        pending.delete(id);
-        N.netAbort(id);
+        if (ctl) ctl.abort();
         if (got) bodyFail(body, sig.reason); else reject(sig.reason);
       };
       if (sig) sig.addEventListener('abort', onabort, { once: true });
-      const end = () => { pending.delete(id); if (sig) sig.removeEventListener('abort', onabort); };
+      const end = () => { if (sig) sig.removeEventListener('abort', onabort); };
       const t0 = performance.now();
       let rstatus = 0, rsize = 0;
-      pending.set(id, (kind, a) => {
-        if (kind === 0) {
+      const hs = flatHeaders(r.headers);
+      const list = [];
+      for (let i = 0; i + 1 < hs.length; i += 2) if (!FORBID_REQ.test(hs[i])) list.push([hs[i], hs[i + 1]]);
+      ctl = mainFetch({ method: r.method, url, headers: list, body: bytes, mode: r.mode, credentials: r.credentials, redirect: r.redirect, dest: r.dest, policy: r.referrer === '' ? 'no-referrer' : r.referrerPolicy, xhr: false, preflight: false, internal: r.dest !== 'empty' }, {
+        head(res) {
           got = true;
-          rstatus = a[0];
-          const status = a[0];
-          body = NULLBODY_STATUS(r.method, status) ? null : newStreamingBody();
-          const hs = netHeaders(a);
+          rstatus = res.status;
+          body = !res.body || NULLBODY_STATUS(r.method, res.status) ? null : newStreamingBody();
           if (body) {
-            body.onCancel = () => { end(); N.netAbort(id); };
-            const cl = hs.get('content-length');
+            body.onCancel = () => { end(); ctl.abort(); };
+            const cl = res.headers.get('content-length');
             if (cl !== null && /^\d+$/.test(cl)) body.len = Number(cl);
           }
-          const res = mkResponse(status, a[1], hs, a[2], body, a[2] !== url, !sameOrigin(a[2], N.getUrl()));
-          if (!body) end();
-          resolve(res);
-        } else if (kind === 1) {
-          rsize += a.length;
-          if (body) bodyPush(body, a);
-        } else {
+          const o = Object.create(Response.prototype);
+          o[kRes] = { type: res.type, url: res.url, status: res.status, statusText: res.statusText, headers: res.headers, redirected: res.redirected };
+          o[kB] = body;
+          resolve(o);
+        },
+        data(u8) { rsize += u8.length; if (body) bodyPush(body, u8); },
+        done(err) {
           end();
-          if (a === undefined) perfResource(url, ({ image: 'img', script: 'script', style: 'css', font: 'css', video: 'video', audio: 'audio', track: 'track', iframe: 'iframe', frame: 'iframe', embed: 'embed', object: 'other' })[r.dest] || 'fetch', t0, performance.now(), rstatus, rsize);
-          if (a !== undefined) { if (!got) reject(new TypeError('Failed to fetch')); else if (body) bodyFail(body, new TypeError('network error')); }
+          if (err === undefined) perfResource(url, ({ image: 'img', script: 'script', style: 'css', font: 'css', video: 'video', audio: 'audio', track: 'track', iframe: 'iframe', frame: 'iframe', embed: 'embed', object: 'other' })[r.dest] || 'fetch', t0, performance.now(), rstatus, rsize);
+          if (err !== undefined) { if (!got) reject(new TypeError('Failed to fetch')); else if (body) bodyFail(body, new TypeError('network error')); }
           else if (body) bodyDone(body);
-        }
+        },
       });
-      const hs = flatHeaders(r.headers).filter((v, i, a) => !FORBID_REQ.test(i % 2 ? a[i - 1] : v));
-      N.netFetch(id, r.method, url, hs, bytes, CRED[r.credentials] ?? 1, REDIR[r.redirect] ?? 0, false, r.mode, r.dest, r.referrer === '' ? 'no-referrer' : r.referrerPolicy);
     };
     const b = req[kB];
     if (!b) start(undefined);

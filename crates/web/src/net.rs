@@ -40,9 +40,13 @@ pub fn referrer_policy(doc: &engine::Document) -> Option<&str> {
 pub struct NetRequest {
     pub method: String,
     pub url: String,
+    /// fetch() と XMLHttpRequest では、CORS の Origin・プリフライトの Access-Control-Request-* もここに入る
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Cookie を送り、受けた Set-Cookie を保存するか（fetch() と XMLHttpRequest の SameOrigin は、同一オリジンへの通信でだけ来る）
     pub credentials: Credentials,
+    /// Manual: 3xx をそのまま返す（追わない）。fetch() と XMLHttpRequest は Manual で来て、リダイレクトと
+    /// その CORS の検査はエンジンがする。アプリが追った場合は最後の応答だけで判断する
     pub redirect: Redirect,
     /// 文書の URL（Referer / Origin 用）
     pub referrer: String,
