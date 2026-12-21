@@ -144,6 +144,10 @@ fn net_abort(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+fn cors(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::bool(page(vm).embedder.cors()))
+}
+
 fn rs(vm: &mut Vm, v: Value) -> R<String> {
     let s = vm.to_string(v)?;
     Ok(vm.to_rust(s))
@@ -152,6 +156,7 @@ fn rs(vm: &mut Vm, v: Value) -> R<String> {
 pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "netFetch", 8, net_fetch);
     builtins::method(vm, n, "netAbort", 1, net_abort);
+    builtins::method(vm, n, "netCors", 0, cors);
     builtins::method(vm, n, "setObjectURLLookup", 1, set_object_url_lookup);
 }
 

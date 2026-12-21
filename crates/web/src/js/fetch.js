@@ -621,6 +621,7 @@ function corsCheck(st, list) {
 // 送るヘッダー（Origin を足す）
 function hopHeaders(st, method, list, cors) {
   const h = list.slice();
+  if (!st.cors) return [].concat(...h);
   let o = null;
   const so = reqOrigin(st);
   if (cors) o = so;
@@ -641,7 +642,7 @@ function hopHeaders(st, method, list, cors) {
 // cb: { head(res), data(u8), done(err) }。res: { type, status, statusText, url, urlList, headers, redirected, body }
 // 戻りは abort() を持つもの
 function mainFetch(q, cb) {
-  const st = { q, url: q.url, urlList: [q.url], method: q.method, headers: q.headers.slice(), body: q.body, tainting: 'basic', tainted: false, count: 0, id: 0, dead: false, origin: originOf(N.getUrl()) };
+  const st = { q, url: q.url, urlList: [q.url], method: q.method, headers: q.headers.slice(), body: q.body, tainting: 'basic', tainted: false, count: 0, id: 0, dead: false, origin: originOf(N.getUrl()), cors: N.netCors() };
   // Accept は CORS-unsafe request-header names に数えない（送るときに足す）
   const accept = listGet(st.headers, 'accept') === null;
   const fail = (why) => { if (st.dead) return; st.dead = true; stop(); cb.done(why || 'network error'); };
@@ -660,7 +661,8 @@ function mainFetch(q, cb) {
   };
   const run = () => {
     const cur = originOf(st.url);
-    if (sameOrig(cur, st.origin) && st.tainting === 'basic') return network(false);
+    // CORS を検査しない実行環境では、どこへの通信も同一オリジンのものとして扱う
+    if (!st.cors || (sameOrig(cur, st.origin) && st.tainting === 'basic')) return network(false);
     if (q.mode === 'same-origin') return fail();
     if (q.mode === 'no-cors') {
       if (q.redirect !== 'follow') return fail();
@@ -710,7 +712,7 @@ function mainFetch(q, cb) {
       if (url && noFrag(url) !== noFrag(sent)) {
         // アプリが自分でリダイレクトを追った（途中の応答は見えない）。最後の URL で判断する
         st.url = url; st.urlList.push(url);
-        if (st.tainting === 'basic' && !sameOrig(originOf(url), st.origin)) {
+        if (st.cors && st.tainting === 'basic' && !sameOrig(originOf(url), st.origin)) {
           if (q.mode === 'same-origin') return fail();
           st.tainting = q.mode === 'no-cors' ? 'opaque' : 'cors';
         }
@@ -759,7 +761,7 @@ function mainFetch(q, cb) {
     st.count++;
     const p = N.urlParts(to);
     const creds = !!p && (p[1] !== '' || p[2] !== '');
-    if (q.mode === 'cors' && creds && !sameOrig(st.origin, originOf(to))) return fail();
+    if (st.cors && q.mode === 'cors' && creds && !sameOrig(st.origin, originOf(to))) return fail();
     if (st.tainting === 'cors' && creds) return fail();
     const from = originOf(st.url), toO = originOf(to);
     if (!sameOrig(toO, from) && !sameOrig(st.origin, from)) st.tainted = true;
