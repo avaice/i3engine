@@ -38,6 +38,7 @@ fn dom_free() {
         shadow_trees_are_freed();
     }
     kept_nodes_survive();
+    canvases_are_forgotten();
     assert_eq!(UNCAUGHT.load(Ordering::Relaxed), 0, "uncaught exception");
 }
 
@@ -85,4 +86,17 @@ fn kept_nodes_survive() {
          console.log('ok');",
         "t",
     );
+}
+
+fn canvases_are_forgotten() {
+    // 解放された canvas の絵は、大きさ 0 で伝わる
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let _page = web::Page::new(&mut vm, engine::parse(b"<!doctype html><body>"), Box::new(Quiet));
+    web::Page::run_script(&mut vm, "for (var i = 0; i < 50; i++) document.createElement('canvas').getContext('2d');", "t");
+    let made: Vec<_> = web::canvas::take_changes(&mut vm).into_iter().map(|c| c.0).collect();
+    assert_eq!(made.len(), 50);
+    web::Page::run_script(&mut vm, "", "t");
+    vm.gc();
+    let gone: Vec<_> = web::canvas::take_changes(&mut vm).into_iter().filter(|c| c.1 == 0).map(|c| c.0).collect();
+    assert!(gone.len() > 40 && gone.iter().all(|n| made.contains(n)), "{} canvases freed", gone.len());
 }

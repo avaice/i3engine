@@ -105,6 +105,7 @@ impl Host for Link {
                 out.push(v);
             }
         }
+        p.canvas.trace(gc, &p.wrappers, out);
         for t in p.timers.iter() {
             if !gc.is_marked(t.callback) {
                 out.push(t.callback);
@@ -129,6 +130,7 @@ impl Host for Link {
                 *w = Value(0);
             }
         }
+        p.canvas.sweep(gc);
         p.lists.sweep(gc);
         p.mutation.sweep(|v| gc.is_marked(v));
         p.node_cache.retain(|_, v| gc.is_marked(*v));

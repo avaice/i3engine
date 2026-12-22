@@ -403,7 +403,7 @@ fn same(a: &DisplayList, b: &DisplayList) -> Result<(), String> {
     // グラデーションは、表の番号ではなく中身で比べる
     let show = |l: &DisplayList, e: &Entry| match e.item {
         Item::Gradient { rect, gradient } => format!("{} {} {rect:?} {:?}", e.top, e.bottom, l.gradients[gradient as usize]),
-        Item::RRect { rect, color, shape } => format!("{} {} RRect {rect:?} {color:x} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
+        Item::RRect { rect, color, shape, .. } => format!("{} {} RRect {rect:?} {color:x} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
         Item::RBorder { rect, shape, .. } => format!("{} {} RBorder {rect:?} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
         Item::PushRound { rect, shape } => format!("{} {} PushRound {rect:?} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
         _ => format!("{e:?}"),

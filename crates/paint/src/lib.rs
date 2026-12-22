@@ -968,7 +968,7 @@ impl Pass<'_> {
                 Item::Rect { rect, color } => {
                     raster::paint(self.pixels, self.width, Bounds::of(rect).moved(dx, dy, clip), color)
                 }
-                Item::RRect { rect, color, shape } => match self.list.shapes.get(shape as usize) {
+                Item::RRect { rect, color, shape, .. } => match self.list.shapes.get(shape as usize) {
                     Some(shape) => {
                         let round = Round::from_shape(screen(rect, dx, dy), shape);
                         round::fill(self.pixels, self.width, &round, clip, color)

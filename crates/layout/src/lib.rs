@@ -640,6 +640,10 @@ struct Settle<'s> {
     open: Vec<(usize, bool)>,
     /// 属する文脈に戻した箱を出した範囲
     back: Vec<(u32, u32, bool)>,
+    /// 集めた、スクロールバーのつまみ (場所, 切り抜き)
+    thumbs: Vec<(usize, u32)>,
+    /// 中の positioned の箱より後に描く（流れの中では描かない）つまみの場所
+    held: Vec<usize>,
 }
 
 impl Settle<'_> {
@@ -797,11 +801,19 @@ impl Settle<'_> {
                     i += 1;
                 }
                 _ => {
+                    if matches!(src[i].item, Item::RRect { thumb: true, .. }) {
+                        self.thumbs.push((i, chain));
+                    }
                     self.track(i, &mut chain);
                     i += 1;
                 }
             }
         }
+    }
+
+    /// つまみ (at, chain) のスクロールする箱の中身か。スクロールする箱の切り抜きは、つまみのすぐ外側にある
+    fn scrolled(&self, i: usize, (at, chain): (usize, u32)) -> bool {
+        self.chains.get(chain as usize).is_some_and(|c| (c.1..at).contains(&i))
     }
 
     /// 積み重ね文脈の中身（lo..hi）を出す。node はその要素
@@ -812,6 +824,7 @@ impl Settle<'_> {
             return;
         }
         let mut sets = [Vec::new(), Vec::new(), Vec::new()];
+        let thumbs = self.thumbs.len();
         self.collect(lo, hi, NONE, &mut sets);
         for k in 0..self.away.len() {
             if self.away[k].owner == node && !self.away[k].taken {
@@ -825,6 +838,16 @@ impl Settle<'_> {
         self.sort(&mut neg, true);
         self.sort(&mut pos, true);
         self.sort(&mut mid, false);
+        // つまみは、スクロールする箱の中身のうち、いちばん手前のもののすぐ後に描く
+        for t in self.thumbs.split_off(thumbs) {
+            for v in [&mut pos, &mut mid] {
+                if let Some(k) = v.iter().rposition(|m| self.scrolled(m.at, t)) {
+                    v.insert(k + 1, Stacked { z: 0, node: NONE, late: false, at: t.0, ctx: false, chain: t.1, away: NONE });
+                    self.held.push(t.0);
+                    break;
+                }
+            }
+        }
         let over = self.over.len();
         let mut negs = false;
         if root {
@@ -854,7 +877,7 @@ impl Settle<'_> {
             self.out.extend(src[lo..hi].iter().filter(|e| !matches!(e.item, Item::Layer { .. } | Item::Pos { .. } | Item::Part { .. } | Item::Body)));
             return;
         }
-        let (mut floats, mut lines) = (Vec::new(), Vec::new());
+        let (mut floats, mut lines, mut thumbs) = (Vec::new(), Vec::new(), Vec::new());
         let mut neg = neg;
         let mut i = lo;
         let mut chain = base;
@@ -884,6 +907,18 @@ impl Settle<'_> {
                     self.over.push((i, chain));
                     i += 1;
                 }
+                Item::RRect { thumb: true, .. } => {
+                    if self.held.contains(&i) {
+                        i += 1;
+                        continue;
+                    }
+                    if floats.iter().chain(&lines).any(|p: &(usize, usize, u32)| self.scrolled(p.0, (i, chain))) {
+                        thumbs.push((i, chain));
+                    } else {
+                        self.out.push(src[i]);
+                    }
+                    i += 1;
+                }
                 _ => {
                     self.track(i, &mut chain);
                     self.out.push(src[i]);
@@ -891,15 +926,26 @@ impl Settle<'_> {
                 }
             }
         }
+        let mut parts = floats;
+        parts.append(&mut lines);
+        for t in thumbs {
+            if let Some(k) = parts.iter().rposition(|p| self.scrolled(p.0, t)) {
+                parts.insert(k + 1, (t.0, t.0, t.1));
+            }
+        }
         let (mut now, mut n) = (base, 0);
-        for (a, e, chain) in floats.into_iter().chain(lines) {
+        for (a, e, chain) in parts {
             // 同じ切り抜きの中のものは、まとめて 1 度だけ入る
             if chain != now {
                 self.leave(n);
                 n = self.enter(chain, base);
                 now = chain;
             }
-            self.phases(a + 1, e, None, chain, top, depth + 1);
+            if a == e {
+                self.out.push(src[a]); // つまみ
+            } else {
+                self.phases(a + 1, e, None, chain, top, depth + 1);
+            }
         }
         self.leave(n);
     }
@@ -917,6 +963,10 @@ impl Settle<'_> {
                 self.leave(n);
                 n = self.enter(m.chain, NONE);
                 now = m.chain;
+            }
+            if matches!(src[m.at].item, Item::RRect { .. }) {
+                self.out.push(src[m.at]); // つまみ
+                continue;
             }
             // この箱には掛からない切り抜きから出る（途中に組があれば出られない）
             let mut left = Vec::new();
@@ -1150,7 +1200,7 @@ impl<'a> Lay<'a> {
             // キャンバスの背景は、いちばん奥
             let cut = if self.canvas_at == NONE { old.len() } else { (self.canvas_at as usize).min(old.len()) };
             self.out.entries.extend_from_slice(&old[cut..]);
-            let mut st = Settle { src: &old, out: &mut self.out.entries, doc: self.doc, styles: self.styles, order: None, chains: Vec::new(), over: Vec::new(), movers: Vec::new(), away: Vec::new(), open: Vec::new(), back: Vec::new() };
+            let mut st = Settle { src: &old, out: &mut self.out.entries, doc: self.doc, styles: self.styles, order: None, chains: Vec::new(), over: Vec::new(), movers: Vec::new(), away: Vec::new(), open: Vec::new(), back: Vec::new(), thumbs: Vec::new(), held: Vec::new() };
             st.find_away(cut);
             st.ctx(0, cut, NONE, true, 0);
             movers = st.movers;

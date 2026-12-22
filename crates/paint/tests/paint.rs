@@ -517,7 +517,7 @@ fn a_changed_page_repaints_to_the_same_pixels() {
         list.shapes.push(Shape { radii: [random(300) as u16; 8], width: [32; 4], color: [color; 4], style: [LineKind::Solid; 4], gap: [0; 2] });
         let shape = list.shapes.len() as u32 - 1;
         match random(6) {
-            0 => vec![entry(Item::RRect { rect, color, shape })],
+            0 => vec![entry(Item::RRect { rect, color, shape, thumb: false })],
             1 => vec![entry(Item::RBorder { rect, shape, over: false })],
             2 => {
                 list.shadows.push(BoxShadow { radii: [64; 8], color: 0x8000_0000, dx: 0, dy: 64, blur: 160, spread: 0, inset: false });

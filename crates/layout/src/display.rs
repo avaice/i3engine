@@ -167,7 +167,8 @@ pub enum Item {
     PushClip { rect: Rect },
     PopClip,
     /// 角丸の塗りつぶし。DisplayList::shapes の shape 番目の半径で rect の角を丸める
-    RRect { rect: Rect, color: u32, shape: u32 },
+    /// thumb はスクロールバーのつまみ（スクロールする箱の中身より後に描く）
+    RRect { rect: Rect, color: u32, shape: u32, thumb: bool },
     /// 箱の影。rect が影を作る箱（外側の影なら枠の外側、内側の影なら余白の外側）。DisplayList::shadows の shadow 番目。
     /// Entry の top / bottom は、ぼかしやずれを含めた描く範囲
     BoxShadow { rect: Rect, shadow: u32 },
