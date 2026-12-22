@@ -160,6 +160,8 @@ pub struct Vm {
     pub user: *mut (),
     /// shape::EXOTIC の Host オブジェクトのプロパティ
     pub host_hooks: Option<HostHooks>,
+    /// eval や new Function で文字をコードにしてよいか（CSP）
+    pub eval_allowed: bool,
     /// reject されたのに処理されていない Promise（promise, 理由, false）と、
     /// 知らせたあとで処理された Promise（promise, 理由, true）。埋め込む側が take_rejections で受け取る
     pub rejections: Vec<(Value, Value, bool)>,
@@ -253,6 +255,7 @@ impl Vm {
             host: None,
             user: core::ptr::null_mut(),
             host_hooks: None,
+            eval_allowed: true,
             rejections: Vec::new(),
             error_hook: None,
             sources: Vec::new(),

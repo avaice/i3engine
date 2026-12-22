@@ -161,6 +161,9 @@ fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 /// CreateDynamicFunction。new Function(...) と、その仲間（GeneratorFunction など）
 pub fn create_dynamic_function(vm: &mut Vm, args: &[Value], kind: &str, fallback: fn(&Vm) -> Value) -> R<Value> {
+    if !vm.eval_allowed {
+        return Err(vm.eval_error());
+    }
     let mut params = String::new();
     let n = args.len();
     for (i, &a) in args.iter().enumerate().take(n.saturating_sub(1)) {
