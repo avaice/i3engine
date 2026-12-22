@@ -1,0 +1,83 @@
+<!doctype html>
+<script>
+const say = (name, value) => console.log(name + ': ' + value);
+const fails = (name, f) => { try { say(name, f()); } catch (e) { say(name, e.name); } };
+const load = (tag, attrs) => new Promise((done) => {
+  const el = document.createElement(tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  el.onload = () => done([el, 'load']);
+  el.onerror = () => done([el, 'error']);
+  if (tag !== 'img') document.head.append(el);
+});
+const get = (url, init) => fetch(url, init).then(async (r) => [r.type, r.status, r.url === '' ? '(none)' : r.url, JSON.stringify((await r.text()).slice(0, 5)), [...r.headers.keys()].join(',')].join(' '), (e) => e.name);
+(async () => {
+  say('no cors header', await get('http://other/hello.txt'));
+  say('cors', await get('http://other/cors/hello.txt'));
+  say('cors with credentials', await get('http://other/cors/hello.txt', { credentials: 'include' }));
+  say('no-cors', await get('http://other/hello.txt', { mode: 'no-cors' }));
+  say('same-origin', await get('http://other/cors/hello.txt', { mode: 'same-origin' }));
+  say('navigate', await get('hello.txt', { mode: 'navigate' }));
+  say('no-cors PUT', await get('http://other/hello.txt', { mode: 'no-cors', method: 'PUT' }));
+  say('file', await get('file:///etc/hostname'));
+  say('import file', await import('file:///etc/hostname', { with: { type: 'text' } }).then(() => 'read', (e) => e.name));
+  say('import other', await import('http://other/hello.txt', { with: { type: 'text' } }).then(() => 'read', (e) => e.name));
+  say('import cors', await import('http://other/cors/hello.txt', { with: { type: 'text' } }).then(() => 'read', (e) => e.name));
+  say('script file', (await load('script', { src: 'file:///etc/hostname' }))[1]);
+
+  // 別のサイトの中身を、組み込みの関数を差し替えて盗めないか
+  const seen = [];
+  const { get: mapGet } = Map.prototype;
+  Map.prototype.get = function (k) { const v = mapGet.call(this, k); if (typeof v !== 'function') return v; return (...a) => { seen.push(...a.map((x) => x instanceof Uint8Array ? 'bytes' : typeof x)); return v(...a); }; };
+  const [img] = await load('img', { src: 'http://other/security_dot.png' });
+  Map.prototype.get = mapGet;
+  say('image', img.naturalWidth + ' ' + seen.includes('bytes'));
+
+  const canvas = document.createElement('canvas'), c = canvas.getContext('2d');
+  c.drawImage(img, 0, 0);
+  fails('getImageData', () => c.getImageData(0, 0, 1, 1).data.join());
+  fails('toDataURL', () => canvas.toDataURL().length > 0);
+  const copy = document.createElement('canvas').getContext('2d');
+  copy.drawImage(canvas, 0, 0);
+  fails('copy', () => copy.getImageData(0, 0, 1, 1).data.join());
+  const third = document.createElement('canvas').getContext('2d');
+  third.fillStyle = third.createPattern(await createImageBitmap(img), 'repeat');
+  third.fillRect(0, 0, 4, 4);
+  fails('bitmap pattern', () => third.getImageData(0, 0, 1, 1).data.join());
+  canvas.width = 5;
+  fails('after resize', () => c.getImageData(0, 0, 1, 1).data.join());
+  const [ok] = await load('img', { crossorigin: '', src: 'http://other/cors/security_dot.png' });
+  c.drawImage(ok, 0, 0);
+  fails('crossorigin image', () => c.getImageData(0, 0, 1, 1).data.join());
+  say('crossorigin without header', (await load('img', { crossorigin: '', src: 'http://other/security_dot.png' }))[1]);
+
+  const [link] = await load('link', { rel: 'stylesheet', href: 'http://other/security_sheet.css' });
+  fails('cssRules', () => link.sheet.cssRules.length);
+  const [link2] = await load('link', { rel: 'stylesheet', href: 'http://other/cors/security_sheet.css', crossorigin: '' });
+  fails('cssRules cors', () => link2.sheet.cssRules.length);
+
+  const good = 'sha256-SkQ9j34qLVJIvpHtrO5xTuWoALDHywLjhRQCdEpocwE=', bad = 'sha256-' + 'A'.repeat(43) + '=';
+  const run = async (name, attrs) => { window.ran = 0; say(name, (await load('script', attrs))[1] + ' ' + window.ran); };
+  await run('integrity', { src: 'security_run.js', integrity: good });
+  await run('bad integrity', { src: 'security_run.js', integrity: bad });
+  await run('integrity without cors', { src: 'http://other/security_run.js', integrity: good });
+  await run('integrity with cors', { src: 'http://other/cors/security_run.js', integrity: good, crossorigin: '' });
+  await run('bad module', { src: 'security_run.js?m', integrity: bad, type: 'module' });
+  say('fetch integrity', await get('security_run.js', { integrity: good }));
+  say('fetch bad integrity', await get('security_run.js', { integrity: bad }));
+
+  window.onerror = (...a) => { say('onerror', JSON.stringify(a)); return true; };
+  await load('script', { src: 'http://other/security_throw.js' });
+  window.onerror = null;
+
+  fails('pushState', () => history.pushState(null, '', 'http://other/'));
+  const push = Array.prototype.push;
+  let entries;
+  Array.prototype.push = function (...a) { if (a[0] && a[0].url) entries = this; return push.apply(this, a); };
+  history.pushState(null, '', '#a');
+  Array.prototype.push = push;
+  if (entries) entries[0].url = 'http://other/';
+  history.back();
+  await new Promise((r) => setTimeout(r, 50));
+  say('origin', origin);
+})();
+</script>

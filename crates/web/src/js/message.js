@@ -81,8 +81,7 @@ defG('postMessage', function postMessage(message, targetOrigin = undefined, tran
     if (targetOrigin !== undefined) target = String(targetOrigin);
     tl = transferList('Window', transfer);
   }
-  const me = N.urlParts(curURL());
-  const myOrigin = me ? me[9] : 'null';
+  const myOrigin = N.origin();
   if (target !== '*' && target !== '/') {
     const h = N.urlParse(target);
     if (h === undefined) throw dom(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`, 'SyntaxError');
@@ -113,8 +112,7 @@ class BroadcastChannel extends EventTarget {
     const s = this[kBC];
     if (s.closed) throw dom("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
     const data = cloneT(message, undefined, "postMessage' on 'BroadcastChannel");
-    const me = N.urlParts(curURL());
-    const origin = me ? me[9] : 'null';
+    const origin = N.origin();
     for (const c of bcOpen) {
       if (c === this || c[kBC].name !== s.name) continue;
       task(() => { if (!c[kBC].closed) c.dispatchEvent(msgEvent(sclone(data, new Map()), origin, null, [])); });

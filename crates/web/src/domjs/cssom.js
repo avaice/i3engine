@@ -1418,11 +1418,12 @@ function sheetOf(el) {
 // <link rel=stylesheet> のシート（js/link.js が取得して渡す）
 const linkOwned = new WeakMap();
 function linkSheetOf(el) { return el.isConnected ? linkOwned.get(el) || null : null; }
-N.setLinkSheets((el, text, href) => {
+N.setLinkSheets((el, text, href, opaque) => {
   const cs = newSheet();
   const st = cs[kS];
   st.ownerNode = el;
   st.init({ media: newMedia(() => el.getAttribute('media') || '', v => el.setAttribute('media', v)), href, text });
+  st.origin = !opaque;
   linkOwned.set(el, cs);
 }, el => { linkOwned.delete(el); });
 function sheetsIn(root) {

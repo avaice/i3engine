@@ -351,6 +351,14 @@ function resolveURL(s, who) {
   return h;
 }
 const kDest = Symbol('destination'); // init に入れると、その用途の取得になる（<img> など）
+const kSealed = Symbol('sealed');    // 別のサイトの中身。スクリプトには読めない（net.rs の seal）
+const REQ_ENUMS = {
+  mode: ['cors', 'no-cors', 'same-origin', 'navigate'], credentials: ['omit', 'same-origin', 'include'], redirect: ['follow', 'error', 'manual'],
+  cache: ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'], duplex: ['half'],
+  referrerPolicy: ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'],
+};
+// no-cors で付けられるヘッダーだけにする
+const simpleHeaders = (h) => { const o = new Headers(); for (const [k, v] of h[kHL]) if (k !== 'range' && N.simpleHeader(k, v)) o[kHL].push([k, v]); return o; };
 class Request {
   constructor(input, init = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to construct 'Request': 1 argument required, but only 0 present.");
@@ -375,12 +383,24 @@ class Request {
       if (u === 'CONNECT' || u === 'TRACE' || u === 'TRACK') throw new TypeError(`Failed to construct 'Request': '${m}' HTTP method is unsupported.`);
       r.method = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].indexOf(u) >= 0 ? u : m;
     }
-    for (const k of REQ_PARAMS) if (init[k] !== undefined && init[k] !== null) r[k] = k === 'keepalive' ? !!init[k] : String(init[k]);
+    for (const k of REQ_PARAMS) {
+      const v = init[k];
+      if (v === undefined || v === null) continue;
+      r[k] = k === 'keepalive' ? !!v : String(v);
+      if (REQ_ENUMS[k] && !REQ_ENUMS[k].includes(r[k])) throw new TypeError(`Failed to construct 'Request': Failed to read the '${k}' property from 'RequestInit': The provided value '${r[k]}' is not a valid enum value.`);
+    }
+    if (r.mode === 'navigate') throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
+    if (r.cache === 'only-if-cached' && r.mode !== 'same-origin') throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
     if (init.signal !== undefined && init.signal !== null) {
       if (!(init.signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
       r.signal = init.signal;
     }
     if (init.headers !== undefined) r.headers = new Headers(init.headers);
+    if (r.mode === 'no-cors') {
+      if (!['GET', 'HEAD', 'POST'].includes(r.method)) throw new TypeError(`Failed to construct 'Request': '${r.method}' is unsupported in no-cors mode.`);
+      if (r.integrity !== '') throw new TypeError("Failed to construct 'Request': The integrity attribute is unsupported in no-cors mode.");
+      r.headers = simpleHeaders(r.headers);
+    }
     if (init.body !== undefined && init.body !== null) {
       if (r.method === 'GET' || r.method === 'HEAD') throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       const x = extractBody(init.body);
@@ -470,10 +490,10 @@ class Response {
 bodyMixin(Response.prototype, 'Response', (r) => r[kRes].headers.get('content-type'));
 Object.defineProperty(Response.prototype, Symbol.toStringTag, { value: 'Response', configurable: true });
 defG('Response', Response);
-function mkResponse(status, statusText, headers, url, body, redirected, cors) {
+function mkResponse(status, statusText, headers, url, body, redirected, type = 'basic') {
   const r = Object.create(Response.prototype);
   headers[kGuard] = 'immutable';
-  r[kRes] = { type: cors ? 'cors' : 'basic', url, status, statusText, headers, redirected };
+  r[kRes] = { type, url, status, statusText, headers, redirected };
   r[kB] = body;
   return r;
 }
@@ -484,18 +504,17 @@ let nextId = 1;
 N.setDispatch((id, kind, a) => { const h = pending.get(id); if (h) h(kind, a); });
 const CRED = { omit: 0, 'same-origin': 1, include: 2 };
 const REDIR = { follow: 0, error: 1, manual: 2 };
-// 応答のヘッダー配列 [status, text, url, k, v, ...] を Headers に
+// 応答の配列の 4 つめ（net.rs の Tainting）
+const RES_TYPE = ['basic', 'cors', 'opaque', 'opaqueredirect'];
+// 応答の配列 [status, text, url, 種類, k, v, ...] のヘッダーを Headers に。見せないものは net.rs が除いてある
 function netHeaders(a) {
   const h = new Headers();
-  for (let i = 3; i + 1 < a.length; i += 2) {
-    const k = a[i].toLowerCase();
-    if (k === 'set-cookie' || k === 'set-cookie2') continue;
-    try { h.append(k, a[i + 1]); } catch (e) {}
+  for (let i = 4; i + 1 < a.length; i += 2) {
+    try { h.append(a[i].toLowerCase(), a[i + 1]); } catch (e) {}
   }
   return h;
 }
 const NULLBODY_STATUS = (m, s) => m === 'HEAD' || NULL_BODY.indexOf(s) >= 0;
-function sameOrigin(a, b) { const x = N.urlParts(a), y = N.urlParts(b); return !!x && !!y && x[9] === y[9]; }
 // data: / blob: の応答（{ u8, type }。なければ null）
 function localResponse(url, entry, method) {
   if (/^data:/i.test(url)) {
@@ -522,7 +541,7 @@ function localResponse(url, entry, method) {
   }
   return null;
 }
-// fetch がアプリに渡さないリクエストヘッダー
+// リクエストに入れられないヘッダー（アプリに渡す前にも net.rs が除く）
 const FORBID_REQ = /^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/;
 function fetch(input, init = undefined) {
   return new Promise((resolve, reject) => {
@@ -537,18 +556,20 @@ function fetch(input, init = undefined) {
     if (loc && loc.fail) { reject(new TypeError('Failed to fetch')); return; }
     if (loc) {
       const hd = new Headers(loc.blob ? [['content-length', String(loc.u8.length)], ['content-type', loc.type]] : [['content-type', loc.type]]);
-      resolve(mkResponse(200, 'OK', hd, url, newBody(loc.u8), false, false));
+      // integrity は中身を確かめてから渡す
+      if (r.integrity !== '' && !N.integrityOk(r.integrity, loc.u8)) { reject(new TypeError('Failed to fetch')); return; }
+      resolve(mkResponse(200, 'OK', hd, url, newBody(loc.u8), false));
       return;
     }
     if (!/^https?:/i.test(url)) { reject(new TypeError('Failed to fetch')); return; }
     const start = (bytes) => {
       if (sig && sig.aborted) { reject(sig.reason); return; }
       const id = nextId++;
-      let body = null, got = false;
+      let body = null, got = false, held = null, sealed = null;
       const onabort = () => {
         pending.delete(id);
         N.netAbort(id);
-        if (got) bodyFail(body, sig.reason); else reject(sig.reason);
+        if (body && !held) bodyFail(body, sig.reason); else reject(sig.reason);
       };
       if (sig) sig.addEventListener('abort', onabort, { once: true });
       const end = () => { pending.delete(id); if (sig) sig.removeEventListener('abort', onabort); };
@@ -558,7 +579,13 @@ function fetch(input, init = undefined) {
         if (kind === 0) {
           got = true;
           rstatus = a[0];
-          const status = a[0];
+          const status = a[0], type = RES_TYPE[a[3]];
+          if (type === 'opaque' || type === 'opaqueredirect') {
+            const res = mkResponse(0, '', new Headers(), a[2], null, false, type);
+            // <img> などは、読めない形の中身が届いてから
+            if (r.dest === 'empty') resolve(res); else held = res;
+            return;
+          }
           body = NULLBODY_STATUS(r.method, status) ? null : newStreamingBody();
           const hs = netHeaders(a);
           if (body) {
@@ -566,10 +593,12 @@ function fetch(input, init = undefined) {
             const cl = hs.get('content-length');
             if (cl !== null && /^\d+$/.test(cl)) body.len = Number(cl);
           }
-          const res = mkResponse(status, a[1], hs, a[2], body, a[2] !== url, !sameOrigin(a[2], N.getUrl()));
+          const res = mkResponse(status, a[1], hs, a[2], body, a[2].replace(/#.*/s, '') !== url.replace(/#.*/s, ''), type);
+          if (r.integrity !== '') { held = res; return; }
           if (!body) end();
           resolve(res);
         } else if (kind === 1) {
+          if (held && !body) { sealed = a; return; }
           rsize += a.length;
           if (body) bodyPush(body, a);
         } else {
@@ -577,6 +606,12 @@ function fetch(input, init = undefined) {
           if (a === undefined) perfResource(url, ({ image: 'img', script: 'script', style: 'css', font: 'css', video: 'video', audio: 'audio', track: 'track', iframe: 'iframe', frame: 'iframe', embed: 'embed', object: 'other' })[r.dest] || 'fetch', t0, performance.now(), rstatus, rsize);
           if (a !== undefined) { if (!got) reject(new TypeError('Failed to fetch')); else if (body) bodyFail(body, new TypeError('network error')); }
           else if (body) bodyDone(body);
+          if (held && a !== undefined) reject(new TypeError('Failed to fetch'));
+          else if (held) {
+            if (r.integrity !== '' && !N.integrityOk(r.integrity, body ? concatU8(body.chunks) : new Uint8Array(0))) { reject(new TypeError('Failed to fetch')); return; }
+            held[kSealed] = sealed;
+            resolve(held);
+          }
         }
       });
       const hs = flatHeaders(r.headers).filter((v, i, a) => !FORBID_REQ.test(i % 2 ? a[i - 1] : v));

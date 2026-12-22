@@ -499,7 +499,7 @@ pub(crate) fn with_base<T>(vm: &Vm, f: impl FnOnce(Option<&Url>) -> T) -> T {
         let base = match href {
             Some(h) => match Url::parse(h, doc_url.as_ref()) {
                 // data: と javascript: は基準にしない
-                Some(u) if u.scheme.trim_end_matches(':') != "data" && u.scheme.trim_end_matches(':') != "javascript" => Some(u),
+                Some(u) if u.scheme != "data" && u.scheme != "javascript" && p.security.csp.allows_base(&u) => Some(u),
                 _ => doc_url,
             },
             None => doc_url,

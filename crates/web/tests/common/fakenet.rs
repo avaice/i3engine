@@ -2,7 +2,7 @@
 //! 小さな塊に分けて仮想時間で届ける。example（page.rs）と net_pages.rs で共有する。
 #![allow(dead_code)]
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -17,6 +17,8 @@ pub struct Shared {
     pub events: Vec<(f64, u64, Ev)>,
     pub seq: u64,
     pub aborted: HashSet<u32>,
+    /// 応答の見せ方
+    pub tainting: HashMap<u32, web::net::Tainting>,
     pub cookies: Vec<(String, String)>,
     pub saved: Vec<(String, String)>,
     /// 実通信中のリクエスト（LIVE_HOSTS）
@@ -156,7 +158,7 @@ impl Fake {
                 c.arg("-H").arg(format!("{}: {}", k, v));
             }
         }
-        if let Some((scheme, rest)) = req.referrer.split_once("://") {
+        if let Some((scheme, rest)) = req.client.url.split_once("://") {
             let origin = format!("{}://{}", scheme, rest.split(['/', '?', '#']).next().unwrap_or(""));
             c.arg("-H").arg(format!("Origin: {}", origin)).arg("-H").arg(format!("Referer: {}/", origin));
         }
@@ -276,6 +278,30 @@ impl web::Embedder for Fake {
     }
     fn fetch(&mut self, id: u32, req: &web::net::NetRequest) {
         let now = self.clock.get();
+        let url = web::url::Url::parse(&req.url, None).unwrap();
+        if let Err(e) = req.check(&url, false) {
+            self.push(now + 5.0, Ev::Done { id, err: Some(e.into()) });
+            return;
+        }
+        self.shared.borrow_mut().tainting.insert(id, web::net::tainting(req, &req.url));
+        // http://other は別のサイト。/cors の下だけが CORS を許す
+        if let Some(rest) = req.url.strip_prefix("http://other/") {
+            let (cors, path) = rest.strip_prefix("cors/").map_or((false, rest), |path| (true, path));
+            let mut headers = vec![("content-type".into(), if path.ends_with(".css") { "text/css" } else if path.ends_with(".js") { "text/javascript" } else { "application/octet-stream" }.into())];
+            if cors {
+                headers.push(("access-control-allow-origin".into(), "*".into()));
+                headers.push(("access-control-expose-headers".into(), "x-shown".into()));
+                headers.push(("x-shown".into(), "1".into()));
+                headers.push(("x-hidden".into(), "1".into()));
+            }
+            if req.mode == "cors" && !web::security::cors_ok(&headers, &req.client.origin, req.credentials == web::net::Credentials::Include) {
+                self.push(now + 5.0, Ev::Done { id, err: Some("net::ERR_FAILED".into()) });
+                return;
+            }
+            let body = std::fs::read(self.dir.join(path)).unwrap();
+            self.deliver(id, now + 10.0, 200, "OK", headers, &req.url, &body, 65536, 5.0);
+            return;
+        }
         let Some(rest) = req.url.strip_prefix("http://test").filter(|r| r.is_empty() || r.starts_with(['/', '?', '#'])) else {
             self.fetch_site(id, req);
             return;
@@ -457,7 +483,10 @@ pub fn run_due(vm: &mut i3engine_js::Vm, clock: &Rc<Cell<f64>>, shared: &Rc<RefC
             continue;
         }
         match ev {
-            Ev::Response { id, status, text, headers, url } => web::net::net_response(vm, id, status, &text, &headers, &url),
+            Ev::Response { id, status, text, headers, url } => {
+                let tainting = shared.borrow().tainting.get(&id).copied().unwrap_or(web::net::Tainting::Basic);
+                web::net::net_response(vm, id, status, &text, &headers, &url, tainting)
+            }
             Ev::Data { id, bytes } => web::net::net_data(vm, id, &bytes),
             Ev::Done { id, err } => web::net::net_done(vm, id, err.as_deref()),
         }
@@ -500,6 +529,8 @@ pub fn run_page_heap(html: &[u8], dir: PathBuf, page_name: &str, out: Out, limit
     // PAGE_URL=<url> で文書の URL を変えられる（既定は http://test/<ファイル名>）
     let url = std::env::var("PAGE_URL").unwrap_or_else(|_| format!("http://test/{}", page_name));
     web::Page::set_url(&mut vm, &url);
+    let csp = Rc::new(web::security::Policies::read(&[], &web::page(&vm).doc, &url));
+    web::Page::set_security(&mut vm, web::security::Context { csp, ..Default::default() });
     web::Page::start(&mut vm);
     // LIVE_HOSTS があれば実時間で動かす（時計も Date も本物）
     let live = std::env::var("LIVE_HOSTS").is_ok();

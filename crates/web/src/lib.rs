@@ -45,6 +45,7 @@ pub mod media;
 mod mutation;
 pub mod net;
 pub mod script;
+pub mod security;
 mod jscache;
 mod prelude;
 pub mod shadow;
@@ -118,8 +119,8 @@ pub trait Embedder {
     fn has_workers(&mut self) -> bool {
         false
     }
-    /// 専用 Worker を始める。source があれば、それがスクリプトの中身（blob: URL など）
-    fn worker_start(&mut self, _id: u32, _url: &str, _module: bool, _name: &str, _source: Option<&str>) {}
+    /// 専用 Worker を始める。source があれば、それがスクリプトの中身（blob: URL など）。context は作った文書の決まり
+    fn worker_start(&mut self, _id: u32, _url: &str, _module: bool, _name: &str, _source: Option<&str>, _context: &security::Context) {}
     /// Worker への知らせ（値を文字にしたもの）
     fn worker_post(&mut self, _id: u32, _data: &str) {}
     fn worker_end(&mut self, _id: u32) {}
@@ -225,6 +226,8 @@ pub struct Page {
     pub(crate) url: alloc::string::String,
     /// 文書の文字コード
     pub(crate) charset: fetch::encoding::Encoding,
+    /// CSP・sandbox など
+    pub(crate) security: security::Context,
     pub(crate) net: net::NetState,
     pub(crate) storage: storage::Stores,
     pub(crate) rng: u64,
@@ -299,7 +302,8 @@ impl Page {
             time_origin,
             url: alloc::string::String::from("about:blank"),
             charset: fetch::encoding::Encoding::Utf8,
-            net: net::NetState { dispatch: Value::UNDEFINED },
+            security: Default::default(),
+            net: net::NetState::new(),
             storage: Default::default(),
             rng: 0,
             zips: zip::Zips::default(),

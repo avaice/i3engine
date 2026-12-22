@@ -305,7 +305,7 @@ fn btoa(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 }
 
 /// forgiving-base64 decode。正しくなければ None
-fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
     // 通常の data: URL では空白がないので、元のスライスから直接読む。
     let space = |&b: &u8| matches!(b, b' ' | b'\t' | b'\n' | 0x0c | b'\r');
     let compact: Vec<u8>;

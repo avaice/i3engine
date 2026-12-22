@@ -1,0 +1,14 @@
+[error] Refused to execute inline script because it violates the document's Content Security Policy.
+base: http://test/net_csp.html
+allowed: 200
+blocked: TypeError
+eval: EvalError
+Function: EvalError
+[error] Refused to execute inline event handler because it violates the document's Content Security Policy.
+listener ran
+[error] Refused to execute inline script because it violates the document's Content Security Policy.
+[error] Refused to evaluate a string as JavaScript because it violates the document's Content Security Policy.
+script: error
+script with nonce: load
+image: error
+import: read

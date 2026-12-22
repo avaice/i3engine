@@ -121,16 +121,16 @@ function postAcross(to, args) {
     if (targetOrigin !== undefined) target = String(targetOrigin);
     tl = transferList('Window', transfer);
   }
-  if (target === '/') target = gl.origin;
+  if (target === '/') target = myOrigin();
   else if (target !== '*') {
     const h = N.urlParse(target);
     if (h === undefined) throw dom(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`, 'SyntaxError');
     target = N.urlParts(h)[9];
   }
   const data = cloneT(message, tl, "postMessage' on 'Window");
-  N.framePost(to, packValue(data, to, tl.filter((x) => x instanceof MessagePort)), myOrigin(), target, 0);
+  N.framePost(to, packValue(data, to, tl.filter((x) => x instanceof MessagePort)), '', target, 0);
 }
-const myOrigin = () => { const p = N.urlParts(curURL()); return p ? p[9] : 'null'; };
+const myOrigin = () => N.origin();
 
 // 空の iframe（about:blank）は、外と同じ出どころ。文書はこの VM の中に作り、書き込まれたものは外の Frame が絵にする。
 // 組み込みのオブジェクト（Array など）は外のものを見せる
@@ -235,14 +235,10 @@ N.setFrameHook((what, a, b, c, d, e) => {
     Object.defineProperty(gl, 'top', { value: top, enumerable: true });
     return;
   }
-  // a 出した所（iframe か 1 = 親）、b 値、c 出どころ、d 届いてよい出どころ、e ポート
+  // a 出した所（iframe か 1 = 親）、b 値、c 出どころ、e ポート
   if (e) {
     const port = farPorts.get(e);
     if (port) { const [data, ports] = unpackValue(b, a); portEnqueue(port, data, ports); }
-    return;
-  }
-  if (d !== '*' && d !== gl.origin) {
-    console.error(`Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('${d}') does not match the recipient window's origin ('${gl.origin}').`);
     return;
   }
   const [data, ports] = unpackValue(b, a);

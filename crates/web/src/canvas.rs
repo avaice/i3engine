@@ -20,7 +20,8 @@ use i3engine_js::{R, Value, Vm};
 use libm::{ceil, floor};
 
 use crate::binding::{iface, proto, str_arg, this_element, wrap};
-use crate::encoding::{bytes_of, new_u8};
+use crate::encoding::{bytes_of, dom_error, new_u8};
+use crate::net::{seal, unseal};
 use crate::page;
 use paint::{Paint, composite, pack, unpack};
 use raster::{Mask, Mat, Stroke, Sub};
@@ -32,6 +33,8 @@ struct Canvas {
     height: usize,
     pixels: Vec<u32>,
     changed: bool,
+    /// 別のサイトの画像を描いた（画素を読ませない）
+    tainted: bool,
     gen_: u32, // 描き方を最初の値に戻した回数
     clip: Option<Rc<Vec<u8>>>,
     stack: Vec<Option<Rc<Vec<u8>>>>,
@@ -39,7 +42,7 @@ struct Canvas {
 
 impl Canvas {
     fn new(node: NodeId, ctx: usize, width: usize, height: usize, gen_: u32) -> Canvas {
-        Canvas { node, ctx, width, height, pixels: alloc::vec![0; width * height], changed: true, gen_, clip: None, stack: Vec::new() }
+        Canvas { node, ctx, width, height, pixels: alloc::vec![0; width * height], changed: true, tainted: false, gen_, clip: None, stack: Vec::new() }
     }
 
     fn bounds(&self) -> (i32, i32, i32, i32) {
@@ -283,7 +286,7 @@ fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint, cs: &Cs) {
 
 fn paint_args<'a>(vm: &Vm, desc: Value, pixels: Value, store: &'a mut Vec<f64>) -> Option<Paint<'a>> {
     *store = f64s(vm, desc);
-    let bytes: &'a [u8] = bytes_of(vm, pixels).map_or(&[][..], |b| &*b);
+    let bytes: &'a [u8] = unseal(vm, pixels).map_or(&[][..], |b| &*b.0);
     Paint::parse(store, bytes)
 }
 
@@ -295,6 +298,7 @@ fn cv_fill(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let cs = parse_cs(&f64s(vm, arg(args, 5)));
     let mut store = Vec::new();
     let Some(paint) = paint_args(vm, arg(args, 3), arg(args, 4), &mut store) else { return Ok(Value::UNDEFINED) };
+    taint(vm, index, arg(args, 4));
     let c = &mut page(vm).canvas.list[index];
     let subs = raster::flatten(&path, &raster::IDENT, 0.05);
     draw(c, &Geo::Subs(subs, evenodd), &paint, &cs);
@@ -337,6 +341,7 @@ fn cv_stroke(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let cs = parse_cs(&f64s(vm, arg(args, 6)));
     let mut store = Vec::new();
     let Some(paint) = paint_args(vm, arg(args, 4), arg(args, 5), &mut store) else { return Ok(Value::UNDEFINED) };
+    taint(vm, index, arg(args, 5));
     let c = &mut page(vm).canvas.list[index];
     let Some(subs) = stroke_outline(&path, &m, &st) else { return Ok(Value::UNDEFINED) };
     draw(c, &Geo::Subs(subs, false), &paint, &cs);
@@ -422,6 +427,17 @@ fn cv_restore(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+// 描くものが別のサイトの画像なら、画素を読めない canvas にする
+fn taint(vm: &Vm, index: usize, pixels: Value) {
+    if unseal(vm, pixels).is_some_and(|p| p.1) {
+        page(vm).canvas.list[index].tainted = true;
+    }
+}
+
+fn tainted(vm: &mut Vm, what: &str) -> Value {
+    dom_error(vm, &format!("Failed to execute '{}': The canvas has been tainted by cross-origin data.", what), "SecurityError")
+}
+
 // 絵・クリップを最初の状態に（reset()）
 fn cv_reset(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let index = canvas_of(vm, arg(args, 0))?;
@@ -430,6 +446,7 @@ fn cv_reset(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     c.clip = None;
     c.stack.clear();
     c.changed = true;
+    c.tainted = false;
     Ok(Value::UNDEFINED)
 }
 
@@ -450,6 +467,9 @@ fn cv_size(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
 fn cv_get(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let index = canvas_of(vm, arg(args, 0))?;
     let [sx, sy, sw, sh] = [1, 2, 3, 4].map(|i| vm.to_number(arg(args, i)).unwrap_or(0.0) as i64);
+    if page(vm).canvas.list[index].tainted {
+        return Err(tainted(vm, "getImageData"));
+    }
     let Some(out) = bytes_of(vm, arg(args, 5)) else { return Ok(Value::UNDEFINED) };
     let c = &page(vm).canvas.list[index];
     let (cw, ch) = (c.width as i64, c.height as i64);
@@ -469,6 +489,46 @@ fn cv_get(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
         }
     }
     Ok(Value::UNDEFINED)
+}
+
+// 全部の画素 → RGBA（別のサイトの画像を描いた canvas なら seal したもの）
+fn cv_pixels(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
+    let index = canvas_of(vm, arg(args, 0))?;
+    let c = &page(vm).canvas.list[index];
+    let mut rgba = Vec::with_capacity(c.pixels.len() * 4);
+    for &p in &c.pixels {
+        rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]);
+    }
+    let sealed = c.tainted;
+    let data = new_u8(vm, &rgba)?;
+    Ok(if sealed { seal(vm, data) } else { data })
+}
+
+// RGBA, w, h, sx, sy, sw, sh, ow, oh, 上下を返すか → 切り取って ow × oh にした RGBA（元が seal したものなら seal したもの）
+fn cv_scale(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
+    let [w, h, sx, sy, sw, sh, ow, oh] = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| vm.to_number(arg(args, i)).unwrap_or(0.0) as i64);
+    let flip = vm.to_boolean(arg(args, 9));
+    let Some((src, sealed)) = unseal(vm, arg(args, 0)) else { return Ok(Value::NULL) };
+    let Some(len) = usize::try_from(ow).ok().zip(usize::try_from(oh).ok()).and_then(|(w, h)| w.checked_mul(h)?.checked_mul(4)).filter(|&len| len <= 1 << 30) else {
+        return Err(vm.range_error("The image is too large."));
+    };
+    let mut out = alloc::vec![0; len];
+    for y in 0..oh {
+        let from = if flip { oh - 1 - y } else { y };
+        let py = sy + (floor((from as f64 + 0.5) * sh as f64 / oh as f64) as i64).min(sh - 1);
+        for x in 0..ow {
+            let px = sx + (floor((x as f64 + 0.5) * sw as f64 / ow as f64) as i64).min(sw - 1);
+            if !(0..w).contains(&px) || !(0..h).contains(&py) {
+                continue;
+            }
+            let (i, j) = (((py * w + px) * 4) as usize, ((y * ow + x) * 4) as usize);
+            if let Some(p) = src.get(i..i + 4) {
+                out[j..j + 4].copy_from_slice(p);
+            }
+        }
+    }
+    let data = new_u8(vm, &out)?;
+    Ok(if sealed { seal(vm, data) } else { data })
 }
 
 // ctx, data, dw, dh, dx, dy, sx, sy, sw, sh
@@ -592,6 +652,7 @@ fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let m = mat_of(&f64s(vm, arg(args, 10)));
     let mut store = Vec::new();
     let Some(paint) = paint_args(vm, arg(args, 7), arg(args, 8), &mut store) else { return Ok(Value::UNDEFINED) };
+    taint(vm, index, arg(args, 8));
     // 字は k 倍の大きさで作る。縦横同じ倍率の拡大と移動だけなら、画面の座標に直接描ける
     let k = libm::sqrt(m[2] * m[2] + m[3] * m[3]);
     if !x.is_finite() || !y.is_finite() || text.is_empty() || !(k > 0.0 && k.is_finite()) {
@@ -689,6 +750,9 @@ fn encode_png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
 // 要素 → PNG のバイト列（context がなければ透明）
 fn cv_png(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let node = this_element(vm, arg(args, 0))?;
+    if page(vm).canvas.list.iter().any(|c| c.node == node && c.tainted) {
+        return Err(tainted(vm, "toDataURL"));
+    }
     let png = match page(vm).canvas.list.iter().find(|c| c.node == node) {
         Some(c) => encode_png(c.width, c.height, &c.pixels),
         None => {
@@ -754,6 +818,8 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
         ("cvGen", 1, cv_gen),
         ("cvSize", 1, cv_size),
         ("cvGet", 6, cv_get),
+        ("cvPixels", 1, cv_pixels),
+        ("cvScale", 10, cv_scale),
         ("cvPut", 10, cv_put),
         ("cvInPath", 4, cv_in_path),
         ("cvInStroke", 5, cv_in_stroke),

@@ -186,6 +186,11 @@ fn matches_record(key: &str, r: &Resolved) -> bool {
 }
 
 impl ImportMap {
+    /// url のモジュールの integrity
+    pub fn integrity(&self, url: &str) -> Option<String> {
+        self.integrity.iter().find(|(n, _)| n == url).map(|(_, v)| v.clone())
+    }
+
     /// 新しい import map を合成する。imports の落とし方は WPT の already-resolved-dropped に合わせ、
     /// 「同じ指定子」か「末尾が / の鍵で解決済みの指定子がそれで始まる」とした。（すでに解決した指定子に効く項目は捨てる。衝突は先にあるほうを残す）
     pub(crate) fn merge(&mut self, mut new: ImportMap, resolved: &BTreeSet<Resolved>) {

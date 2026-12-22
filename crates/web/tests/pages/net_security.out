@@ -1,0 +1,34 @@
+no cors header: TypeError
+cors: cors 200 http://other/cors/hello.txt "Hello" content-type,x-shown
+cors with credentials: TypeError
+no-cors: opaque 0 (none) "" 
+same-origin: TypeError
+navigate: TypeError
+no-cors PUT: TypeError
+file: TypeError
+import file: TypeError
+import other: TypeError
+import cors: read
+script file: error
+image: 2 false
+getImageData: SecurityError
+toDataURL: SecurityError
+copy: SecurityError
+bitmap pattern: SecurityError
+after resize: 0,0,0,0
+crossorigin image: 11,22,33,255
+crossorigin without header: error
+cssRules: SecurityError
+cssRules cors: 1
+integrity: load 1
+bad integrity: error 0
+integrity without cors: error 0
+integrity with cors: load 1
+bad module: error 0
+fetch integrity: basic 200 http://test/security_run.js "windo" content-length,content-type,x-test
+fetch bad integrity: TypeError
+onerror: ["Script error.","",0,0,null]
+pushState: SecurityError
+[history push] http://test/net_security.html#a
+[error] Uncaught SecurityError: The document's URL cannot be changed to a different origin.
+origin: http://test

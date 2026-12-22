@@ -154,7 +154,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (loc && loc.fail) {
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 2, 'unsupported'); }, 0);
     } else if (loc) {
-      const hd = [200, 'OK', x.url, 'content-type', loc.type];
+      const hd = [200, 'OK', x.url, 0, 'content-type', loc.type];
       if (loc.blob) hd.push('content-length', String(loc.u8.length));
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 0, hd); if (x.id === id && loc.u8.length) xhrEvent(self, x, 1, loc.u8); if (x.id === id) xhrEvent(self, x, 2, undefined); }, 0);
     } else if (!/^https?:/i.test(x.url)) {
