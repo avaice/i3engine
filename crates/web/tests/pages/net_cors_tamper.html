@@ -1,0 +1,55 @@
+<!doctype html>
+<script>
+// ページが組み込みの関数を差し替えても、CORS で許されていない中身やヘッダーは読めない
+const say = (name, value) => console.log(name + ': ' + value);
+const get = (url, init) => fetch(url, init).then(async (r) => [r.type, r.status, JSON.stringify((await r.text()).slice(0, 5)), [...r.headers.keys()].join(',')].join(' '), (e) => e.name);
+const xhr = (url) => new Promise((done) => {
+  const x = new XMLHttpRequest();
+  x.open('GET', url);
+  x.withCredentials = true;
+  x.onload = () => done('load ' + JSON.stringify(x.responseText.slice(0, 5)));
+  x.onerror = () => done('error');
+  x.send();
+});
+const allow = [['access-control-allow-origin', 'http://test'], ['access-control-allow-credentials', 'true'], ['access-control-allow-methods', 'PUT'], ['access-control-expose-headers', '*']];
+const orig = {
+  iter: Array.prototype[Symbol.iterator], indexOf: Array.prototype.indexOf, includes: Array.prototype.includes,
+  some: Array.prototype.some, filter: Array.prototype.filter, find: Array.prototype.find, lower: String.prototype.toLowerCase,
+};
+let busy = false;
+function tamper() {
+  // ヘッダーの組の配列を読むときに、許しのヘッダーを足す
+  Array.prototype[Symbol.iterator] = function () {
+    if (!busy && this.length && Array.isArray(this[0]) && typeof this[0][0] === 'string' && this[0].length === 2) {
+      busy = true;
+      const all = [];
+      for (let i = 0; i < this.length; i++) all[all.length] = this[i];
+      for (let i = 0; i < allow.length; i++) all[all.length] = allow[i];
+      busy = false;
+      return orig.iter.call(all);
+    }
+    return orig.iter.call(this);
+  };
+  Array.prototype.indexOf = function (v) { const i = orig.indexOf.call(this, v); return i < 0 && typeof v === 'string' ? 0 : i; };
+  Array.prototype.includes = function () { return true; };
+  Array.prototype.some = function () { return true; };
+}
+function restore() {
+  Array.prototype[Symbol.iterator] = orig.iter;
+  Array.prototype.indexOf = orig.indexOf;
+  Array.prototype.includes = orig.includes;
+  Array.prototype.some = orig.some;
+}
+(async () => {
+  tamper();
+  const a = await get('http://other/hello.txt', { credentials: 'include' });
+  const b = await xhr('http://other/hello.txt');
+  const c = await get('http://other/cors/hello.txt');
+  const d = await get('http://other/cors/hello.txt', { method: 'PUT' });
+  restore();
+  say('fetch without cors header', a);
+  say('xhr without cors header', b);
+  say('hidden header', c);
+  say('put without preflight answer', d);
+})();
+</script>

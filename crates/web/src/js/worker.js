@@ -22,13 +22,13 @@ class Worker extends EventTarget {
       source = new TextDecoder().decode(entry[kBytes]);
     } else if (scheme === 'data:') {
       // fetch が読む
-    } else if (!parts || parts[9] !== gl.origin && !(scheme === 'file:' && gl.origin === 'null')) {
+    } else if (!parts || !N.sameOrigin(h)) {
       throw dom(`Failed to construct 'Worker': Script at '${h}' cannot be accessed from origin '${gl.origin}'.`, 'SecurityError');
     }
     const id = ++workerSeq;
     this[kWorker] = { id, closed: false };
     workerById.set(id, this);
-    N.workerStart(id, h, type === 'module', name, source);
+    if (!N.workerStart(id, h, type === 'module', name, source)) setTimeout(() => this.dispatchEvent(new Event('error')), 0);
   }
   postMessage(message, transfer = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Worker': 1 argument required, but only 0 present.");
@@ -83,21 +83,28 @@ function enterWorker(name, url, module, source) {
   // importScripts は同期。先に取っておいた中身を使う
   const loaded = new Map();
   const resolveURL = (u, base) => { const h = N.urlParse(String(u), N.urlParse(base)); return h === undefined ? null : h.replace(/#.*/s, ''); };
-  const textOf = async (u) => {
-    const r = await fetch(u);
-    if (!r.ok) throw new TypeError(`Failed to fetch ${u}`);
+  const http = (u) => /^https?:/i.test(u);
+  const mainText = async () => {
+    const r = await fetch(url, { mode: 'same-origin' });
+    if (!r.ok || http(url) && !N.jsMime(r.headers.get('content-type') || '')) throw new TypeError(`Failed to fetch ${url}`);
+    if (http(url)) N.cspWorker(r.headers.get('content-security-policy') || '');
+    return r.text();
+  };
+  // 別のサイトのものは、読めない形（net.rs の seal）のまま動かす
+  const importOf = async (u) => {
+    const r = await fetch(u, { mode: 'no-cors', credentials: 'include', [kDest]: 'script' });
+    if (r[kSealed]) return r[kSealed];
+    if (!r.ok || http(u) && !N.jsMime(r.headers.get('content-type') || '')) throw new TypeError(`Failed to fetch ${u}`);
     return r.text();
   };
   const scan = async (text, base, depth) => {
     if (depth > 4) return;
     const found = [];
-    for (const m of text.matchAll(/importScripts\s*\(([^)]*)\)/g)) {
-      for (const s of m[1].matchAll(/(['"])([^'"\\\n]+)\1/g)) { const u = resolveURL(s[2], base); if (u && !loaded.has(u)) found.push(u); }
-    }
+    for (const s of N.importsOf(text)) { const u = resolveURL(s, base); if (u && !loaded.has(u)) found.push(u); }
     await Promise.all(found.map(async (u) => {
       if (loaded.has(u)) return;
       loaded.set(u, null);
-      try { const t = await textOf(u); loaded.set(u, t); await scan(t, u, depth + 1); } catch { loaded.delete(u); }
+      try { const t = await importOf(u); loaded.set(u, t); await scan(t, u, depth + 1); } catch { loaded.delete(u); }
     }));
   };
   defw('importScripts', function importScripts(...urls) {
@@ -105,7 +112,7 @@ function enterWorker(name, url, module, source) {
       const u = resolveURL(raw, url);
       if (u === null) throw dom(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${raw}' is invalid.`, 'SyntaxError');
       const text = loaded.get(u);
-      if (typeof text !== 'string') throw dom(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${u}' failed to load.`, 'NetworkError');
+      if (text === undefined || text === null) throw dom(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${u}' failed to load.`, 'NetworkError');
       N.evalScript(text, u);
     }
   });
@@ -129,7 +136,7 @@ function enterWorker(name, url, module, source) {
         go();
         return;
       }
-      const text = source !== null ? source : await textOf(url);
+      const text = source !== null ? source : await mainText();
       await scan(text, url, 0);
       N.runScript(text, url);
       go();

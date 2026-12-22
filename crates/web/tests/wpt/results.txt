@@ -3898,7 +3898,7 @@ fetch/api/abort/keepalive.html OK 0/2
 fetch/api/abort/request.any.js OK 16/18
 fetch/api/abort/serviceworker-intercepted.https.html OK 0/12
 fetch/api/basic/accept-header.any.js OK 3/4
-fetch/api/basic/block-mime-as-script.html OK 2/22
+fetch/api/basic/block-mime-as-script.html OK 22/22
 fetch/api/basic/conditional-get.any.js OK 0/1
 fetch/api/basic/error-after-response.any.js OK 0/2
 fetch/api/basic/fetch-in-popup-from-iframe.html OK 0/1
@@ -3907,7 +3907,7 @@ fetch/api/basic/header-value-combining.any.js OK 5/6
 fetch/api/basic/header-value-null-byte.any.js OK 0/1
 fetch/api/basic/historical.any.js OK 3/3
 fetch/api/basic/http-response-code.any.js OK 0/1
-fetch/api/basic/integrity.sub.any.js OK 13/18
+fetch/api/basic/integrity.sub.any.js OK 18/18
 fetch/api/basic/keepalive.any.js TIMEOUT 0/7
 fetch/api/basic/mediasource.window.js OK 1/1
 fetch/api/basic/mode-no-cors.sub.any.js OK 4/4
@@ -4039,14 +4039,14 @@ fetch/api/request/request-constructor-init-body-override.any.js OK 1/2
 fetch/api/request/request-consume-empty.any.js OK 13/14
 fetch/api/request/request-consume.any.js OK 44/45
 fetch/api/request/request-disturbed.any.js OK 7/9
-fetch/api/request/request-error.any.js OK 10/22
+fetch/api/request/request-error.any.js OK 19/22
 fetch/api/request/request-headers.any.js OK 33/61
 fetch/api/request/request-init-001.sub.html OK 51/53
 fetch/api/request/request-init-002.any.js OK 8/8
 fetch/api/request/request-init-003.sub.html OK 4/4
 fetch/api/request/request-init-contenttype.any.js OK 18/18
 fetch/api/request/request-init-priority.any.js OK 6/8
-fetch/api/request/request-init-stream.any.js OK 11/23
+fetch/api/request/request-init-stream.any.js OK 16/23
 fetch/api/request/request-keepalive-quota.html?include=fast OK 2/3
 fetch/api/request/request-keepalive-quota.html?include=slow-1 OK 1/1
 fetch/api/request/request-keepalive-quota.html?include=slow-2 OK 0/1
@@ -7607,7 +7607,7 @@ html/webappapis/scripting/processing-model-2/body-onerror-compile-error.html OK 
 html/webappapis/scripting/processing-model-2/body-onerror-runtime-error.html OK 2/2
 html/webappapis/scripting/processing-model-2/compile-error-cross-origin-setInterval.html OK 0/1
 html/webappapis/scripting/processing-model-2/compile-error-cross-origin-setTimeout.html OK 0/1
-html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html OK 1/2
+html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html OK 2/2
 html/webappapis/scripting/processing-model-2/compile-error-data-url.html OK 0/2
 html/webappapis/scripting/processing-model-2/compile-error-in-attribute.html OK 0/2
 html/webappapis/scripting/processing-model-2/compile-error-in-body-onerror.html OK 0/1
@@ -7625,7 +7625,7 @@ html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html ERROR 0/0
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin-setInterval.html OK 0/1
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin-setTimeout.html OK 0/1
-html/webappapis/scripting/processing-model-2/runtime-error-cross-origin.html OK 0/2
+html/webappapis/scripting/processing-model-2/runtime-error-cross-origin.html OK 2/2
 html/webappapis/scripting/processing-model-2/runtime-error-data-url.html OK 0/2
 html/webappapis/scripting/processing-model-2/runtime-error-in-attribute.html OK 1/2
 html/webappapis/scripting/processing-model-2/runtime-error-in-body-onerror.html OK 1/1

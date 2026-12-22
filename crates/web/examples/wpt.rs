@@ -870,6 +870,7 @@ impl web::Embedder for Host {
     }
     fn fetch(&mut self, id: u32, req: &web::net::NetRequest) {
         let url = &req.url;
+        self.shared.borrow_mut().tainting.insert(id, web::net::tainting(req, url));
         let now = self.clock.get();
         let Some((_, rest)) = url.split_once("://") else {
             self.push(now + 5.0, fakenet::Ev::Done { id, err: Some("net::ERR_INVALID_URL".into()) });
@@ -903,7 +904,7 @@ impl web::Embedder for Host {
             web::net::Credentials::Include => wptserve::CookieMode::Include,
         };
         let follow = req.redirect == web::net::Redirect::Follow;
-        let (resp, final_url) = self.server.fetch(&req.method, url, &req.headers, &req.body, cookies, &req.referrer, &req.referrer_policy, follow);
+        let (resp, final_url) = self.server.fetch(&req.method, url, &req.headers, &req.body, cookies, &req.client.url, &req.referrer_policy, follow);
         // WPT_NETLOG=<ファイル>: 通信を書き出す（調べもの用）
         if let Some(p) = std::env::var_os("WPT_NETLOG") {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {

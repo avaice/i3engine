@@ -6,6 +6,7 @@ use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
 
 use crate::page;
+use crate::security::Sandbox;
 use crate::url::{self, Url};
 
 /// ウィンドウと画面の様子（アプリが答える）
@@ -126,9 +127,23 @@ fn get_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&u))
 }
 
+/// 文書の URL を url に変えてよいか（出どころが変わるなら、できない）。JS の検査はページが差し替えられるので、ここでも確かめる
+fn may_become(vm: &Vm, url: &str) -> bool {
+    let now = &page(vm).url;
+    let (Some(new), Some(old)) = (Url::parse(url, None), Url::parse(now, None)) else { return url == now };
+    if old.origin() == "null" { new.serialize(false) == old.serialize(false) } else { new.origin() == old.origin() && new.scheme == old.scheme }
+}
+
+fn refuse_url(vm: &mut Vm) -> Value {
+    crate::encoding::dom_error(vm, "The document's URL cannot be changed to a different origin.", "SecurityError")
+}
+
 /// setUrl(href): 文書の URL を（pushState などで）変える。アプリには知らせない
 fn set_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let u = rs(vm, arg(args, 0))?;
+    if !may_become(vm, &u) {
+        return Err(refuse_url(vm));
+    }
     page(vm).url = u;
     Ok(Value::UNDEFINED)
 }
@@ -148,6 +163,9 @@ fn reload(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 /// histUpdate(url, kind): 0 pushState、1 replaceState、2 同じ文書の履歴をたどった
 fn hist_update(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let u = rs(vm, arg(args, 0))?;
+    if !may_become(vm, &u) {
+        return Err(refuse_url(vm));
+    }
     let kind = vm.to_number(arg(args, 1))? as u8;
     page(vm).embedder.history_update(&u, kind);
     Ok(Value::UNDEFINED)
@@ -198,7 +216,15 @@ fn user_agent(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&u))
 }
 
+fn cookie_check(vm: &mut Vm) -> R<()> {
+    if page(vm).security.sandbox.blocks(Sandbox::ORIGIN) {
+        return Err(crate::encoding::dom_error(vm, "Failed to access the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.", "SecurityError"));
+    }
+    Ok(())
+}
+
 fn cookie_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    cookie_check(vm)?;
     let p = page(vm);
     let url = p.url.clone();
     let c = p.embedder.cookie_get(&url);
@@ -206,6 +232,7 @@ fn cookie_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 }
 
 fn cookie_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    cookie_check(vm)?;
     let c = rs(vm, arg(args, 0))?;
     let p = page(vm);
     let url = p.url.clone();
@@ -229,6 +256,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "resizeWindow", 2, resize_window);
     builtins::method(vm, n, "ua", 0, user_agent);
     crate::input::register_activation(vm, n);
+    crate::security::natives(vm, n);
     builtins::method(vm, n, "cookieGet", 0, cookie_get);
     builtins::method(vm, n, "cookieSet", 1, cookie_set);
     builtins::method(vm, n, "setDispatch", 1, crate::net::set_dispatch);

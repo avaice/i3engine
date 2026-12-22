@@ -96,7 +96,8 @@
     const src = el.getAttribute('src');
     if (!src) return;
     s.started = true;
-    fetch(el.src).then((r) => (r.ok ? r.text() : Promise.reject(0))).then((t) => {
+    const cors = el.parentElement ? el.parentElement.getAttribute('crossorigin') : null;
+    fetch(el.src, { [kDest]: 'track', mode: cors === null ? 'same-origin' : 'cors', credentials: cors === 'use-credentials' ? 'include' : 'same-origin' }).then((r) => (r.ok ? r.text() : Promise.reject(0))).then((t) => {
       const cues = parseVtt(t, track);
       if (!cues) throw 0;
       s.cues = cues; s.loaded = true; s.ready = 2;

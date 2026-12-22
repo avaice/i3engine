@@ -16,6 +16,8 @@ use crate::page;
 /// 知らせの相手。iframe の番号のほかに、親と一番上
 pub const PARENT: u32 = u32::MAX;
 pub const TOP: u32 = u32::MAX - 1;
+/// 新しいタブ（target=_blank など）の代わりに、一番上に出す移動の相手
+pub const POPUP: u32 = u32::MAX - 2;
 /// Worker への知らせの相手は WORKER + Worker の番号
 pub const WORKER: u32 = 0x4000_0000;
 
@@ -149,6 +151,12 @@ pub fn set_parent(vm: &mut Vm, referrer: &str, name: &str, origins: &[String]) {
 
 /// 知らせが届いた。from は出した iframe（None なら親から、Some(None) なら分からない）
 pub fn message(vm: &mut Vm, from: Option<Option<NodeId>>, packet: &Packet) {
+    // 届いてよい出どころの検査。受け取る側のスクリプトには任せない
+    let own = crate::security::origin(vm);
+    if packet.port == 0 && packet.to != "*" && (packet.to != own || own == "null" && !page(vm).security.app) {
+        page(vm).embedder.console(2, &alloc::format!("Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('{}') does not match the recipient window's origin ('{}').", packet.to, own));
+        return;
+    }
     let base = vm.roots.len();
     let from = match from {
         None => Value::smi(1),
@@ -210,7 +218,7 @@ fn target(vm: &mut Vm, v: Value) -> R<u32> {
 /// N.framePost(相手, 値, 出どころ, 届いてよい出どころ, ポート)。相手は iframe か、1（親）・2（一番上）
 fn post(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let to = target(vm, arg(args, 0))?;
-    let packet = Packet { data: vm.to_rust(arg(args, 1)), origin: vm.to_rust(arg(args, 2)), to: vm.to_rust(arg(args, 3)), port: vm.to_number(arg(args, 4))? as u32 };
+    let packet = Packet { data: vm.to_rust(arg(args, 1)), origin: crate::security::origin(vm), to: vm.to_rust(arg(args, 3)), port: vm.to_number(arg(args, 4))? as u32 };
     page(vm).embedder.frame_post(to, packet);
     Ok(Value::UNDEFINED)
 }

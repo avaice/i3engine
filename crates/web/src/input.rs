@@ -61,21 +61,22 @@ fn activate(vm: &mut Vm) {
     st.has_been_active = true;
 }
 
+/// 直近に利用者の操作があったか
+pub fn active(vm: &Vm) -> bool {
+    let now = page(vm).embedder.now();
+    page(vm).input.activation.is_some_and(|t| now - t < ACTIVATION_MS)
+}
+
 /// N.userActivation() -> bit0 hasBeenActive, bit1 isActive
 fn user_activation(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    let now = page(vm).embedder.now();
-    let st = &page(vm).input;
-    let active = st.activation.is_some_and(|t| now - t < ACTIVATION_MS);
-    let has = st.has_been_active;
-    Ok(Value::smi((has as i32) | (active as i32) << 1))
+    let has = page(vm).input.has_been_active;
+    Ok(Value::smi((has as i32) | (active(vm) as i32) << 1))
 }
 
 /// N.consumeActivation() -> 消費できたか
 fn consume_activation(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    let now = page(vm).embedder.now();
-    let st = &mut page(vm).input;
-    let active = st.activation.is_some_and(|t| now - t < ACTIVATION_MS);
-    st.activation = None;
+    let active = active(vm);
+    page(vm).input.activation = None;
     Ok(Value::bool(active))
 }
 

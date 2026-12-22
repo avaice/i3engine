@@ -495,18 +495,7 @@
       if (o.resizeWidth && o.resizeHeight) { ow = o.resizeWidth; oh = o.resizeHeight; }
       else if (o.resizeWidth) { ow = o.resizeWidth; oh = Math.max(1, Math.round(sh * ow / sw)); }
       else if (o.resizeHeight) { oh = o.resizeHeight; ow = Math.max(1, Math.round(sw * oh / sh)); }
-      const out = new Uint8Array(ow * oh * 4);
-      const flip = o.imageOrientation === 'flipY';
-      for (let y = 0; y < oh; y++) {
-        const yy = flip ? oh - 1 - y : y;
-        const py = sy + Math.min(sh - 1, Math.floor((yy + 0.5) * sh / oh));
-        for (let x = 0; x < ow; x++) {
-          const px = sx + Math.min(sw - 1, Math.floor((x + 0.5) * sw / ow));
-          if (px < 0 || py < 0 || px >= src.w || py >= src.h) continue;
-          const i = (py * src.w + px) * 4, j = (y * ow + x) * 4;
-          out[j] = src.px[i]; out[j + 1] = src.px[i + 1]; out[j + 2] = src.px[i + 2]; out[j + 3] = src.px[i + 3];
-        }
-      }
+      const out = N.cvScale(src.px, src.w, src.h, sx, sy, sw, sh, ow, oh, o.imageOrientation === 'flipY');
       return newBitmap(out, ow, oh);
     })();
   };
@@ -792,10 +781,8 @@
         if (draw) throw dom(`Failed to execute '${what}' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.`, 'InvalidStateError');
         return null;
       }
-      const px = new Uint8Array(w * h * 4);
       const c = image.getContext('2d');
-      if (c) N.cvGet(c, 0, 0, w, h, px);
-      return { px, w, h };
+      return { px: c ? N.cvPixels(c) : new Uint8Array(w * h * 4), w, h };
     }
     if (image instanceof ImageData && what === 'createPattern') {
       const d = idata(image);

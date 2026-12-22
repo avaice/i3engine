@@ -33,7 +33,7 @@ pub(crate) struct Stores {
 }
 
 fn origin(vm: &Vm) -> String {
-    crate::url::Url::parse(&page(vm).url, None).map(|u| u.origin()).unwrap_or_else(|| String::from("null"))
+    crate::security::origin(vm)
 }
 
 fn area(vm: &Vm, o: Value) -> Option<usize> {

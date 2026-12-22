@@ -1,0 +1,37 @@
+<!doctype html>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-abc' http://test/net_; connect-src http://test/hello.txt; base-uri 'none'">
+<base href="http://other/">
+<script>console.log('inline ran');</script>
+<script nonce="abc">
+const say = (name, value) => console.log(name + ': ' + value);
+const get = (url) => fetch(url).then((r) => r.status, (e) => e.name);
+const script = (attrs) => new Promise((done) => {
+  const el = document.createElement('script');
+  Object.assign(el, attrs);
+  el.onload = () => done('load');
+  el.onerror = () => done('error');
+  document.head.append(el);
+});
+(async () => {
+  say('base', document.baseURI);
+  say('allowed', await get('http://test/hello.txt'));
+  say('blocked', await get('http://test/echo'));
+  try { say('eval', eval('1')); } catch (e) { say('eval', e.name); }
+  try { say('Function', new Function('return 1')()); } catch (e) { say('Function', e.name); }
+  setTimeout('console.log("string timer ran")', 0);
+  const div = document.createElement('div');
+  div.setAttribute('onclick', 'console.log("handler ran")');
+  div.click();
+  div.onclick = () => console.log('listener ran');
+  div.click();
+  const inline = document.createElement('script');
+  inline.textContent = 'console.log("added inline ran")';
+  document.head.append(inline);
+  say('script', await script({ src: 'http://test/security_run.js' }));
+  say('script with nonce', await script({ src: 'http://test/security_run.js', nonce: 'abc' }));
+  const img = new Image();
+  img.onload = img.onerror = (e) => say('image', e.type);
+  img.src = 'http://test/security_dot.png';
+  say('import', await import('http://test/hello.txt', { with: { type: 'text' } }).then(() => 'read', (e) => e.name));
+})();
+</script>

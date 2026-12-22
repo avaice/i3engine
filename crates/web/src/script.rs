@@ -23,8 +23,9 @@ use i3engine_js::{R, Value, Vm};
 
 use crate::binding::{iface, proto, this_node, wrap_opt};
 use crate::events::{self, Target};
-use crate::net::{Credentials, NetRequest, Redirect};
+use crate::net::{Credentials, NetRequest, Redirect, Tainting};
 use crate::page;
+use crate::security::{self, ScriptMeta};
 
 /// これ以上の番号の通信は、ページ自身の読み込み（JS の fetch / XHR ではない）
 pub const INTERNAL: u32 = 0xC000_0000;
@@ -97,6 +98,9 @@ struct Load {
     done: Option<bool>,
     /// modulepreload から始めた、まだ誰も待っていないもの
     low: bool,
+    meta: ScriptMeta,
+    tainting: Tainting,
+    nosniff: bool,
 }
 
 #[derive(Default)]
@@ -131,6 +135,10 @@ pub(crate) struct Scripts {
     errors: BTreeMap<String, String>,
     /// import() の要求（根のモジュールの URL が揃うのを待っている）
     dynamic: Vec<DynamicImport>,
+    /// nonce で許されたスクリプト（URL → nonce）。そこからの import も許す
+    trusted: BTreeMap<String, String>,
+    /// CORS なしで取った別のサイトのスクリプト。例外の中身を知らせない
+    muted: BTreeSet<String>,
 }
 
 struct DynamicImport {
@@ -377,12 +385,37 @@ fn init_meta(vm: &mut Vm, id: u32, url: &str) {
     vm.roots.truncate(vm.roots.len() - 2);
 }
 
-/// 取りに行く
-fn fetch(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: ModKind) {
-    fetch_with(vm, node, url, mode, kind, false);
+/// 別のサイトのスクリプトの中で起きた例外か
+pub(crate) fn is_muted(vm: &Vm, url: &str) -> bool {
+    page(vm).scripts.muted.contains(url)
 }
 
-fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: ModKind, low: bool) {
+/// script 要素が付ける情報
+fn meta_of(vm: &Vm, n: NodeId, parser_inserted: bool) -> ScriptMeta {
+    ScriptMeta { nonce: security::nonce(vm, n), integrity: String::from(page(vm).doc.attr(n, names::INTEGRITY).unwrap_or("")), parser_inserted }
+}
+
+/// url（referrer のスクリプト）から取り込むモジュールに付ける情報
+fn meta_from(vm: &Vm, referrer: &str, url: &str) -> ScriptMeta {
+    let s = &page(vm).scripts;
+    ScriptMeta { nonce: s.trusted.get(referrer).cloned().unwrap_or_default(), integrity: s.import_map.integrity(url).unwrap_or_default(), parser_inserted: false }
+}
+
+/// crossorigin 属性の、資格情報の付け方
+fn credentials_of(doc: &engine::Document, n: Option<NodeId>) -> Credentials {
+    let cors = n.and_then(|n| doc.attr(n, names::CROSSORIGIN));
+    if cors.is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")) { Credentials::Include } else { Credentials::SameOrigin }
+}
+
+/// 取りに行く
+fn fetch(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: ModKind, meta: ScriptMeta) {
+    let credentials = credentials_of(&page(vm).doc, node);
+    fetch_with(vm, node, url, mode, kind, false, meta, credentials);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: ModKind, low: bool, meta: ScriptMeta, credentials: Credentials) {
+    let client = security::client(vm);
     let p = page(vm);
     let id = INTERNAL + p.scripts.next_id;
     p.scripts.next_id = (p.scripts.next_id + 1) & 0x0fff_ffff;
@@ -398,9 +431,10 @@ fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: 
             ModKind::Js => "*/*",
         }))],
         body: Vec::new(),
-        credentials: Credentials::Include,
+        credentials: if classic { Credentials::Include } else { credentials },
         redirect: Redirect::Follow,
-        referrer: p.url.clone(),
+        client,
+        script: Some(meta.clone()),
         referrer_policy: String::from(crate::net::referrer_policy(&p.doc).unwrap_or("")),
         xhr: false,
         dest: match kind {
@@ -413,7 +447,7 @@ fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: 
         low,
         keep: false,
     };
-    p.scripts.loads.push(Load { id, kind, node, url, mode, buf: Vec::new(), gate: 0, status: 0, mime: None, charset: None, done: None, low });
+    p.scripts.loads.push(Load { id, kind, node, url, mode, buf: Vec::new(), gate: 0, status: 0, mime: None, charset: None, done: None, low, meta, tainting: Tainting::Basic, nosniff: false });
     p.embedder.fetch(id, &req);
 }
 
@@ -434,6 +468,36 @@ fn exec(vm: &mut Vm, node: Option<NodeId>, text: String, name: &str) {
         }
     }
     page(vm).scripts.current = prev;
+}
+
+/// X-Content-Type-Options と Content-Type から、スクリプトとして動かしてよいか
+fn type_ok(l: &Load) -> bool {
+    let mime = l.mime.as_deref().unwrap_or("").to_ascii_lowercase();
+    if is_js_mime(&mime) || is_ts_type(&mime) && is_ts_url(&l.url) {
+        return true;
+    }
+    !l.nosniff && !["image/", "audio/", "video/"].iter().any(|kind| mime.starts_with(kind)) && mime != "text/csv"
+}
+
+/// 中身が integrity 属性に合うか（CORS なしで取った別のサイトのものは、確かめられないので合わない）
+fn integrity_ok(l: &Load) -> bool {
+    if l.tainting == Tainting::Opaque && security::has_integrity(&l.meta.integrity) {
+        return false;
+    }
+    security::integrity_ok(&l.meta.integrity, l.buf.iter().map(|chunk| chunk.as_slice()))
+}
+
+fn is_ts_url(url: &str) -> bool {
+    url.split(['?', '#']).next().is_some_and(|path| path.ends_with(".ts"))
+}
+
+fn is_ts_type(mime: &str) -> bool {
+    matches!(mime, "text/typescript" | "application/typescript" | "application/x-typescript" | "video/mp2t")
+}
+
+/// Content-Type の値が JavaScript か
+pub(crate) fn is_js_type(value: &str) -> bool {
+    is_js_mime(value.split(';').next().unwrap_or("").trim())
 }
 
 /// グローバルのスクリプトを 1 つ動かす（Worker のスクリプトなど）
@@ -487,7 +551,13 @@ fn finish(vm: &mut Vm, l: Load) {
     // 読み込みの表から外れたので、実行と load の間はラッパー（onload を持つ）をここで守る
     let w = crate::binding::wrap(vm, node);
     vm.roots.push(w);
-    if l.done == Some(true) && (200..300).contains(&l.status) {
+    if l.done == Some(true) && (200..300).contains(&l.status) && type_ok(&l) && integrity_ok(&l) {
+        if !l.meta.nonce.is_empty() {
+            page(vm).scripts.trusted.insert(l.url.clone(), l.meta.nonce.clone());
+        }
+        if l.tainting == Tainting::Opaque {
+            page(vm).scripts.muted.insert(l.url.clone());
+        }
         // Content-Type、charset 属性、文書の順
         let p = page(vm);
         let label = |s: &str| Encoding::for_label(s.as_bytes()).ok();
@@ -563,7 +633,10 @@ fn pump(vm: &mut Vm) {
                     if p.doc.is_alive(n) && p.doc.is_html(n, names::SCRIPT) {
                         let text = inline_text(&p.doc, n);
                         let name = p.url.clone();
-                        exec(vm, Some(n), text, &name);
+                        if security::inline_script(vm, n, &text) {
+                            trust(vm, n, &name);
+                            exec(vm, Some(n), text, &name);
+                        }
                         events::checkpoint(vm);
                     }
                 }
@@ -586,6 +659,14 @@ fn pump(vm: &mut Vm) {
 /// 読み込み中の画像がなくなった（load を待っていたなら進める）
 pub(crate) fn kick(vm: &mut Vm) {
     pump(vm);
+}
+
+/// n が nonce を持つなら、name のスクリプトからの import も許す
+fn trust(vm: &Vm, n: NodeId, name: &str) {
+    let nonce = security::nonce(vm, n);
+    if !nonce.is_empty() {
+        page(vm).scripts.trusted.insert(String::from(name), nonce);
+    }
 }
 
 fn pop_front(vm: &Vm, deferred: bool) {
@@ -624,7 +705,7 @@ pub fn start(vm: &mut Vm) {
         }
         if is_module(&page(vm).doc, n) {
             let is_async = page(vm).doc.attr(n, names::ASYNC).is_some();
-            if start_module(vm, n, if is_async { Mode::Async } else { Mode::Defer }) && !is_async {
+            if start_module(vm, n, if is_async { Mode::Async } else { Mode::Defer }, true) && !is_async {
                 page(vm).scripts.deferred.push_back(n);
             }
             continue;
@@ -652,7 +733,8 @@ pub fn start(vm: &mut Vm) {
                     Mode::Defer => page(vm).scripts.deferred.push_back(n),
                     Mode::Async => {}
                 }
-                fetch(vm, Some(n), url, mode, ModKind::Js);
+                let meta = meta_of(vm, n, true);
+                fetch(vm, Some(n), url, mode, ModKind::Js, meta);
                 let s = &mut page(vm).scripts;
                 if let Some(l) = s.loads.last_mut().filter(|l| l.node == Some(n)) {
                     l.gate = s.queue.len() as u32;
@@ -696,18 +778,24 @@ pub(crate) fn poke(vm: &mut Vm) {
         let p = page(vm);
         p.scripts.pending.remove(&i);
         if module {
-            start_module(vm, n, Mode::Async);
+            start_module(vm, n, Mode::Async, false);
             continue;
         }
         match script_src(&p.doc, n) {
             Some(src) => match resolve(vm, &src) {
-                Some(url) => fetch(vm, Some(n), url, Mode::Async, ModKind::Js),
+                Some(url) => {
+                    let meta = meta_of(vm, n, false);
+                    fetch(vm, Some(n), url, Mode::Async, ModKind::Js, meta);
+                }
                 None => queue_error(vm, n),
             },
             None => {
                 let text = inline_text(&p.doc, n);
                 let name = p.url.clone();
-                exec(vm, Some(n), text, &name);
+                if security::inline_script(vm, n, &text) {
+                    trust(vm, n, &name);
+                    exec(vm, Some(n), text, &name);
+                }
             }
         }
     }
@@ -715,12 +803,20 @@ pub(crate) fn poke(vm: &mut Vm) {
 
 // ---- 通信の結果（net.rs から。自分の番号なら true） ----
 
-pub(crate) fn on_response(vm: &mut Vm, id: u32, status: u16, headers: &[(String, String)]) -> bool {
+pub(crate) fn on_response(vm: &mut Vm, id: u32, status: u16, headers: &[(String, String)], tainting: Tainting) -> bool {
     if id < INTERNAL {
         return false;
     }
+    // ネットワークから来たモジュールの Worker は、自分の応答の決まりに従う
+    let root = page(vm).scripts.loads.iter().any(|l| l.id == id && l.kind == ModKind::Js && l.url == page(vm).url);
+    if root && crate::workers::inside(vm) {
+        let policy: Vec<&str> = headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.as_str()).collect();
+        security::worker_policy(vm, &policy.join(","));
+    }
     if let Some(l) = page(vm).scripts.loads.iter_mut().find(|l| l.id == id) {
         l.status = status;
+        l.tainting = tainting;
+        l.nosniff = security::nosniff(headers);
         let header = headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type"));
         l.charset = header.and_then(|h| fetch::http::ContentType::parse(h.1.as_bytes())).and_then(|c| c.charset);
         l.mime = header.map(|h| String::from(h.1.split(';').next().unwrap_or("").trim()));
@@ -805,7 +901,7 @@ fn run_importmap(vm: &mut Vm, n: NodeId) {
 }
 
 /// type="module" のスクリプトを始める。待ちに入れたら true
-fn start_module(vm: &mut Vm, n: NodeId, mode: Mode) -> bool {
+fn start_module(vm: &mut Vm, n: NodeId, mode: Mode, parser_inserted: bool) -> bool {
     let (src, text) = {
         let p = page(vm);
         (p.doc.attr(n, names::SRC).map(String::from), inline_text(&p.doc, n))
@@ -819,11 +915,17 @@ fn start_module(vm: &mut Vm, n: NodeId, mode: Mode) -> bool {
             };
             if !page(vm).scripts.modules.contains_key(&url) {
                 page(vm).scripts.modules.insert(url.clone(), ModuleState::Fetching);
-                fetch(vm, None, url.clone(), Mode::Async, ModKind::Js);
+                let meta = meta_of(vm, n, parser_inserted);
+                let credentials = credentials_of(&page(vm).doc, Some(n));
+                fetch_with(vm, None, url.clone(), Mode::Async, ModKind::Js, false, meta, credentials);
             }
             url
         }
         None => {
+            if !security::inline_script(vm, n, &text) {
+                return false;
+            }
+            trust(vm, n, &base);
             let key = alloc::format!("#inline{}", n.index());
             compile_module(vm, key.clone(), &base, text, false);
             key
@@ -854,20 +956,23 @@ fn compile_module(vm: &mut Vm, key: String, name: &str, text: String, low: bool)
         let key = mkey(&url, kind);
         if !page(vm).scripts.modules.contains_key(&key) {
             page(vm).scripts.modules.insert(key, ModuleState::Fetching);
-            fetch_with(vm, None, url, Mode::Async, kind, low);
+            let meta = meta_from(vm, name, &url);
+            fetch_with(vm, None, url, Mode::Async, kind, low, meta, Credentials::SameOrigin);
         }
     }
 }
 
 /// N.modulePreload(url): modulepreload の取得を始める。0: 届いたら link の hook に知らせる  1: もうある  2: 失敗している
-pub(crate) fn module_preload(vm: &mut Vm, url: String) -> i32 {
+pub(crate) fn module_preload(vm: &mut Vm, el: NodeId, url: String) -> i32 {
     match page(vm).scripts.modules.get(&url) {
         Some(ModuleState::Ready(_)) => 1,
         Some(ModuleState::Failed) => 2,
         Some(ModuleState::Fetching) => 0,
         None => {
             page(vm).scripts.modules.insert(url.clone(), ModuleState::Fetching);
-            fetch_with(vm, None, url, Mode::Async, ModKind::Js, true);
+            let meta = meta_of(vm, el, true);
+            let credentials = credentials_of(&page(vm).doc, Some(el));
+            fetch_with(vm, None, url, Mode::Async, ModKind::Js, true, meta, credentials);
             0
         }
     }
@@ -893,7 +998,15 @@ fn module_arrived(vm: &mut Vm, l: Load) {
         ModKind::Text => true,
         ModKind::Css => l.mime.as_deref().is_none_or(|m| m.eq_ignore_ascii_case("text/css")),
     };
-    if !ok || !mime_ok {
+    let sniffed = l.nosniff && match l.kind {
+        ModKind::Js => !type_ok(&l),
+        ModKind::Css => l.mime.is_none(),
+        _ => false,
+    };
+    if ok && !l.meta.nonce.is_empty() {
+        page(vm).scripts.trusted.insert(l.url.clone(), l.meta.nonce.clone());
+    }
+    if !ok || !mime_ok || sniffed || !integrity_ok(&l) {
         page(vm).scripts.modules.insert(key, ModuleState::Failed);
         if l.kind == ModKind::Js {
             crate::link::module_loaded(vm, &l.url, false);
@@ -1121,7 +1234,8 @@ pub(crate) fn take_imports(vm: &mut Vm) -> bool {
         let key = mkey(&url, kind);
         if !page(vm).scripts.modules.contains_key(&key) {
             page(vm).scripts.modules.insert(key.clone(), ModuleState::Fetching);
-            fetch(vm, None, url, Mode::Async, kind);
+            let meta = meta_from(vm, &r.referrer, &url);
+            fetch(vm, None, url, Mode::Async, kind, meta);
         }
         page(vm).scripts.dynamic.push(DynamicImport { id: r.id, root: key });
     }

@@ -153,7 +153,7 @@ class Navigator {
       if (e.type) hdrs = ['content-type', e.type];
     }
     if (bytes && bytes.length > 65536) return false;
-    N.netFetch(nextId++, 'POST', u, hdrs, bytes, 2, 0, false, 'no-cors');
+    N.netFetch(nextId++, 'POST', u, hdrs, bytes, 2, 0, false, hdrs.length && !N.simpleHeader(hdrs[0], hdrs[1]) ? 'cors' : 'no-cors');
     return true;
   }
   javaEnabled() { return false; }
@@ -495,7 +495,7 @@ defG('structuredClone', function structuredClone(value, options = undefined) {
 });
 
 // ---- window.origin / isSecureContext ----
-Object.defineProperty(gl, 'origin', { get() { const p = N.urlParts(curURL()); return p ? p[9] : 'null'; }, set(v) { Object.defineProperty(gl, 'origin', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+Object.defineProperty(gl, 'origin', { get() { return N.origin(); }, set(v) { Object.defineProperty(gl, 'origin', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 Object.defineProperty(gl, 'isSecureContext', {
   get() {
     const p = N.urlParts(curURL());

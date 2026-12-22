@@ -69,11 +69,11 @@ function lkSync(el, mode) {
   st.key = key;
   const flags = (alt ? 0 : B_LOAD) | (st.parser && !alt && mediaMatches(el) ? B_SCRIPT : 0);
   if (flags !== st.blocked) { st.blocked = flags; N.linkState(el, flags); }
-  const finish = (ok, sheetText) => {
+  const finish = (ok, sheetText, opaque) => {
     if (st.gen !== g) return;
     st.id = 0;
     if (ok) {
-      N.linkSheet(el, sheetText, url);
+      N.linkSheet(el, sheetText, url, opaque);
       fireOn(el, 'load');
     } else fireOn(el, 'error');
     if (st.gen === g && st.blocked) { st.blocked = 0; N.linkState(el, 0); }
@@ -87,35 +87,36 @@ function lkSync(el, mode) {
     return;
   }
   const cors = el.hasAttribute('crossorigin');
-  const creds = el.getAttribute('crossorigin') === 'use-credentials' ? 2 : 1;
+  const integrity = el.getAttribute('integrity') || '';
+  // crossorigin がなければ、別のサイトにも Cookie を付ける
+  const creds = !cors || el.getAttribute('crossorigin') === 'use-credentials' ? 2 : 1;
   const id = nextId++;
   st.id = id;
-  let status = 0, hs = null;
+  let status = 0, hs = null, opaque = false;
   const chunks = [];
   pending.set(id, (kind, a) => {
-    if (kind === 0) { status = a[0]; hs = netHeaders(a); } else if (kind === 1) chunks.push(a);
+    if (kind === 0) { status = a[0]; opaque = (a[3] & 3) === 2; hs = netHeaders(a); } else if (kind === 1) chunks.push(a);
     else {
       pending.delete(id);
       if (st.gen !== g) return;
-      let ok = a === undefined && status >= 200 && status < 300;
+      // 別のサイトのシートは net.rs が確かめ、中身はここに来ない。integrity は CORS で取ったものだけ確かめられる
+      let ok = a === undefined && (opaque ? !N.hasIntegrity(integrity) : status >= 200 && status < 300);
       let ctype = '';
-      if (ok) {
+      const u8 = chunks.length > 1 ? concatU8(chunks) : (chunks[0] || new Uint8Array(0));
+      if (ok && !opaque) {
         ctype = hs.get('content-type') || '';
         const essence = ctype.split(';')[0].trim().toLowerCase();
         const valid = /^[^\s\/;]+\/[^\s\/;]+$/.test(essence);
-        const same = sameOrigin(url, N.getUrl());
+        const same = N.sameOrigin(url);
         const quirks = el.ownerDocument.compatMode === 'BackCompat';
         if ((hs.get('x-content-type-options') || '').toLowerCase().indexOf('nosniff') >= 0 && essence !== 'text/css') ok = false;
         else if (valid && essence !== 'text/css' && !(quirks && same)) ok = false;
-        if (ok && cors && !same) {
-          const o = hs.get('access-control-allow-origin') || '';
-          if (o !== '*' && o !== new URL(N.getUrl()).origin) ok = false;
-        }
+        if (ok && integrity !== '') ok = N.integrityOk(integrity, u8);
       }
-      finish(ok, ok ? lkDecode(chunks.length > 1 ? concatU8(chunks) : (chunks[0] || new Uint8Array(0)), ctype, el.ownerDocument) : '');
+      finish(ok, ok && !opaque ? lkDecode(u8, ctype, el.ownerDocument) : '', opaque);
     }
   });
-  N.netFetch(id, 'GET', url, [], undefined, creds, 0, false, cors ? 'cors' : 'no-cors', 'style');
+  N.netFetch(id, 'GET', url, [], undefined, creds, 0, false, cors ? 'cors' : 'no-cors', 'style', el.referrerPolicy, false, el);
 }
 // rel=preload / modulepreload: 取っておき、実際に使うときに同じものを取り直さない。取り終えたら load か error
 const plKey = new WeakMap();
@@ -144,7 +145,7 @@ function plSync(el) {
   plKey.set(el, key);
   if (!/^https?:/i.test(url)) return;
   if (module) {
-    const state = N.modulePreload(url);
+    const state = N.modulePreload(el, url);
     if (state) setTimeout(() => fireOn(el, state === 1 ? 'load' : 'error'), 0);
     else if (plModules.has(url)) plModules.get(url).push(el);
     else plModules.set(url, [el]);
@@ -153,14 +154,14 @@ function plSync(el) {
   const id = nextId++;
   let status = 0;
   pending.set(id, (kind, a) => {
-    if (kind === 0) status = a[0];
+    if (kind === 0) status = (a[3] & 3) === 2 ? 200 : a[0]; // 別のサイトの失敗は net.rs がエラーにする
     else if (kind === 2) {
       pending.delete(id);
       if (plKey.get(el) === key) fireOn(el, a === undefined && status >= 200 && status < 300 ? 'load' : 'error');
     }
   });
-  const creds = as === 'script' || cors === 'use-credentials' || cors === null && as !== 'style' && as !== 'font' ? 2 : 1;
-  N.netFetch(id, 'GET', url, PL_ACCEPT[as] ? ['accept', PL_ACCEPT[as]] : [], undefined, creds, 0, false, cors === null ? 'no-cors' : 'cors', PL_DEST[as], el.referrerPolicy, true);
+  const creds = cors === null || cors === 'use-credentials' ? 2 : 1;
+  N.netFetch(id, 'GET', url, PL_ACCEPT[as] ? ['accept', PL_ACCEPT[as]] : [], undefined, creds, 0, false, cors === null ? 'no-cors' : 'cors', PL_DEST[as], el.referrerPolicy, true, el);
 }
 // <style>: シートはその場でできるので、load は別のタスクで出す
 function stSync(el, mode) {

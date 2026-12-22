@@ -32,6 +32,11 @@ impl Vm {
         let p = self.intr.reference_error_proto;
         self.make_error(p, msg)
     }
+    /// eval_allowed でないときに、文字をコードにしようとした
+    pub fn eval_error(&mut self) -> Value {
+        let p = self.intr.eval_error_proto;
+        self.make_error(p, "Evaluating a string as JavaScript violates the document's Content Security Policy.")
+    }
     pub fn syntax_error(&mut self, msg: &str) -> Value {
         let p = self.intr.syntax_error_proto;
         self.make_error(p, msg)

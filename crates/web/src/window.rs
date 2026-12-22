@@ -308,6 +308,10 @@ pub fn call_callback(vm: &mut Vm, f: Value, args: &[Value]) {
         vm.call(f, g, args).map(|_| ())
     } else {
         let code = vm.to_rust(f);
+        if !vm.eval_allowed {
+            page(vm).embedder.console(2, "Refused to evaluate a string as JavaScript because it violates the document's Content Security Policy.");
+            return;
+        }
         match vm.compile(&code, "timer") {
             Ok(c) => {
                 vm.roots.push(c);

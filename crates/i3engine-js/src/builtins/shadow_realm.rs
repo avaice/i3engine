@@ -49,6 +49,9 @@ fn evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     if !vm.is_string(src) {
         return Err(vm.type_error("ShadowRealm.prototype.evaluate requires a string"));
     }
+    if !vm.eval_allowed {
+        return Err(vm.eval_error());
+    }
     let text = vm.to_rust(src);
     let caller = vm.realm;
     let code = match vm.with_realm(eval_realm, |vm| vm.compile(&text, "ShadowRealm")) {

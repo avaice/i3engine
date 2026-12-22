@@ -1,0 +1,4 @@
+fetch without cors header: TypeError
+xhr without cors header: error
+hidden header: cors 200 "Hello" content-type,x-shown
+put without preflight answer: TypeError

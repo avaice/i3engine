@@ -11,7 +11,7 @@ use i3engine_js::builtins::{arg, method};
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::wrap;
-use crate::encoding::bytes_of;
+use crate::net::{seal, unseal};
 use crate::events;
 use crate::page;
 
@@ -201,7 +201,7 @@ fn busy(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
 
 /// 画像のバイト列 → [幅, 高さ, 自分の幅と高さを持つか]。復号できなければ null
 fn info(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let Some(bytes) = bytes_of(vm, arg(args, 0)) else { return Ok(Value::NULL) };
+    let Some((bytes, _)) = unseal(vm, arg(args, 0)) else { return Ok(Value::NULL) };
     if svg::is_svg(bytes) {
         let Some((w, h)) = svg_natural(bytes) else { return Ok(Value::NULL) };
         let (w, h) = (vm.number(f64::from(w)), vm.number(f64::from(h)));
@@ -214,9 +214,9 @@ fn info(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     Ok(vm.array_from(&[w, h, Value::TRUE]))
 }
 
-/// 画像のバイト列 → [幅, 高さ, RGBA]。SVG は width x height に描く。読めなければ null
+/// 画像のバイト列 → [幅, 高さ, RGBA]。SVG は width x height に描く。読めなければ null。別のサイトの画像の RGBA は seal したもの
 fn pixels(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let Some(bytes) = bytes_of(vm, arg(args, 0)) else { return Ok(Value::NULL) };
+    let Some((bytes, sealed)) = unseal(vm, arg(args, 0)) else { return Ok(Value::NULL) };
     let (w, h, argb) = if svg::is_svg(bytes) {
         let Some((w, h)) = svg_natural(bytes) else { return Ok(Value::NULL) };
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > svg::MAX_PIXELS {
@@ -232,7 +232,10 @@ fn pixels(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     for &p in &argb {
         rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]);
     }
-    let data = crate::encoding::new_u8(vm, &rgba)?;
+    let mut data = crate::encoding::new_u8(vm, &rgba)?;
+    if sealed {
+        data = seal(vm, data);
+    }
     vm.roots.push(data);
     let (w, h) = (vm.number(f64::from(w)), vm.number(f64::from(h)));
     let out = vm.array_from(&[w, h, data]);

@@ -149,22 +149,18 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     x.id = id;
     const self = this;
     const t0 = performance.now();
+    pending.set(id, (kind, a) => { if (kind === 2 && a === undefined && /^https?:/i.test(x.url)) perfResource(x.url, 'xmlhttprequest', t0, performance.now(), x.status, x.loaded); xhrEvent(self, x, kind, a); });
     const loc = localResponse(x.url, x.blobEntry, x.method);
     if (loc && loc.fail) {
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 2, 'unsupported'); }, 0);
     } else if (loc) {
-      const hd = [200, 'OK', x.url, 'content-type', loc.type];
+      const hd = [200, 'OK', x.url, 0, 'content-type', loc.type];
       if (loc.blob) hd.push('content-length', String(loc.u8.length));
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 0, hd); if (x.id === id && loc.u8.length) xhrEvent(self, x, 1, loc.u8); if (x.id === id) xhrEvent(self, x, 2, undefined); }, 0);
     } else if (!/^https?:/i.test(x.url)) {
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 2, 'unsupported'); }, 0);
     } else {
-      const ev = (kind, a) => { if (x.id === id) xhrEvent(self, x, kind, a); };
-      x.ctl = mainFetch({ method: x.method, url: x.url, headers: x.hdrs.map((p) => [p[0], p[1]]), body: bytes || undefined, mode: 'cors', credentials: x.withCredentials ? 'include' : 'same-origin', redirect: 'follow', dest: 'empty', policy: '', xhr: true, preflight: x.upListen && bytes !== null, internal: false }, {
-        head(res) { ev(0, res); },
-        data(u8) { ev(1, u8); },
-        done(err) { if (x.id === id && err === undefined) perfResource(x.url, 'xmlhttprequest', t0, performance.now(), x.status, x.loaded); ev(2, err); },
-      });
+      N.netFetch(id, x.method, x.url, [].concat(...x.hdrs), bytes || undefined, x.withCredentials ? 2 : 1, 0, true, 'cors', 'empty', undefined, false, undefined, true, x.upListen && bytes !== null);
     }
     if (x.timeout > 0) x.timer = setTimeout(() => { if (x.id === id && x.send) { xhrTerminate(x); xhrFail(self, x, 'timeout'); } }, x.timeout);
   }
@@ -212,8 +208,7 @@ function xhrText(x) {
   return x.text;
 }
 function xhrTerminate(x) {
-  if (x.ctl) { x.ctl.abort(); x.ctl = null; }
-  x.id = 0;
+  if (x.id) { pending.delete(x.id); N.netAbort(x.id); x.id = 0; }
   if (x.timer) { clearTimeout(x.timer); x.timer = 0; }
 }
 // request error steps（type: error / timeout / abort）
@@ -231,13 +226,12 @@ function xhrFail(self, x, type) {
 }
 function xhrEvent(self, x, kind, a) {
   if (kind === 0) {
-    const r = Array.isArray(a) ? { status: a[0], statusText: a[1], url: a[2], headers: netHeaders(a) } : a;
-    const h = r.headers;
+    const h = netHeaders(a);
     if (!x.upDone) {
       x.upDone = true;
       if (x.upListen) { const n = x.bodyBytes.length; firePE(x.up, 'progress', n, n); firePE(x.up, 'load', n, n); firePE(x.up, 'loadend', n, n); }
     }
-    x.resp = { status: r.status, statusText: r.statusText, url: r.url, headers: h };
+    x.resp = { status: a[0], statusText: a[1], url: a[2], headers: h };
     const cl = h.get('content-length');
     x.length = cl !== null && /^\d+$/.test(cl) ? Number(cl) : 0;
     x.state = 2;
@@ -252,7 +246,8 @@ function xhrEvent(self, x, kind, a) {
     fire(self, 'readystatechange');
     firePE(self, 'progress', x.loaded, x.length);
   } else {
-    x.id = 0; x.ctl = null;
+    if (x.id) pending.delete(x.id);
+    x.id = 0;
     if (x.timer) { clearTimeout(x.timer); x.timer = 0; }
     if (a !== undefined) { xhrFail(self, x, 'error'); return; }
     if (!x.resp) return;

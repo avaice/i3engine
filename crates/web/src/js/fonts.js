@@ -145,7 +145,7 @@ async function loadFromUrl(face) {
   for (const item of s.src) {
     if (item.local !== undefined) continue;
     try {
-      const r = await fetch(item.url);
+      const r = await fetch(item.url, { [kDest]: 'font' });
       if (!r.ok) continue;
       const u8 = new Uint8Array(await r.arrayBuffer());
       if (!fontMagic(u8)) continue;

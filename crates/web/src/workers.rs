@@ -3,11 +3,15 @@
 //! JS から見える所は js/worker.js が作る。ここは、アプリとの受け渡しだけ
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
 
+use crate::net::unseal;
 use crate::page;
+use crate::security::Kind;
+use crate::url::Url;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -15,6 +19,11 @@ pub(crate) struct State {
     worker: bool,
 }
 
+
+/// Worker の中の Page か
+pub(crate) fn inside(vm: &Vm) -> bool {
+    page(vm).workers.worker
+}
 
 fn call(vm: &mut Vm, args: &[Value]) {
     let Some(hook) = page(vm).workers.hook else { return };
@@ -87,15 +96,28 @@ fn is_worker(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(Value::bool(page(vm).workers.worker))
 }
 
-/// N.workerStart(id, URL, module, name, source か null)
+/// N.workerStart(id, URL, module, name, source か null) → 始めたか（CSP で止めたら false）
 fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let url = vm.to_rust(arg(args, 1));
     let module = vm.to_boolean(arg(args, 2));
     let name = vm.to_rust(arg(args, 3));
     let source = if arg(args, 4) == Value::NULL { None } else { Some(vm.to_rust(arg(args, 4))) };
-    page(vm).embedder.worker_start(id, &url, module, &name, source.as_deref());
-    Ok(Value::UNDEFINED)
+    let context = crate::security::context(vm).clone();
+    // 動かしてよいのは、同じ出どころのものだけ。JS の検査はページが差し替えられるので、ここで確かめる
+    let client = crate::security::client(vm);
+    let allowed = Url::parse(&url, None).is_some_and(|url| {
+        let own = match url.scheme.as_str() {
+            "data" => source.is_none(),
+            "blob" => url.origin() == "null" || url.origin() == client.origin,
+            _ => source.is_none() && client.same_origin(&url),
+        };
+        own && context.csp.allows(Kind::Worker, None, &url, false)
+    });
+    if allowed {
+        page(vm).embedder.worker_start(id, &url, module, &name, source.as_deref(), &context);
+    }
+    Ok(Value::bool(allowed))
 }
 
 /// N.workerPost(id, 文字)
@@ -142,9 +164,41 @@ fn run_script(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+// 文字列か、seal した別のサイトのスクリプト
+fn script_text(vm: &mut Vm, v: Value) -> String {
+    match unseal(vm, v) {
+        Some((bytes, _)) => String::from_utf8_lossy(bytes).into_owned(),
+        None => vm.to_rust(v),
+    }
+}
+
+/// N.importsOf(スクリプト) → importScripts() に直に書かれた URL の並び
+fn imports_of(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let source = script_text(vm, arg(args, 0));
+    let mut found = Vec::new();
+    for call in source.split("importScripts").skip(1) {
+        let Some(list) = call.trim_start().strip_prefix('(').and_then(|rest| rest.split(')').next()) else { continue };
+        let mut rest = list;
+        while let Some(at) = rest.find(['\'', '"']) {
+            let quote = &rest[at..at + 1];
+            let Some(end) = rest[at + 1..].find(quote) else { break };
+            found.push(&rest[at + 1..at + 1 + end]);
+            rest = &rest[at + end + 2..];
+        }
+    }
+    let arr = vm.new_array(0);
+    vm.roots.push(arr);
+    for url in found {
+        let url = vm.new_str(url);
+        vm.array_push(arr, url);
+    }
+    vm.roots.pop();
+    Ok(arr)
+}
+
 /// N.evalScript(中身, 名前)。グローバルのスクリプトとして動かし、例外は呼び出し元へ投げる（importScripts 用）
 fn eval_script(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    let source: String = vm.to_rust(arg(args, 0));
+    let source = script_text(vm, arg(args, 0));
     let name = vm.to_rust(arg(args, 1));
     let code = match vm.compile_owned(source, &name) {
         Ok(code) => code,
@@ -168,4 +222,5 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "workerClose", 0, close);
     builtins::method(vm, n, "runScript", 2, run_script);
     builtins::method(vm, n, "evalScript", 2, eval_script);
+    builtins::method(vm, n, "importsOf", 1, imports_of);
 }

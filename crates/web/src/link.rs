@@ -291,11 +291,11 @@ pub(crate) fn set_sheets(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> 
     Ok(Value::UNDEFINED)
 }
 
-/// N.modulePreload(url)
+/// N.modulePreload(link 要素, url)
 fn module_preload(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    let url = vm.to_string(arg(args, 0))?;
-    let url = vm.to_rust(url);
-    Ok(Value::smi(crate::script::module_preload(vm, url)))
+    let el = crate::binding::this_node(vm, arg(args, 0))?;
+    let url = vm.to_rust_string(arg(args, 1))?;
+    Ok(Value::smi(crate::script::module_preload(vm, el, url)))
 }
 
 /// モジュールが届いた（script.rs から）。待っている link があれば load / error を出す

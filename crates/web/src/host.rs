@@ -81,8 +81,10 @@ pub enum Destination {
     Here,
     /// この文書の iframe
     Frame(NodeId),
-    /// この文書の外（iframe の中では、一番上の文書の場所になる）
+    /// この文書の外（一番上の文書の場所になる）
     Outer,
+    /// 新しいタブ（ないので、iframe の中では一番上の文書の場所になる）
+    New,
 }
 
 pub fn destination(doc: &engine::Document, el: NodeId, attr: engine::Atom) -> Destination {
@@ -91,11 +93,11 @@ pub fn destination(doc: &engine::Document, el: NodeId, attr: engine::Atom) -> De
         doc.attr(base, names::TARGET)
     });
     let Some(name) = target.filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("_self")) else { return Destination::Here };
-    if name.starts_with('_') {
+    if ["_top", "_parent"].iter().any(|outer| name.eq_ignore_ascii_case(outer)) {
         return Destination::Outer;
     }
     let frame = doc.descendants(doc.root()).find(|&n| doc.is_html(n, names::IFRAME) && doc.attr(n, names::NAME) == Some(name));
-    frame.map_or(Destination::Outer, Destination::Frame)
+    frame.map_or(Destination::New, Destination::Frame)
 }
 
 /// リンクなら、その行き先へ移る（location に任せる）
@@ -119,6 +121,7 @@ pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
         Destination::Here => None,
         Destination::Frame(frame) => Some(frame.index() as u32),
         Destination::Outer => page(vm).frames.inner().then_some(crate::frames::TOP),
+        Destination::New => page(vm).frames.inner().then_some(crate::frames::POPUP),
     };
     if let Some(to) = away {
         return page(vm).embedder.frame_navigate(to, &url.href());

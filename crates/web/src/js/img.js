@@ -283,14 +283,15 @@ let imageCandidate; // link rel=preload as=image の imagesrcset から選ぶ
     settle(req, false);
   };
 
+  const sizeOf = (data) => data.bytes.length || 65536; // 別のサイトの画像の大きさは分からない
   const remember = (key, data) => {
     const old = avail.get(key);
-    if (old) { availBytes -= old.bytes.length; avail.delete(key); }
+    if (old) { availBytes -= sizeOf(old); avail.delete(key); }
     avail.set(key, data);
-    availBytes += data.bytes.length;
+    availBytes += sizeOf(data);
     for (const k of avail.keys()) {
       if (availBytes <= AVAIL_MAX || k === key) break;
-      availBytes -= avail.get(k).bytes.length;
+      availBytes -= sizeOf(avail.get(k));
       avail.delete(k);
     }
   };
@@ -346,9 +347,7 @@ let imageCandidate; // link rel=preload as=image の imagesrcset から選ぶ
     };
     let p;
     try { p = fetch(req.url, init); } catch { p = Promise.reject(0); }
-    p.then((res) => {
-      return res.arrayBuffer();
-    }).then((buf) => done(new Uint8Array(buf)), () => done(null));
+    p.then((res) => res[kSealed] || res.arrayBuffer().then((buf) => new Uint8Array(buf))).then(done, () => done(null));
   };
 
   // update the image data

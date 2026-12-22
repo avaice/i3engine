@@ -1687,6 +1687,9 @@ fn find_handler(vm: &Vm, l: Value, ty: Value) -> Option<Value> {
 
 /// 内容属性の本文を関数にする（失敗は null）
 fn compile_attr_handler(vm: &mut Vm, tyname: &str, body: &str, window_like: bool) -> Value {
+    if !crate::security::inline_handler(vm, body) {
+        return Value::NULL;
+    }
     let params = if tyname == "error" && window_like { "event, source, lineno, colno, error" } else { "event" };
     let text = format!("(function on{}({}) {{\n{}\n}})", tyname, params, body);
     let name = format!("on{} attribute", tyname);
@@ -2002,7 +2005,11 @@ pub fn report_exception(vm: &mut Vm, e: Value) {
         let probe = vm.type_error("");
         (file, line, col) = stack_position(vm, probe);
     }
-    let canceled = fire_error_event(vm, &format!("Uncaught {}", text), &file, line, col, e);
+    let canceled = if crate::script::is_muted(vm, &file) {
+        fire_error_event(vm, "Script error.", "", 0, 0, Value::NULL)
+    } else {
+        fire_error_event(vm, &format!("Uncaught {}", text), &file, line, col, e)
+    };
     vm.roots.pop();
     if !canceled {
         report_to_console(vm, e);
@@ -2100,7 +2107,11 @@ pub fn report_error_value(vm: &mut Vm, text: &str, filename: &str, err: Value) {
         return;
     }
     vm.roots.push(err);
-    let canceled = fire_error_event(vm, &format!("Uncaught {}", text), filename, 0, 0, err);
+    let canceled = if crate::script::is_muted(vm, filename) {
+        fire_error_event(vm, "Script error.", "", 0, 0, Value::NULL)
+    } else {
+        fire_error_event(vm, &format!("Uncaught {}", text), filename, 0, 0, err)
+    };
     vm.roots.pop();
     if !canceled {
         page(vm).embedder.console(2, &format!("Uncaught {}", text));

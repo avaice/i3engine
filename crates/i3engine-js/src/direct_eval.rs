@@ -20,6 +20,9 @@ impl Vm {
         if !self.is_string(x) {
             return Ok(x);
         }
+        if !self.eval_allowed {
+            return Err(self.eval_error());
+        }
         let text = self.to_rust(x);
         // import() の参照元は eval を呼んだコード
         let name = match self.frames.last() {
