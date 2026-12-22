@@ -145,7 +145,7 @@ impl Builder<'_> {
             Item::Repeat { rect: r, step, count } => Item::Repeat { rect: rect(r, k), step: step.map(|v| at(v, k)), count },
             Item::PushClip { rect: r } => Item::PushClip { rect: rect(r, k) },
             Item::PopClip => Item::PopClip,
-            Item::RRect { rect: r, color, shape } => Item::RRect { rect: rect(r, k), color, shape: self.shape(shape)? },
+            Item::RRect { rect: r, color, shape, thumb } => Item::RRect { rect: rect(r, k), color, shape: self.shape(shape)?, thumb },
             Item::BoxShadow { rect: r, shadow } => Item::BoxShadow { rect: rect(r, k), shadow: self.shadow(shadow)? },
             Item::RBorder { rect: r, shape, over } => Item::RBorder { rect: rect(r, k), shape: self.shape(shape)?, over },
             Item::PushText { rect: r, n } => Item::PushText { rect: rect(r, k), n },

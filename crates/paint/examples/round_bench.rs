@@ -23,7 +23,7 @@ fn cards() -> DisplayList {
                 list.entries.push(Entry { top: rect.y - extra, bottom: rect.y + rect.h + extra, item });
             };
             push(Item::BoxShadow { rect, shadow: a }, 40);
-            push(Item::RRect { rect, color: 0xFFFF_FFFF, shape }, 0);
+            push(Item::RRect { rect, color: 0xFFFF_FFFF, shape, thumb: false }, 0);
             push(Item::BoxShadow { rect, shadow: b }, 0);
         }
     }
@@ -56,11 +56,11 @@ fn page(kind: u32) -> DisplayList {
             match (row + col) % 3 {
                 0 => {
                     let s = shape(&mut list, Shape { radii: [240; 8], ..Shape::default() });
-                    push(&mut list, Item::RRect { rect: r, color, shape: s }, r);
+                    push(&mut list, Item::RRect { rect: r, color, shape: s, thumb: false }, r);
                 }
                 1 => {
                     let s = shape(&mut list, Shape { radii: [96; 8], width: [16; 4], color: [0xFF11_2233; 4], ..Shape::default() });
-                    push(&mut list, Item::RRect { rect: r, color, shape: s }, r);
+                    push(&mut list, Item::RRect { rect: r, color, shape: s, thumb: false }, r);
                     push(&mut list, Item::RBorder { rect: r, shape: s, over: false }, r);
                 }
                 _ => {

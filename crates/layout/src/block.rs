@@ -1214,7 +1214,7 @@ impl<'a> Lay<'a> {
             at += 1;
         };
         if mask & D_BG != 0 {
-            emit(Item::RRect { rect, color: argb(st.border.background_color), shape });
+            emit(Item::RRect { rect, color: argb(st.border.background_color), shape, thumb: false });
         }
         emit(Item::RBorder { rect, shape, over: false });
         for _ in 0..3 {
@@ -1263,7 +1263,7 @@ impl<'a> Lay<'a> {
         }
         if mask & D_BG != 0 {
             let e = match round {
-                Some(shape) => item(rect, Item::RRect { rect, color: argb(b.background_color), shape }),
+                Some(shape) => item(rect, Item::RRect { rect, color: argb(b.background_color), shape, thumb: false }),
                 None => line(x, y, w, h, argb(b.background_color)),
             };
             put(self, &mut at, e);
