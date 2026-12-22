@@ -99,6 +99,8 @@ svg/path
 svg/support
 FileAPI
 web-animations
+fetch/api
+xhr
 "
 
 OUT=testdata/wpt

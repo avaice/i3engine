@@ -80,6 +80,11 @@ pub trait Embedder {
     fn fetch(&mut self, _id: u32, _req: &net::NetRequest) {}
     /// 中止（以後その id の結果は返さなくてよい）
     fn abort(&mut self, _id: u32) {}
+    /// fetch と XMLHttpRequest で CORS を検査するか。false はページでない実行環境（WinterTC の Minimum Common API）で、
+    /// サーバーの JS の実行環境と同じく、オリジンを送らず、どこへの通信も同一オリジンとして扱う
+    fn cors(&mut self) -> bool {
+        true
+    }
     /// 先読み（`NetRequest::low`）で始めた通信が、すぐ要るようになった
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。

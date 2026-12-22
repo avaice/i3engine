@@ -642,21 +642,27 @@ impl Vm {
         self.heap.scan_conservative(&mut work, sp, base);
 
         self.drain(&mut work);
-        if let Some(mut h) = self.host.take() {
-            let mut more = Vec::new();
-            loop {
-                h.trace(&crate::Gc { heap: &self.heap }, &mut more);
-                if more.is_empty() {
-                    break;
+        // WeakMap の値から生きた物が、ホストの別の物を生かすこともある
+        loop {
+            if let Some(mut h) = self.host.take() {
+                let mut more = Vec::new();
+                loop {
+                    h.trace(&crate::Gc { heap: &self.heap }, &mut more);
+                    if more.is_empty() {
+                        break;
+                    }
+                    for v in more.drain(..) {
+                        self.heap.mark_value(&mut work, v);
+                    }
+                    self.drain(&mut work);
                 }
-                for v in more.drain(..) {
-                    self.heap.mark_value(&mut work, v);
-                }
-                self.drain(&mut work);
+                self.host = Some(h);
             }
-            self.host = Some(h);
+            if !crate::builtins::weak::mark_values(self, &mut work) {
+                break;
+            }
         }
-        crate::builtins::weak::process(self, &mut work);
+        crate::builtins::weak::process(self);
         if let Some(mut h) = self.host.take() {
             h.after_mark(&crate::Gc { heap: &self.heap });
             self.host = Some(h);

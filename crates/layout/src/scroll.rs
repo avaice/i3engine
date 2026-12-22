@@ -230,7 +230,7 @@ impl<'a> Lay<'a> {
             for rect in s.thumbs(self.scale).into_iter().flatten() {
                 let shape = push_shape(&mut self.out.shapes, Shape { radii: [(rect.w.min(rect.h) * RADIUS_UNIT / 2) as u16; 8], ..Shape::default() });
                 let rect = Rect { x: rect.x + view[0], y: rect.y + view[1], ..rect };
-                self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::RRect { rect, color: st.flex.thumb.map_or(THUMB, |c| crate::argb(c)), shape } });
+                self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::RRect { rect, color: st.flex.thumb.map_or(THUMB, |c| crate::argb(c)), shape, thumb: true } });
             }
         }
         if let Some(i) = self.inc.as_mut() {

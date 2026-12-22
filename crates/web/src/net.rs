@@ -51,9 +51,13 @@ pub enum Tainting {
 pub struct NetRequest {
     pub method: String,
     pub url: String,
+    /// fetch() と XMLHttpRequest では、CORS の Origin・プリフライトの Access-Control-Request-* もここに入る
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Cookie を送り、受けた Set-Cookie を保存するか（fetch() と XMLHttpRequest の SameOrigin は、同一オリジンへの通信でだけ来る）
     pub credentials: Credentials,
+    /// Manual: 3xx をそのまま返す（追わない）。fetch() と XMLHttpRequest は Manual で来て、リダイレクトと
+    /// その CORS の検査はエンジンがする。アプリが追った場合は最後の応答だけで判断する
     pub redirect: Redirect,
     /// 要求元
     pub client: Client,
@@ -254,6 +258,10 @@ fn net_abort(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+fn cors(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::bool(page(vm).embedder.cors()))
+}
+
 fn rs(vm: &mut Vm, v: Value) -> R<String> {
     let s = vm.to_string(v)?;
     Ok(vm.to_rust(s))
@@ -262,6 +270,7 @@ fn rs(vm: &mut Vm, v: Value) -> R<String> {
 pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "netFetch", 8, net_fetch);
     builtins::method(vm, n, "netAbort", 1, net_abort);
+    builtins::method(vm, n, "netCors", 0, cors);
     builtins::method(vm, n, "setObjectURLLookup", 1, set_object_url_lookup);
 }
 

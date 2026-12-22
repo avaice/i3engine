@@ -14,9 +14,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use engine::{NodeId, names};
+use engine::{Document, NodeId, names};
 use i3engine_js::builtins::{self, arg, method};
-use i3engine_js::{R, Value, Vm};
+use i3engine_js::{Gc, R, Value, Vm};
 use libm::{ceil, floor};
 
 use crate::binding::{iface, proto, str_arg, this_element, wrap};
@@ -28,7 +28,7 @@ use raster::{Mask, Mat, Stroke, Sub};
 
 struct Canvas {
     node: NodeId,
-    ctx: usize, // vm.persistent の番号
+    ctx: Value, // 弱い参照（trace が要素と一緒に生かす）。0 は回収された
     width: usize,
     height: usize,
     pixels: Vec<u32>,
@@ -41,7 +41,7 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(node: NodeId, ctx: usize, width: usize, height: usize, gen_: u32) -> Canvas {
+    fn new(node: NodeId, ctx: Value, width: usize, height: usize, gen_: u32) -> Canvas {
         Canvas { node, ctx, width, height, pixels: alloc::vec![0; width * height], changed: true, tainted: false, gen_, clip: None, stack: Vec::new() }
     }
 
@@ -53,6 +53,40 @@ impl Canvas {
 #[derive(Default)]
 pub struct State {
     list: Vec<Canvas>,
+    /// 絵を持ったまま解放された要素（まだアプリに伝えていない）
+    gone: Vec<NodeId>,
+}
+
+impl State {
+    /// 要素と文脈は、片方が生きていれば両方生かす
+    pub(crate) fn trace(&self, gc: &Gc, wrappers: &[Value], out: &mut Vec<Value>) {
+        for c in self.list.iter().filter(|c| c.ctx.0 != 0) {
+            let Some(&w) = wrappers.get(c.node.index()).filter(|w| w.0 != 0) else { continue };
+            match (gc.is_marked(w), gc.is_marked(c.ctx)) {
+                (true, false) => out.push(c.ctx),
+                (false, true) => out.push(w),
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn sweep(&mut self, gc: &Gc) {
+        for c in self.list.iter_mut().filter(|c| c.ctx.0 != 0 && !gc.is_marked(c.ctx)) {
+            c.ctx = Value(0);
+        }
+    }
+
+    /// 解放された要素の絵を捨てる（番号が次の要素に使われる前に呼ぶ）
+    pub(crate) fn forget_dead(&mut self, doc: &Document) {
+        let gone = &mut self.gone;
+        self.list.retain(|c| {
+            let alive = doc.is_alive(c.node);
+            if !alive {
+                gone.push(c.node);
+            }
+            alive
+        });
+    }
 }
 
 // width・height の属性（なければ 300・150）
@@ -65,7 +99,7 @@ fn size_of(vm: &Vm, node: NodeId) -> (usize, usize) {
 // context の番号
 fn canvas_of(vm: &mut Vm, ctx: Value) -> R<usize> {
     let list = &page(vm).canvas.list;
-    match list.iter().position(|c| vm.persistent[c.ctx] == ctx) {
+    match list.iter().position(|c| c.ctx.0 != 0 && c.ctx == ctx) {
         Some(index) => Ok(index),
         None => Err(vm.type_error("Illegal invocation")),
     }
@@ -82,17 +116,21 @@ pub(crate) fn size_set(vm: &mut Vm, node: NodeId) {
 fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     let node = this_element(vm, this)?;
     let kind = str_arg(vm, args, 0)?;
-    if let Some(canvas) = page(vm).canvas.list.iter().find(|c| c.node == node) {
-        return Ok(if kind == "2d" { vm.persistent[canvas.ctx] } else { Value::NULL });
-    }
     if kind != "2d" {
         return Ok(Value::NULL);
     }
+    let index = page(vm).canvas.list.iter().position(|c| c.node == node);
+    if let Some(ctx) = index.map(|i| page(vm).canvas.list[i].ctx).filter(|c| c.0 != 0) {
+        return Ok(ctx);
+    }
     let ctx = vm.new_plain_with(proto(vm, iface::CANVAS_2D), 0);
-    let ctx = vm.persist(ctx);
+    if let Some(index) = index {
+        page(vm).canvas.list[index].ctx = ctx;
+        return Ok(ctx);
+    }
     let (width, height) = size_of(vm, node);
     page(vm).canvas.list.push(Canvas::new(node, ctx, width, height, 0));
-    Ok(vm.persistent[ctx])
+    Ok(ctx)
 }
 
 fn canvas_getter(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
@@ -782,21 +820,10 @@ pub fn parse_font(text: &str) -> Option<(bool, bool, f64)> {
     None
 }
 
+/// 変わった絵（要素, 幅, 高さ, 画素）。解放された要素は大きさ 0 で、番号を継いだ要素の絵より先に返す
 pub fn take_changes(vm: &mut Vm) -> Vec<(NodeId, usize, usize, Vec<u32>)> {
     let p = page(vm);
-    let mut gone = Vec::new();
-    p.canvas.list.retain(|c| {
-        let alive = p.doc.is_alive(c.node);
-        if !alive {
-            gone.push(c.ctx);
-        }
-        alive
-    });
-    for ctx in gone {
-        vm.persistent[ctx] = Value::default();
-    }
-    let p = page(vm);
-    let mut out = Vec::new();
+    let mut out: Vec<_> = p.canvas.gone.drain(..).map(|n| (n, 0, 0, Vec::new())).collect();
     for canvas in p.canvas.list.iter_mut().filter(|c| c.changed) {
         canvas.changed = false;
         out.push((canvas.node, canvas.width, canvas.height, canvas.pixels.clone()));

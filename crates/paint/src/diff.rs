@@ -129,7 +129,7 @@ impl Sum {
                 self.rect(rect);
             }
             Item::PopClip => self.add(9),
-            Item::RRect { rect, color, shape } => {
+            Item::RRect { rect, color, shape, .. } => {
                 self.all([10, color as i32]);
                 self.rect(rect);
                 self.shape(list, shape);

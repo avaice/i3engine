@@ -591,7 +591,7 @@ impl<'a> Lay<'a> {
         let unit = |v: i32| (v * crate::RADIUS_UNIT / 64).clamp(0, 0xFFFF) as u16;
         let shape = Shape { radii: [unit(radius); 8], width: [unit(self.scale.max(64)); 4], color: [line; 4], ..Shape::default() };
         let shape = crate::push_shape(&mut self.out.shapes, shape);
-        for item in [Item::RRect { rect, color: face, shape }, Item::RBorder { rect, shape, over: false }] {
+        for item in [Item::RRect { rect, color: face, shape, thumb: false }, Item::RBorder { rect, shape, over: false }] {
             self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item });
         }
     }
@@ -601,7 +601,7 @@ impl<'a> Lay<'a> {
         let rect = Self::px_rect(x, y, w, h);
         let unit = (radius * crate::RADIUS_UNIT / 64).clamp(0, 0xFFFF) as u16;
         let shape = crate::push_shape(&mut self.out.shapes, Shape { radii: [unit; 8], ..Shape::default() });
-        self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::RRect { rect, color, shape } });
+        self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::RRect { rect, color, shape, thumb: false } });
     }
 
     // 下向きの矢印（中心が x, y）

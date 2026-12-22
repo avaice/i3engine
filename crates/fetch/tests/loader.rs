@@ -230,6 +230,14 @@ fn redirects() {
     loader.max_redirects = 2;
     assert_eq!(run(loader, &[&forever], usize::MAX).sent.len(), 3);
 
+    // 追わない設定では、3xx をそのまま返す
+    let mut loader = get("http://example.com/");
+    loader.follow_redirects = false;
+    let moved = response("302 Found\r\nLocation: /next", b"moved");
+    let out = run(loader, &[&[&moved]], usize::MAX);
+    assert_eq!((out.sent.len(), out.text.as_str(), out.url.as_str()), (1, "moved", "http://example.com/"));
+    assert!(out.heads[0].starts_with("302 http://example.com/"), "{:?}", out.heads);
+
     // http・https 以外へは進まない。壊れた Location は誤り
     for (location, error) in [
         ("data:text/html,x", LoadError::Scheme),

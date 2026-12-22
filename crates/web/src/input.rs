@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use engine::{NodeId, NodeKind, names};
+use engine::{Document, NodeId, NodeKind, names};
 use i3engine_js::{R, Value, Vm};
 
 use crate::events::{self, KeyInit, MouseInit, Target};
@@ -14,7 +14,10 @@ use crate::page;
 
 #[derive(Default)]
 pub struct State {
-    hover: Option<NodeId>,
+    /// ポインタが最後に乗った要素と、そのときの祖先（近い順）
+    hover: Vec<NodeId>,
+    /// 出している最中のイベントの対象と祖先（近い順）
+    path: Vec<NodeId>,
     down: [Option<NodeId>; 3],
     /// 直前の click の (対象, 回数, 時刻)
     last_click: Option<(NodeId, i32, f64)>,
@@ -30,6 +33,21 @@ pub struct State {
     activation: Option<f64>,
     /// 一度でも user activation があったか
     has_been_active: bool,
+}
+
+impl State {
+    /// イベントの対象を選ぶために、外されても解放しない要素
+    pub(crate) fn pinned(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.path.iter().chain(&self.hover).copied()
+    }
+
+    /// 解放された要素を忘れる（番号が次の要素に使われる前に呼ぶ）
+    pub(crate) fn forget_dead(&mut self, doc: &Document) {
+        for n in self.down.iter_mut().chain([&mut self.space, &mut self.down_outside]) {
+            *n = n.filter(|&n| doc.is_alive(n));
+        }
+        self.last_click = self.last_click.filter(|c| doc.is_alive(c.0));
+    }
 }
 
 /// transient activation の続く時間（ミリ秒）
@@ -98,17 +116,53 @@ fn chain(vm: &Vm, node: Option<NodeId>) -> Vec<NodeId> {
 pub fn pointer_move(vm: &mut Vm, target: Option<NodeId>, x: f64, y: f64, buttons: Option<i32>, m: &Mods) -> Option<NodeId> {
     vm.note_stack();
     let target = target.map(|t| crate::dialog::pointer_target(vm, t));
+    page(vm).input.path = chain(vm, target);
+    moved(vm, target, x, y, buttons, m);
+    page(vm).input.path.clear();
+    events::checkpoint(vm);
+    target
+}
+
+/// ポインタが動いたときのイベントを出す。path は chain(target) にしておく
+fn moved(vm: &mut Vm, target: Option<NodeId>, x: f64, y: f64, buttons: Option<i32>, m: &Mods) {
     let buttons = buttons.unwrap_or(page(vm).input.buttons);
-    let old = page(vm).input.hover.filter(|&n| page(vm).doc.is_alive(n));
     let prev = page(vm).input.pointer;
     let (x, y) = if target.is_some() { (x, y) } else { prev };
     page(vm).input.pointer = (x, y);
     let mut init = mouse_init(x, y, -1, buttons, 0, m);
     init.movement_x = x - prev.0;
     init.movement_y = y - prev.1;
-    if old != target {
-        let (leaving, entering) = (chain(vm, old), chain(vm, target));
-        if let Some(o) = old {
+    boundary(vm, target, &init);
+    if let Some(t) = target {
+        let t = remaining(vm, t);
+        events::fire_mouse(vm, Target::Node(t), "pointermove", &init);
+        let t = remaining(vm, t);
+        init.button = 0;
+        events::fire_mouse(vm, Target::Node(t), "mousemove", &init);
+    }
+}
+
+/// path（近い順）のうち、いちばん近い、文書につながっている要素
+fn connected(vm: &Vm, path: &[NodeId]) -> Option<NodeId> {
+    path.iter().copied().find(|&n| crate::shadow::is_connected(&page(vm).doc, n))
+}
+
+/// 次のイベントの対象。前のイベントの中で文書から外されていたら、残っているいちばん近い祖先にする
+/// （Pointer Events 3 §11 Compatibility mapping with mouse events）
+fn remaining(vm: &Vm, target: NodeId) -> NodeId {
+    connected(vm, &page(vm).input.path).unwrap_or(target)
+}
+
+/// ポインタの乗っている要素が target に変わったなら、over・enter・out・leave を出す。
+/// 前の要素が外されていたら、残っているいちばん近い祖先から動いたことにする。path は chain(target) にしておく
+fn boundary(vm: &mut Vm, target: Option<NodeId>, init: &MouseInit) {
+    let old = connected(vm, &page(vm).input.hover);
+    let removed = page(vm).input.hover.first().copied() != old;
+    let path = page(vm).input.path.clone();
+    let mut init = MouseInit { related: None, button: -1, ..init.clone() };
+    if old != target || removed {
+        let (leaving, entering) = (chain(vm, old), &path);
+        if let Some(o) = old.filter(|_| old != target) {
             init.related = target;
             events::fire_mouse(vm, Target::Node(o), "pointerout", &init);
             for &n in leaving.iter().filter(|n| !entering.contains(n)) {
@@ -121,7 +175,7 @@ pub fn pointer_move(vm: &mut Vm, target: Option<NodeId>, x: f64, y: f64, buttons
             }
         }
         if let Some(t) = target {
-            init.related = old;
+            init.related = old.filter(|_| old != target);
             init.button = -1;
             events::fire_mouse(vm, Target::Node(t), "pointerover", &init);
             for &n in entering.iter().rev().filter(|n| !leaving.contains(n)) {
@@ -133,17 +187,8 @@ pub fn pointer_move(vm: &mut Vm, target: Option<NodeId>, x: f64, y: f64, buttons
                 events::fire_mouse(vm, Target::Node(n), "mouseenter", &init);
             }
         }
-        page(vm).input.hover = target;
     }
-    if let Some(t) = target {
-        init.related = None;
-        init.button = -1;
-        events::fire_mouse(vm, Target::Node(t), "pointermove", &init);
-        init.button = 0;
-        events::fire_mouse(vm, Target::Node(t), "mousemove", &init);
-    }
-    events::checkpoint(vm);
-    target
+    page(vm).input.hover = path;
 }
 
 fn button_bit(button: i32) -> i32 {
@@ -156,11 +201,16 @@ fn button_bit(button: i32) -> i32 {
     }
 }
 
-/// ボタンの操作の前に、乗っている要素が変わっていたら（DOM の変更で外れたなど）境界のイベントを出す
+/// ボタンの操作の前に、ポインタの場所を合わせる。動いていなければ、乗っている要素が変わったとき（DOM の変更で外れたなど）だけ境界のイベントを出す
 fn sync_hover(vm: &mut Vm, target: NodeId, x: f64, y: f64, m: &Mods) {
-    let hover = page(vm).input.hover;
-    if hover.is_some() && hover != Some(target) {
-        pointer_move(vm, Some(target), x, y, None, m);
+    if page(vm).input.hover.is_empty() {
+        return;
+    }
+    if page(vm).input.pointer != (x, y) {
+        moved(vm, Some(target), x, y, None, m);
+    } else {
+        let init = mouse_init(x, y, -1, page(vm).input.buttons, 0, m);
+        boundary(vm, Some(target), &init);
     }
 }
 
@@ -169,7 +219,9 @@ pub fn pointer_down(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, cl
     vm.note_stack();
     page(vm).input.down_outside = if button == 0 { crate::dialog::light_dismiss_target(vm, target) } else { None };
     let target = crate::dialog::pointer_target(vm, target);
+    page(vm).input.path = chain(vm, Some(target));
     sync_hover(vm, target, x, y, m);
+    let target = remaining(vm, target);
     let bit = button_bit(button);
     let now = page(vm).embedder.now();
     let count = match page(vm).input.last_click {
@@ -182,6 +234,7 @@ pub fn pointer_down(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, cl
     let init = mouse_init(x, y, button, page(vm).input.buttons, 0, m);
     events::fire_mouse(vm, Target::Node(target), "pointerdown", &init);
     popover_pointer(vm, target, false);
+    let target = remaining(vm, target);
     let init = MouseInit { detail: count, ..init };
     let ok = events::fire_mouse(vm, Target::Node(target), "mousedown", &init);
     if let Some(slot) = page(vm).input.down.get_mut(button as usize) {
@@ -196,6 +249,7 @@ pub fn pointer_down(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, cl
     if button == 2 {
         events::fire_mouse(vm, Target::Node(target), "contextmenu", &init);
     }
+    page(vm).input.path.clear();
     events::checkpoint(vm);
     (target, ok)
 }
@@ -225,13 +279,14 @@ fn mouse_focus(vm: &mut Vm, target: NodeId) {
     crate::Page::set_focus(vm, found);
 }
 
-/// ボタンを離した
 /// ボタンを離した。左なら click（押した要素との共通の祖先に）と dblclick。click の既定の動作をした要素を返す
 pub fn pointer_up(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, clicks: i32, m: &Mods) -> Option<NodeId> {
     vm.note_stack();
     let dismiss = page(vm).input.down_outside.take().filter(|_| button == 0).and(crate::dialog::light_dismiss_target(vm, target));
     let target = crate::dialog::pointer_target(vm, target);
+    page(vm).input.path = chain(vm, Some(target));
     sync_hover(vm, target, x, y, m);
+    let target = remaining(vm, target);
     let bit = button_bit(button);
     let held = page(vm).input.buttons;
     page(vm).input.buttons &= !bit;
@@ -241,6 +296,7 @@ pub fn pointer_up(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, clic
     let init = mouse_init(x, y, button, buttons, 0, m);
     events::fire_mouse(vm, Target::Node(target), "pointerup", &init);
     popover_pointer(vm, target, true);
+    let target = remaining(vm, target);
     let init = MouseInit { detail: count, ..init };
     events::fire_mouse(vm, Target::Node(target), "mouseup", &init);
     let mut done = None;
@@ -263,6 +319,7 @@ pub fn pointer_up(vm: &mut Vm, target: NodeId, x: f64, y: f64, button: i32, clic
     if let Some(d) = dismiss {
         crate::dialog::light_dismiss(vm, d);
     }
+    page(vm).input.path.clear();
     events::checkpoint(vm);
     done
 }

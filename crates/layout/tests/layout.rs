@@ -1673,3 +1673,44 @@ fn flex_opposite_violations() {
         assert_eq!(rect(&dl, BLUE).w, c);
     }
 }
+
+// つまみは、スクロールする箱の中身より手前、その外で上に重なる箱より奥に描く
+#[test]
+fn thumb_over_contents() {
+    let order = |css: &str, html: &str| {
+        let doc = engine::parse(html.as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(BASE, Origin::Author, None);
+        sheets.add(".s { width: 100px; height: 100px; overflow: auto } .c { height: 300px; background: red } .o { background: blue; height: 9px }", Origin::Author, None);
+        sheets.add(css, Origin::Author, None);
+        let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+        let mut l = Layouter::new();
+        l.bars = true;
+        let dl = l.layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+        check(dl);
+        let mut out = String::new();
+        let mut depth = 0;
+        for e in &dl.entries {
+            match e.item {
+                Item::PushClip { .. } | Item::PushRound { .. } | Item::PushOpacity { .. } => depth += 1,
+                Item::PopClip => depth -= 1,
+                Item::Rect { color: RED, .. } => out.push('c'),
+                Item::Rect { color: BLUE, .. } => out.push('o'),
+                Item::RRect { thumb: true, .. } => {
+                    assert!(depth > 0, "つまみが切り抜かれていない");
+                    out.push('t');
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let html = "<div class=s><div class=c></div></div><div class=o></div>";
+    for css in ["", ".c { position: relative }", ".c { float: left; width: 100% }", ".s { display: flex } .c { flex: 1 }", ".c { position: relative; z-index: 3 }", ".s, .c { position: relative }", ".s { float: left } .c { float: left; width: 100% }", ".c { opacity: .5 }"] {
+        assert_eq!(order(css, html).replace('o', ""), "ct", "{css}");
+    }
+    assert_eq!(order(".c { position: relative } .o { position: relative; margin-top: -50px }", html), "cto");
+    assert_eq!(order(".c { position: relative; z-index: 1 } .o { position: relative; z-index: 2; margin-top: -50px }", html), "cto");
+    // 入れ子では、外のつまみが手前
+    assert_eq!(order(".c { position: relative } .s .s { height: 200px }", "<div class=s><div class=s><div class=c></div></div></div>"), "ctt");
+}

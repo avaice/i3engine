@@ -98,13 +98,18 @@ class Headers {
   append(name, value) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'append' on 'Headers': 2 arguments required, but only ${arguments.length} present.`);
     const n = hdrName('append', name), v = hdrValue('append', value);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'append' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'append' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors') {
+      const cur = this.get(n);
+      if (!noCorsSafelisted(n, cur === null ? v : cur + ', ' + v)) return;
+    }
     this[kHL].push([n, v]);
   }
   delete(name) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'delete' on 'Headers': 1 argument required, but only 0 present.");
     const n = hdrName('delete', name);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'delete' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'delete' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return;
     this[kHL] = this[kHL].filter((p) => p[0] !== n);
   }
   get(name) {
@@ -123,7 +128,8 @@ class Headers {
   set(name, value) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'set' on 'Headers': 2 arguments required, but only ${arguments.length} present.`);
     const n = hdrName('set', name), v = hdrValue('set', value);
-    if (this[kGuard]) throw new TypeError("Failed to execute 'set' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'immutable') throw new TypeError("Failed to execute 'set' on 'Headers': Headers are immutable");
+    if (this[kGuard] === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
     const r = [];
     let done = false;
     for (const p of this[kHL]) {
@@ -357,8 +363,27 @@ const REQ_ENUMS = {
   cache: ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'], duplex: ['half'],
   referrerPolicy: ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'],
 };
-// no-cors で付けられるヘッダーだけにする
-const simpleHeaders = (h) => { const o = new Headers(); for (const [k, v] of h[kHL]) if (k !== 'range' && N.simpleHeader(k, v)) o[kHL].push([k, v]); return o; };
+// CORS-safelisted なもの（Headers の guard "request-no-cors" が使う。通信を許すかの判断は net.rs）
+const corsSafeMethod = (m) => m === 'GET' || m === 'HEAD' || m === 'POST';
+// CORS-unsafe request-header byte
+const corsUnsafeByte = /[\x00-\x08\x0a-\x1f"():<>?@[\\\]{}\x7f]/;
+const MIME_ESSENCE = /^\s*([!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*(;|$)/;
+function corsSafelistedHeader(name, value) {
+  if (value.length > 128) return false;
+  switch (name) {
+    case 'accept': return !corsUnsafeByte.test(value);
+    case 'accept-language': case 'content-language': return /^[0-9A-Za-z *,\-.;=]*$/.test(value);
+    case 'content-type': {
+      if (corsUnsafeByte.test(value)) return false;
+      const m = MIME_ESSENCE.exec(value);
+      return !!m && ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(m[1].toLowerCase()) >= 0;
+    }
+    case 'range': return /^bytes=\d+-\d*$/.test(value);
+    default: return false;
+  }
+}
+const NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+const noCorsSafelisted = (name, value) => NO_CORS_NAMES.indexOf(name) >= 0 && corsSafelistedHeader(name, value);
 class Request {
   constructor(input, init = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to construct 'Request': 1 argument required, but only 0 present.");
@@ -397,9 +422,12 @@ class Request {
     }
     if (init.headers !== undefined) r.headers = new Headers(init.headers);
     if (r.mode === 'no-cors') {
-      if (!['GET', 'HEAD', 'POST'].includes(r.method)) throw new TypeError(`Failed to construct 'Request': '${r.method}' is unsupported in no-cors mode.`);
+      if (!corsSafeMethod(r.method)) throw new TypeError(`Failed to construct 'Request': '${r.method}' is unsupported in no-cors mode.`);
       if (r.integrity !== '') throw new TypeError("Failed to construct 'Request': The integrity attribute is unsupported in no-cors mode.");
-      r.headers = simpleHeaders(r.headers);
+      const old = r.headers[kHL];
+      r.headers = new Headers();
+      r.headers[kGuard] = 'request-no-cors';
+      for (const p of old) r.headers.append(p[0], p[1]);
     }
     if (init.body !== undefined && init.body !== null) {
       if (r.method === 'GET' || r.method === 'HEAD') throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
@@ -426,6 +454,7 @@ class Request {
     const c = Object.create(Request.prototype);
     c[kReq] = Object.assign({}, this[kReq]);
     c[kReq].headers = new Headers(this[kReq].headers);
+    c[kReq].headers[kGuard] = this[kReq].headers[kGuard];
     c[kB] = cloneBody(this[kB]);
     return c;
   }
@@ -456,7 +485,7 @@ class Response {
     this[kB] = b;
   }
   get type() { return this[kRes].type; }
-  get url() { return this[kRes].url; }
+  get url() { return this[kRes].url.replace(/#.*$/s, ''); }
   get redirected() { return this[kRes].redirected; }
   get status() { return this[kRes].status; }
   get ok() { const s = this[kRes].status; return s >= 200 && s <= 299; }

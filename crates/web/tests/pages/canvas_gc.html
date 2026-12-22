@@ -1,0 +1,26 @@
+<!doctype html><script>
+// 回収された canvas の番号を次の canvas が使っても、絵と大きさを引き継がない
+const junk = () => { const j = []; for (let i = 0; i < 2000000; i++) j.push({ i }); };
+const only = (() => { const c = document.createElement('canvas'); c.width = 5; return c.getContext('2d'); })();
+const cache = new WeakMap(), key = {};
+(() => { const c = document.createElement('canvas'); c.getContext('2d').lineWidth = 7; cache.set(key, c); })();
+let bad = 0;
+const steps = [
+  () => { for (let i = 0; i < 100; i++) { const c = document.createElement('canvas'); c.width = 37; const x = c.getContext('2d'); x.fillRect(0, 0, 37, 150); } },
+  junk,
+  () => {
+    for (let i = 0; i < 100; i++) {
+      const c = document.createElement('canvas'), x = c.getContext('2d');
+      if (x.canvas !== c || x.getImageData(0, 0, 300, 150).data[3] !== 0) bad++;
+    }
+  },
+];
+let k = 0;
+const next = () => {
+  steps[k++ % 3]();
+  if (k < 9) return setTimeout(next);
+  only.fillRect(0, 0, 1, 1);
+  console.log(bad, only.canvas.width, only.getImageData(0, 0, 1, 1).data[3], cache.get(key).getContext('2d').lineWidth);
+};
+setTimeout(next);
+</script>

@@ -10,6 +10,8 @@
 mod fakenet;
 #[path = "../tests/common/laytest.rs"]
 mod laytest;
+#[path = "../tests/common/wptserve.rs"]
+mod wptserve;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -480,30 +482,6 @@ const TESTDRIVER_JS: &str = r#"
 })();
 "#;
 
-fn mime(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
-        "js" | "mjs" => "text/javascript",
-        "css" => "text/css",
-        "html" | "htm" => "text/html; charset=utf-8",
-        "xhtml" | "xht" => "application/xhtml+xml",
-        "xml" => "text/xml",
-        "svg" => "image/svg+xml",
-        "json" => "application/json",
-        "txt" => "text/plain",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "woff" => "font/woff",
-        _ => "application/octet-stream",
-    }
-}
-
 fn pct_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut o = Vec::with_capacity(b.len());
@@ -837,6 +815,7 @@ struct Host {
     root: PathBuf,
     st: Rc<St>,
     lay: Rc<RefCell<laytest::Lay>>,
+    server: wptserve::Server,
 }
 
 impl Host {
@@ -898,8 +877,8 @@ impl web::Embedder for Host {
             return;
         };
         let (hostport, pq) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = hostport.rsplit('@').next().unwrap().split(':').next().unwrap();
-        if !(host.ends_with("web-platform.test") || host == "localhost" || host == "127.0.0.1") {
+        let host = hostport.rsplit('@').next().unwrap().split(':').next().unwrap().to_ascii_lowercase();
+        if !wptserve::known_host(&host) {
             self.push(now + 5.0, fakenet::Ev::Done { id, err: Some("net::ERR_NAME_NOT_RESOLVED".into()) });
             return;
         }
@@ -912,9 +891,6 @@ impl web::Embedder for Host {
             "resources/testdriver-vendor.js" => return self.reply(id, 200, "text/javascript", url, b""),
             _ => {}
         }
-        if rel.split('/').any(|c| c == "..") {
-            return self.reply(id, 404, "text/plain", url, b"not found");
-        }
         for (ext, js) in [(".any.html", ".any.js"), (".window.html", ".window.js")] {
             if let Some(stem) = rel.strip_suffix(ext) {
                 if let Some((h, _)) = synth_js(&self.root, &format!("{}{}", stem, js)) {
@@ -922,10 +898,38 @@ impl web::Embedder for Host {
                 }
             }
         }
-        match std::fs::read(self.root.join(rel)) {
-            Ok(b) => self.reply(id, 200, mime(rel), url, &b),
-            Err(_) => self.reply(id, 404, "text/plain", url, b"not found"),
+        let cookies = match req.credentials {
+            web::net::Credentials::Omit => wptserve::CookieMode::Omit,
+            web::net::Credentials::SameOrigin => wptserve::CookieMode::SameOrigin,
+            web::net::Credentials::Include => wptserve::CookieMode::Include,
+        };
+        let follow = req.redirect == web::net::Redirect::Follow;
+        let (resp, final_url) = self.server.fetch(&req.method, url, &req.headers, &req.body, cookies, &req.client.url, &req.referrer_policy, follow);
+        // WPT_NETLOG=<ファイル>: 通信を書き出す（調べもの用）
+        if let Some(p) = std::env::var_os("WPT_NETLOG") {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                let _ = writeln!(f, "{} {} {:?} -> {} {:?}", req.method, url, req.headers, resp.status, resp.headers);
+            }
         }
+        if resp.status == 0 {
+            self.push(now + 5.0, fakenet::Ev::Done { id, err: Some("net::ERR_TOO_MANY_REDIRECTS".into()) });
+            return;
+        }
+        let t = now + 1.0;
+        let mut headers: Vec<(String, String)> = resp.headers.clone();
+        if !headers.iter().any(|h| h.0.eq_ignore_ascii_case("content-length")) && resp.chunks.iter().all(|c| c.0 <= resp.head_t) {
+            headers.push(("Content-Length".into(), resp.body_len().to_string()));
+        }
+        self.push(t + resp.head_t, fakenet::Ev::Response { id, status: resp.status, text: resp.text.clone(), headers, url: final_url });
+        let mut last = t + resp.head_t;
+        for (ct, b) in &resp.chunks {
+            let at = t + ct.max(resp.head_t);
+            for c in b.chunks(256 << 10) {
+                self.push(at, fakenet::Ev::Data { id, bytes: c.to_vec() });
+            }
+            last = last.max(at);
+        }
+        self.push(last + 1.0, fakenet::Ev::Done { id, err: None });
     }
     fn abort(&mut self, id: u32) {
         self.shared.borrow_mut().aborted.insert(id);
@@ -1002,7 +1006,7 @@ fn run_one(root: &Path, id: &str) -> Outcome {
     let lay = Rc::new(RefCell::new(laytest::Lay::new(root, url_path.trim_start_matches('/'))));
     // 動くものがあるページだけ、フレームごとにスタイルを進める
     let moving = ["transition", "animat"].iter().any(|w| String::from_utf8_lossy(&html).contains(w));
-    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), st: st.clone(), lay: lay.clone() };
+    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), st: st.clone(), lay: lay.clone(), server: wptserve::Server::new(root) };
     let page = web::Page::new(&mut vm, doc, Box::new(host));
     web::Page::set_url(&mut vm, &format!("http://web-platform.test:8000{}", url_path));
     web::Page::start(&mut vm);
