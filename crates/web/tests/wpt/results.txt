@@ -8156,13 +8156,13 @@ uievents/mouse/mouseevent-constructor-button-range.html OK 36/59
 uievents/mouse/mouseevent-pagexy-with-crossorigin-view.tentative.html OK 0/6
 uievents/mouse/mouseevent_move_button.html ERROR 0/1
 uievents/mouse/mousemove-action-interpolation.html OK 0/1
-uievents/mouse/mousemove_after_mouseover_target_removed.html OK 0/4
+uievents/mouse/mousemove_after_mouseover_target_removed.html OK 4/4
 uievents/mouse/mousemove_prevent_default_action.html OK 0/2
 uievents/mouse/mouseover-at-removing-mousedown-target.html?duration=16 OK 0/30
 uievents/mouse/mouseover-at-removing-mousedown-target.html?duration=42 OK 0/30
 uievents/mouse/offset_and_page_after_dispatch.tentative.html OK 0/1
-uievents/mouse/synthetic-mouse-enter-leave-over-out-button-state-after-target-removed.tentative.html?buttonType=LEFT&button=0&buttons=1 OK 1/3
-uievents/mouse/synthetic-mouse-enter-leave-over-out-button-state-after-target-removed.tentative.html?buttonType=MIDDLE&button=1&buttons=4 OK 1/3
+uievents/mouse/synthetic-mouse-enter-leave-over-out-button-state-after-target-removed.tentative.html?buttonType=LEFT&button=0&buttons=1 OK 6/8
+uievents/mouse/synthetic-mouse-enter-leave-over-out-button-state-after-target-removed.tentative.html?buttonType=MIDDLE&button=1&buttons=4 OK 6/8
 uievents/order-of-events/focus-events/focus-automated-blink-webkit.html ERROR 0/2
 uievents/order-of-events/focus-events/focus-contained.html ERROR 0/0
 uievents/order-of-events/focus-events/focus-management-expectations.html ERROR 0/1

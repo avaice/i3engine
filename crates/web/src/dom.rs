@@ -329,7 +329,7 @@ pub(crate) fn sweep_orphans(p: &mut crate::Page) {
             keep.push(root_of(n).index() as u32);
         }
     }
-    for n in p.scripts.loading().chain(p.custom.pinned()).chain(p.shadow.pinned()) {
+    for n in p.scripts.loading().chain(p.custom.pinned()).chain(p.shadow.pinned()).chain(p.input.pinned()) {
         if doc.is_alive(n) {
             keep.push(root_of(n).index() as u32);
         }
@@ -390,6 +390,7 @@ pub(crate) fn sweep_orphans(p: &mut crate::Page) {
         p.mutation.forget_dead(&p.doc);
         p.media.forget_dead(&p.doc);
         p.canvas.forget_dead(&p.doc);
+        p.input.forget_dead(&p.doc);
         p.custom.forget_dead(&p.doc);
         p.shadow.forget_dead(&p.doc);
         crate::attrsteps::forget_dead(p);
