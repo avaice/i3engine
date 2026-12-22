@@ -490,12 +490,11 @@ fn marked(vm: &Vm, v: Value) -> bool {
     !v.is_ref() || v.off() < Value::FIXED_END || vm.heap.is_marked(v)
 }
 
-/// GC の印つけの後: ephemeron の印つけ、死んだ参照の後始末
-pub fn process(vm: &mut Vm, work: &mut Vec<u32>) {
-    let Some(st) = state(vm) else { return };
+/// ephemeron: 生きているキーの値に印をつけて、収まるまで繰り返す。新しく印をつけたら true
+pub fn mark_values(vm: &mut Vm, work: &mut Vec<u32>) -> bool {
+    let Some(st) = state(vm) else { return false };
     let maps = vm.array_get(st, S_MAPS);
-
-    // 1. ephemeron: 生きているキーの値に印をつけて、収まるまで繰り返す
+    let mut any = false;
     loop {
         let mut changed = false;
         for i in 0..cnt(vm, maps) {
@@ -520,12 +519,19 @@ pub fn process(vm: &mut Vm, work: &mut Vec<u32>) {
             }
         }
         if !changed {
-            break;
+            return any;
         }
+        any = true;
         vm.drain(work);
     }
+}
 
-    // 2. WeakMap・WeakSet: 死んだキーの項目を消す。死んだ入れ物は一覧から外す
+/// GC の印つけの後: 死んだ参照の後始末
+pub fn process(vm: &mut Vm) {
+    let Some(st) = state(vm) else { return };
+    let maps = vm.array_get(st, S_MAPS);
+
+    // 1. WeakMap・WeakSet: 死んだキーの項目を消す。死んだ入れ物は一覧から外す
     let mut k = 0;
     for i in 0..cnt(vm, maps) {
         let o = vm.array_get(maps, 1 + i);
@@ -541,7 +547,7 @@ pub fn process(vm: &mut Vm, work: &mut Vec<u32>) {
     }
     finish_list(vm, maps, k);
 
-    // 3. WeakRef: 対象が死んだら空にする。生きている対象のものだけ一覧に残す
+    // 2. WeakRef: 対象が死んだら空にする。生きている対象のものだけ一覧に残す
     let cells = vm.array_get(st, S_CELLS);
     let mut k = 0;
     for i in 0..cnt(vm, cells) {
@@ -559,7 +565,7 @@ pub fn process(vm: &mut Vm, work: &mut Vec<u32>) {
     }
     finish_list(vm, cells, k);
 
-    // 4. FinalizationRegistry: 対象が死んだ記録は、後始末の関数を呼ぶ仕事にする
+    // 3. FinalizationRegistry: 対象が死んだ記録は、後始末の関数を呼ぶ仕事にする
     let regs = vm.array_get(st, S_REGS);
     let mut k = 0;
     for i in 0..cnt(vm, regs) {

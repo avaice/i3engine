@@ -389,6 +389,7 @@ pub(crate) fn sweep_orphans(p: &mut crate::Page) {
     if freed {
         p.mutation.forget_dead(&p.doc);
         p.media.forget_dead(&p.doc);
+        p.canvas.forget_dead(&p.doc);
         p.custom.forget_dead(&p.doc);
         p.shadow.forget_dead(&p.doc);
         crate::attrsteps::forget_dead(p);
