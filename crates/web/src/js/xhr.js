@@ -160,7 +160,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     } else if (!/^https?:/i.test(x.url)) {
       setTimeout(() => { if (x.id === id) xhrEvent(self, x, 2, 'unsupported'); }, 0);
     } else {
-      N.netFetch(id, x.method, x.url, [].concat(...x.hdrs), bytes || undefined, x.withCredentials ? 2 : 1, 0, true);
+      N.netFetch(id, x.method, x.url, [].concat(...x.hdrs), bytes || undefined, x.withCredentials ? 2 : 1, 0, true, 'cors', 'empty', undefined, false, undefined, true, x.upListen && bytes !== null);
     }
     if (x.timeout > 0) x.timer = setTimeout(() => { if (x.id === id && x.send) { xhrTerminate(x); xhrFail(self, x, 'timeout'); } }, x.timeout);
   }

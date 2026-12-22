@@ -608,7 +608,7 @@ function fetch(input, init = undefined) {
         if (kind === 0) {
           got = true;
           rstatus = a[0];
-          const status = a[0], type = RES_TYPE[a[3]];
+          const status = a[0], type = RES_TYPE[a[3] & 3], redirected = (a[3] & 4) !== 0;
           if (type === 'opaque' || type === 'opaqueredirect') {
             const res = mkResponse(0, '', new Headers(), a[2], null, false, type);
             // <img> などは、読めない形の中身が届いてから
@@ -622,7 +622,7 @@ function fetch(input, init = undefined) {
             const cl = hs.get('content-length');
             if (cl !== null && /^\d+$/.test(cl)) body.len = Number(cl);
           }
-          const res = mkResponse(status, a[1], hs, a[2], body, a[2].replace(/#.*/s, '') !== url.replace(/#.*/s, ''), type);
+          const res = mkResponse(status, a[1], hs, a[2], body, redirected, type);
           if (r.integrity !== '') { held = res; return; }
           if (!body) end();
           resolve(res);
@@ -644,7 +644,7 @@ function fetch(input, init = undefined) {
         }
       });
       const hs = flatHeaders(r.headers).filter((v, i, a) => !FORBID_REQ.test(i % 2 ? a[i - 1] : v));
-      N.netFetch(id, r.method, url, hs, bytes, CRED[r.credentials] ?? 1, REDIR[r.redirect] ?? 0, false, r.mode, r.dest, r.referrer === '' ? 'no-referrer' : r.referrerPolicy);
+      N.netFetch(id, r.method, url, hs, bytes, CRED[r.credentials] ?? 1, REDIR[r.redirect] ?? 0, false, r.mode, r.dest, r.referrer === '' ? 'no-referrer' : r.referrerPolicy, false, undefined, true, false);
     };
     const b = req[kB];
     if (!b) start(undefined);

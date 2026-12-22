@@ -12,6 +12,7 @@ use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
 
 use crate::encoding::{bytes_of, new_u8};
+use crate::mainfetch;
 use crate::page;
 use crate::security::{self, Client, Kind, ScriptMeta};
 
@@ -96,11 +97,13 @@ pub(crate) struct NetState {
     pub dispatch: Value,
     /// JS が始めた、終わっていない通信
     open: Vec<Open>,
+    /// fetch() と XMLHttpRequest の通信（CORS・リダイレクトをエンジンが扱う）
+    pub(crate) flows: mainfetch::Flows,
 }
 
 impl NetState {
     pub fn new() -> NetState {
-        NetState { dispatch: Value::UNDEFINED, open: Vec::new() }
+        NetState { dispatch: Value::UNDEFINED, open: Vec::new(), flows: mainfetch::Flows::default() }
     }
 }
 
@@ -173,7 +176,8 @@ pub(crate) fn set_object_url_lookup(vm: &mut Vm, _this: Value, args: &[Value]) -
 }
 
 fn net_fetch(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    // (id, method, url, headersFlat, body, credentials, redirect, xhr, mode, dest, referrerPolicy, preload, nonce を持つ要素)
+    // (id, method, url, headersFlat, body, credentials, redirect, xhr, mode, dest, referrerPolicy, preload, nonce を持つ要素,
+    //  fetch() か XHR か, プリフライトを必ず送るか)
     let id = vm.to_number(arg(args, 0))? as u32;
     let method = rs(vm, arg(args, 1))?;
     if !is_token(&method) || ["CONNECT", "TRACE", "TRACK"].iter().any(|m| method.eq_ignore_ascii_case(m)) {
@@ -221,6 +225,26 @@ fn net_fetch(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         let element = crate::binding::this_node(vm, arg(args, 12))?;
         Some(ScriptMeta { nonce: security::nonce(vm, element), ..Default::default() })
     };
+    let main = vm.to_boolean(arg(args, 13));
+    let force_preflight = vm.to_boolean(arg(args, 14));
+    if main {
+        // fetch() と XMLHttpRequest: CORS・リダイレクトは mainfetch.rs が扱う
+        if mode == "no-cors" {
+            if !matches!(method.as_str(), "GET" | "HEAD" | "POST") {
+                return Err(vm.type_error("Failed to fetch"));
+            }
+            headers.retain(|(k, v)| matches!(k.to_ascii_lowercase().as_str(), "accept" | "accept-language" | "content-language" | "content-type") && security::simple_header(k, v));
+        }
+        for h in headers.iter_mut() {
+            h.0.make_ascii_lowercase();
+        }
+        let p = page(vm);
+        let referrer_policy = if policy.is_empty() { String::from(referrer_policy(&p.doc).unwrap_or("")) } else { policy };
+        p.net.open.push(Open { id, dest, include: credentials == Credentials::Include, keep: false, tainting: Tainting::Basic, status: 0, mime: String::new(), nosniff: false, held: Vec::new() });
+        let q = mainfetch::Query { method, headers, body, mode, credentials, redirect, dest, referrer_policy, xhr, preflight: force_preflight, script };
+        mainfetch::start(vm, id, url, q);
+        return Ok(Value::UNDEFINED);
+    }
     let client = security::client(vm);
     let p = page(vm);
     let referrer_policy = if policy.is_empty() { String::from(referrer_policy(&p.doc).unwrap_or("")) } else { policy };
@@ -245,14 +269,15 @@ fn forbidden(name: &str) -> bool {
 fn exposed(name: &str, headers: &[(String, String)], include: bool) -> bool {
     let list = headers.iter().filter(|h| h.0.eq_ignore_ascii_case("access-control-expose-headers")).flat_map(|h| h.1.split(',')).map(str::trim);
     ["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"].iter().any(|safe| name.eq_ignore_ascii_case(safe))
-        || list.into_iter().any(|word| word.eq_ignore_ascii_case(name) || word == "*" && !include && !name.eq_ignore_ascii_case("authorization"))
+        || list.into_iter().any(|word| word.eq_ignore_ascii_case(name) || word == "*" && !include)
 }
 
 fn net_abort(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
+    let flow = mainfetch::abort(vm, id);
     let p = page(vm);
     p.net.open.retain(|open| open.id != id);
-    if id < crate::script::INTERNAL {
+    if !flow && id < crate::script::INTERNAL {
         p.embedder.abort(id);
     }
     Ok(Value::UNDEFINED)
@@ -289,9 +314,14 @@ fn dispatch(vm: &mut Vm, id: u32, kind: i32, a: Value) {
 /// 応答のヘッダーまで届いた。url は最終的な URL（リダイレクト後）
 pub fn net_response(vm: &mut Vm, id: u32, status: u16, status_text: &str, headers: &[(String, String)], url: &str, tainting: Tainting) {
     vm.note_stack();
-    if crate::script::on_response(vm, id, status, headers, tainting) {
+    if mainfetch::on_response(vm, id, status, status_text, headers, url) || crate::script::on_response(vm, id, status, headers, tainting) {
         return;
     }
+    deliver(vm, id, status, status_text, headers, url, tainting, false);
+}
+
+/// 応答の頭を JS に渡す。種類の数に、リダイレクトを経たなら 4 を足す
+pub(crate) fn deliver(vm: &mut Vm, id: u32, status: u16, status_text: &str, headers: &[(String, String)], url: &str, tainting: Tainting, redirected: bool) {
     let Some(open) = page(vm).net.open.iter_mut().find(|open| open.id == id) else { return };
     open.tainting = tainting;
     open.status = status;
@@ -303,8 +333,9 @@ pub fn net_response(vm: &mut Vm, id: u32, status: u16, status_text: &str, header
     let hidden = matches!(tainting, Tainting::Opaque | Tainting::Redirect);
     let (status, status_text) = if hidden { (0, "") } else { (status, status_text) };
     let url = if tainting == Tainting::Opaque { "" } else { url };
-    let shown = |name: &str| match tainting {
-        Tainting::Basic => !name.eq_ignore_ascii_case("set-cookie") && !name.eq_ignore_ascii_case("set-cookie2"),
+    // Set-Cookie はどの応答でもスクリプトに見せない（forbidden response-header name）
+    let shown = |name: &str| !name.eq_ignore_ascii_case("set-cookie") && !name.eq_ignore_ascii_case("set-cookie2") && match tainting {
+        Tainting::Basic => true,
         // スタイルシートは X-Content-Type-Options も見る（link.js）
         Tainting::Cors => exposed(name, headers, include) || dest == "style" && name.eq_ignore_ascii_case("x-content-type-options"),
         _ => false,
@@ -317,7 +348,7 @@ pub fn net_response(vm: &mut Vm, id: u32, status: u16, status_text: &str, header
     vm.array_push(arr, t);
     let u = vm.new_str(url);
     vm.array_push(arr, u);
-    vm.array_push(arr, Value::smi(tainting as i32));
+    vm.array_push(arr, Value::smi(tainting as i32 | if redirected { 4 } else { 0 }));
     for (k, v) in headers.iter().filter(|h| shown(&h.0)) {
         let k = vm.new_str(k);
         vm.array_push(arr, k);
@@ -331,9 +362,13 @@ pub fn net_response(vm: &mut Vm, id: u32, status: u16, status_text: &str, header
 /// 本文の一部が届いた
 pub fn net_data(vm: &mut Vm, id: u32, chunk: &[u8]) {
     vm.note_stack();
-    if crate::script::on_data(vm, id, chunk) {
+    if mainfetch::on_data(vm, id, chunk) || crate::script::on_data(vm, id, chunk) {
         return;
     }
+    data(vm, id, chunk);
+}
+
+pub(crate) fn data(vm: &mut Vm, id: u32, chunk: &[u8]) {
     let Some(open) = page(vm).net.open.iter_mut().find(|open| open.id == id) else { return };
     if matches!(open.tainting, Tainting::Opaque | Tainting::Redirect) {
         if open.tainting == Tainting::Opaque && matches!(open.dest, "image" | "script") && !open.keep {
@@ -345,8 +380,10 @@ pub fn net_data(vm: &mut Vm, id: u32, chunk: &[u8]) {
         Ok(u8a) => dispatch(vm, id, 1, u8a),
         Err(_) => {
             // 受け取れない（JS のヒープが足りない）: 黙って捨てずに通信の失敗にする
-            page(vm).embedder.abort(id);
-            net_done(vm, id, Some("net::ERR_INSUFFICIENT_RESOURCES"));
+            if !mainfetch::abort(vm, id) {
+                page(vm).embedder.abort(id);
+            }
+            finish(vm, id, Some("net::ERR_INSUFFICIENT_RESOURCES"));
         }
     }
 }
@@ -354,9 +391,13 @@ pub fn net_data(vm: &mut Vm, id: u32, chunk: &[u8]) {
 /// 終わり。error が Some なら通信の失敗（接続できない・途中で切れた など）
 pub fn net_done(vm: &mut Vm, id: u32, error: Option<&str>) {
     vm.note_stack();
-    if crate::script::on_done(vm, id, error.is_some()) {
+    if mainfetch::on_done(vm, id, error) || crate::script::on_done(vm, id, error.is_some()) {
         return;
     }
+    finish(vm, id, error);
+}
+
+pub(crate) fn finish(vm: &mut Vm, id: u32, error: Option<&str>) {
     let list = &mut page(vm).net.open;
     let Some(at) = list.iter().position(|open| open.id == id) else { return };
     let open = list.remove(at);

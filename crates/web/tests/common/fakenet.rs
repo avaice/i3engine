@@ -312,7 +312,8 @@ impl web::Embedder for Fake {
                 headers.push(("x-shown".into(), "1".into()));
                 headers.push(("x-hidden".into(), "1".into()));
             }
-            if req.mode == "cors" && !web::security::cors_ok(&headers, &req.client.origin, req.credentials == web::net::Credentials::Include) {
+            // fetch() と XHR（Manual）の CORS はエンジンが確かめる。ここでは確かめない
+            if req.mode == "cors" && req.redirect != web::net::Redirect::Manual && !web::security::cors_ok(&headers, &req.client.origin, req.credentials == web::net::Credentials::Include) {
                 self.push(now + 5.0, Ev::Done { id, err: Some("net::ERR_FAILED".into()) });
                 return;
             }

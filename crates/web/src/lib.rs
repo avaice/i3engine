@@ -36,6 +36,7 @@ mod idna_data;
 mod link;
 mod importmap;
 mod lists;
+mod mainfetch;
 pub mod node;
 pub mod effect;
 mod encoding;

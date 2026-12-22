@@ -95,7 +95,7 @@ function lkSync(el, mode) {
   let status = 0, hs = null, opaque = false;
   const chunks = [];
   pending.set(id, (kind, a) => {
-    if (kind === 0) { status = a[0]; opaque = a[3] === 2; hs = netHeaders(a); } else if (kind === 1) chunks.push(a);
+    if (kind === 0) { status = a[0]; opaque = (a[3] & 3) === 2; hs = netHeaders(a); } else if (kind === 1) chunks.push(a);
     else {
       pending.delete(id);
       if (st.gen !== g) return;
@@ -154,7 +154,7 @@ function plSync(el) {
   const id = nextId++;
   let status = 0;
   pending.set(id, (kind, a) => {
-    if (kind === 0) status = a[3] === 2 ? 200 : a[0]; // 別のサイトの失敗は net.rs がエラーにする
+    if (kind === 0) status = (a[3] & 3) === 2 ? 200 : a[0]; // 別のサイトの失敗は net.rs がエラーにする
     else if (kind === 2) {
       pending.delete(id);
       if (plKey.get(el) === key) fireOn(el, a === undefined && status >= 200 && status < 300 ? 'load' : 'error');
