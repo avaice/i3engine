@@ -32,6 +32,10 @@ pub enum Codec {
         sbr: bool,
         ps: bool,
     },
+    /// alac。`config` は ALACSpecificConfig（24 バイト以上）
+    Alac {
+        config: Vec<u8>,
+    },
     Other(FourCc),
 }
 
@@ -310,12 +314,25 @@ fn parse_stsd(p: &[u8], t: &mut Track) -> Result<()> {
             };
             t.codec = match &fourcc {
                 b"mp4a" if ep.len() >= skip => parse_mp4a(&ep[skip..], ch as u8, rate)?,
+                b"alac" if ep.len() >= skip => parse_alac(&ep[skip..])?.unwrap_or(Codec::Other(fourcc)),
                 _ => Codec::Other(fourcc),
             };
         }
         TrackKind::Other => t.codec = Codec::Other(fourcc),
     }
     Ok(())
+}
+
+fn parse_alac(children: &[u8]) -> Result<Option<Codec>> {
+    let mut alac = find(children, b"alac")?;
+    if alac.is_none()
+        && let Some(w) = find(children, b"wave")?
+    {
+        alac = find(w, b"alac")?;
+    }
+    // 先頭 4 バイトは版とフラグ
+    let config = alac.and_then(|b| b.get(4..)).filter(|c| c.len() >= 24);
+    Ok(config.map(|config| Codec::Alac { config: config.to_vec() }))
 }
 
 fn parse_mp4a(children: &[u8], entry_ch: u8, entry_rate: u32) -> Result<Codec> {

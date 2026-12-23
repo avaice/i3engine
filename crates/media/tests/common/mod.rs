@@ -132,7 +132,7 @@ fn trak(t: &MuxTrack) -> Vec<u8> {
             e.extend(full(b"esds", 0, 0, &es));
             bx(b"mp4a", &e)
         }
-        Codec::Other(_) => panic!(),
+        Codec::Alac { .. } | Codec::Other(_) => panic!(),
     };
     let mut stsd = be32(1).to_vec();
     stsd.extend(entry);
