@@ -51,23 +51,22 @@ fn adts_matches_afconvert() {
     }
 }
 
-/// HE-AAC は SBR を読み飛ばしてコア（半分の周波数）だけを出す
+/// HE-AAC は SBR で元の周波数に戻す
 #[test]
-fn he_aac_core_only() {
+fn he_aac_matches_afconvert() {
     let Some(adts) = load("he_music44_st.aac") else { return };
     let (_, _, reference) = read_wav(&load("he_music44_st.ref.wav").unwrap());
     let (asc, frames) = split_adts(&adts);
     let mut d = aac::Decoder::new(&asc).unwrap();
-    assert_eq!((d.channels(), d.sample_rate()), (2, 22050));
     let mut pcm = vec![];
     for f in &frames {
         d.decode(f, &mut pcm).unwrap();
     }
-    assert!(d.stats.fill >= frames.len() as u64);
-    // 音量がおおよそ合っていること
+    assert_eq!((d.channels(), d.sample_rate()), (2, 44100));
+    assert!(d.stats.sbr + 1 >= frames.len() as u64);
     let (a, b) = (rms(&pcm), rms(&reference));
     println!("rms {a} vs {b}");
-    assert!(a > b * 0.5 && a < b * 1.5);
+    assert!(a > b * 0.9 && a < b * 1.1);
 }
 
 /// 壊れたフレームでパニックしない

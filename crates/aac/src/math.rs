@@ -81,3 +81,77 @@ pub fn exp2_quarter(n: i32) -> f32 {
     let e = n.div_euclid(4);
     (F[n.rem_euclid(4) as usize] * pow2i(e)) as f32
 }
+
+/// 2^(n/2)
+pub fn exp2_half(n: i32) -> f32 {
+    const F: [f64; 2] = [1.0, core::f64::consts::SQRT_2];
+    (F[n.rem_euclid(2) as usize] * pow2i(n.div_euclid(2))) as f32
+}
+
+pub fn log2(x: f64) -> f64 {
+    if x <= 0.0 {
+        return -1024.0;
+    }
+    let bits = x.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let m = f64::from_bits((bits & ((1 << 52) - 1)) | (1023 << 52));
+    // ln m = 2 atanh((m - 1) / (m + 1))
+    let t = (m - 1.0) / (m + 1.0);
+    let mut p = t;
+    let mut s = 0.0;
+    for k in 0..20 {
+        s += p / (2 * k + 1) as f64;
+        p *= t * t;
+    }
+    e as f64 + 2.0 * s / core::f64::consts::LN_2
+}
+
+pub fn exp2(x: f64) -> f64 {
+    let i = x as i32 - (x < 0.0) as i32;
+    let r = (x - i as f64) * core::f64::consts::LN_2;
+    let mut t = 1.0;
+    let mut s = 0.0;
+    for k in 1..20 {
+        s += t;
+        t *= r / k as f64;
+    }
+    s * pow2i(i)
+}
+
+/// 四捨五入（x >= 0）
+pub fn nint(x: f64) -> i32 {
+    (x + 0.5) as i32
+}
+
+/// 復号中に使う速い平方根
+#[inline]
+pub fn sqrtf(x: f32) -> f32 {
+    if x <= f32::MIN_POSITIVE {
+        return 0.0;
+    }
+    // 1/√x を Newton 法で
+    let mut y = f32::from_bits(0x5f37_59df - (x.to_bits() >> 1));
+    for _ in 0..3 {
+        y *= 1.5 - 0.5 * x * y * y;
+    }
+    x * y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_std() {
+        for i in 1..2000 {
+            let x = i as f64 * 0.037;
+            assert!((log2(x) - x.log2()).abs() < 1e-12, "{x}");
+            assert!((exp2(x) / x.exp2() - 1.0).abs() < 1e-12, "{x}");
+            assert!((exp2(-x) / (-x).exp2() - 1.0).abs() < 1e-12, "{x}");
+            for e in [-90, 0, 90] {
+                let y = (x * 2f64.powi(e)) as f32;
+                assert!((sqrtf(y) / y.sqrt() - 1.0).abs() < 5e-7, "{y}");
+            }
+        }
+    }
+}

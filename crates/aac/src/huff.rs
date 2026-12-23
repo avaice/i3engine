@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 const FAST: u32 = 10;
 
-struct Table {
+pub struct Table {
     fast: Vec<u16>,
     /// (長さ, 符号, 記号) の長さ順
     slow: Vec<(u8, u32, u16)>,
@@ -13,7 +13,7 @@ struct Table {
 }
 
 impl Table {
-    fn build(codes: impl Iterator<Item = u32>, bits: &[u8]) -> Table {
+    pub fn build(codes: impl Iterator<Item = u32>, bits: &[u8]) -> Table {
         let mut fast = alloc::vec![0u16; 1 << FAST];
         let mut slow = Vec::new();
         let mut max_len = 0;
@@ -34,7 +34,7 @@ impl Table {
     }
 
     #[inline(always)]
-    fn decode(&self, br: &mut Bits) -> Option<usize> {
+    pub fn decode(&self, br: &mut Bits) -> Option<usize> {
         let e = self.fast[br.peek(FAST) as usize];
         if e != 0 {
             br.skip((e >> 9) as u32);
