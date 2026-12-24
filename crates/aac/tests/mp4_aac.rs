@@ -75,7 +75,7 @@ fn fragmented_through_demuxer() {
     assert!(c.max_err <= 4 || c.snr_db >= 80.0, "{c:?}");
 }
 
-/// 明示的な HE-AAC / HE-AAC v2 の ASC（aot 5 / 29）でもコアを復号できる
+/// 明示的な HE-AAC / HE-AAC v2 の ASC（aot 5 / 29）
 #[test]
 fn he_aac_m4a() {
     for (name, ch) in [("he_music44_st", 2), ("he2_music44_st", 1)] {
@@ -88,7 +88,7 @@ fn he_aac_m4a() {
         assert!(cfg.sbr);
         assert_eq!(cfg.ps, ch == 1);
         assert!(matches!(t.codec, Codec::Aac { sbr: true, ps, .. } if ps == (ch == 1)));
-        assert_eq!((d.channels(), d.sample_rate()), (ch, 22050));
+        assert_eq!((d.channels(), d.sample_rate(), d.frame_len()), (2, 44100, 2048));
         let mut pcm = vec![];
         let mut buf = vec![];
         for k in 0..t.table.len() {

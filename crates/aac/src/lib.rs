@@ -1,15 +1,18 @@
-//! AAC-LC の復号（ISO/IEC 14496-3）。1 フレーム（raw_data_block）から 1024 標本 × チャンネルの PCM を作る
+//! AAC-LC・HE-AAC・HE-AAC v2 の復号（ISO/IEC 14496-3）。1 フレーム（raw_data_block）から PCM を作る。
+//! HE-AAC は周波数と標本数がコアの 2 倍になり、v2 はモノラルがステレオになる
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
 mod bits;
 mod config;
+mod fft;
 mod filterbank;
 mod huff;
 mod ics;
 mod imdct;
 mod math;
+mod sbr;
 mod tables;
 
 use alloc::boxed::Box;
@@ -17,6 +20,7 @@ use alloc::vec::Vec;
 use bits::Bits;
 use filterbank::{Channel, Filterbank};
 use ics::{Ctx, Ics};
+use sbr::Sbr;
 
 pub use config::{Config, parse_asc};
 
@@ -28,8 +32,8 @@ pub enum Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-/// 1 フレームの標本数（チャンネルごと）
-pub const FRAME_LEN: usize = 1024;
+/// コアの 1 フレームの標本数（チャンネルごと）
+const FRAME_LEN: usize = 1024;
 pub const MAX_CHANNELS: usize = 8;
 
 /// 復号で使った道具の回数（確認用）
@@ -47,8 +51,10 @@ pub struct Stats {
     pub pns: u64,
     pub tns: u64,
     pub pulse: u64,
-    /// 読み飛ばした fill（SBR など）
-    pub fill: u64,
+    /// 高音域を作った SBR の要素
+    pub sbr: u64,
+    /// ステレオに戻したフレーム
+    pub ps: u64,
 }
 
 pub struct Decoder {
@@ -58,8 +64,9 @@ pub struct Decoder {
     ics: Box<[Ics; 2]>,
     ms: Box<[bool; ics::BANDS]>,
     chans: Vec<Channel>,
-    /// チャンネルごとの出力（16 ビットの大きさの浮動小数）
+    /// チャンネルごとのコアの出力（16 ビットの大きさの浮動小数）
     pcm: Vec<f32>,
+    sbr: Option<Box<Sbr>>,
     rng: u32,
     pub stats: Stats,
 }
@@ -81,7 +88,7 @@ impl Decoder {
             return Err(Error::Unsupported("channel config"));
         }
         let ch = cfg.channels as usize;
-        Ok(Decoder {
+        let mut d = Decoder {
             cfg,
             ctx: Box::new(make_ctx(cfg.sample_rate_index as usize)),
             fb: Box::new(Filterbank::new()),
@@ -90,18 +97,42 @@ impl Decoder {
             chans: (0..ch).map(|_| Channel::new()).collect(),
             pcm: alloc::vec![0.0; ch * FRAME_LEN],
             rng: 0x1f2e3d4c,
+            sbr: None,
             stats: Stats::default(),
-        })
+        };
+        if cfg.sbr {
+            d.start_sbr();
+        }
+        Ok(d)
     }
 
     pub fn config(&self) -> &Config {
         &self.cfg
     }
+    /// 出力の周波数。`channels`・`frame_len` とともに、SBR が最初のフレームで分かる流れでは復号のあとに変わる
     pub fn sample_rate(&self) -> u32 {
-        self.cfg.sample_rate
+        self.cfg.sample_rate * (self.frame_len() / FRAME_LEN) as u32
     }
     pub fn channels(&self) -> usize {
-        self.chans.len()
+        self.sbr.as_ref().map_or(self.chans.len(), |s| s.channels())
+    }
+    /// 1 フレームの標本数（チャンネルごと）
+    pub fn frame_len(&self) -> usize {
+        self.sbr.as_ref().map_or(FRAME_LEN, |s| s.frame_len())
+    }
+
+    fn start_sbr(&mut self) {
+        let c = &self.cfg;
+        let half = c.ext_sample_rate == c.sample_rate;
+        // SBR の表は 96 kHz まで
+        if c.sample_rate <= 48000 {
+            self.sbr = Some(Box::new(Sbr::new(
+                tables::SAMPLE_RATES[c.sample_rate_index as usize],
+                half,
+                c.ps,
+                self.chans.len(),
+            )));
+        }
     }
 
     /// 重ね合わせの状態を消す（シークのあと）
@@ -109,40 +140,45 @@ impl Decoder {
         for c in &mut self.chans {
             c.reset();
         }
+        if let Some(s) = &mut self.sbr {
+            s.reset();
+        }
     }
 
-    /// 1 フレームを復号し、1024 × チャンネル数の i16（インターリーブ）を `out` の後ろに足す
+    /// 1 フレームを復号し、`frame_len` × チャンネル数の i16（インターリーブ）を `out` の後ろに足す
     pub fn decode(&mut self, frame: &[u8], out: &mut Vec<i16>) -> Result<()> {
         self.decode_raw(frame)?;
-        let ch = self.chans.len();
-        out.reserve(FRAME_LEN * ch);
-        for i in 0..FRAME_LEN {
-            for c in 0..ch {
-                let v = self.pcm[c * FRAME_LEN + i];
-                let r = if v >= 0.0 { v + 0.5 } else { v - 0.5 };
-                out.push(r as i32 as i16); // as は飽和する
-            }
-        }
+        self.interleave(out, |v| {
+            let r = if v >= 0.0 { v + 0.5 } else { v - 0.5 };
+            r as i16 // as は飽和する
+        });
         Ok(())
     }
 
     /// 1 フレームを復号し、-1.0〜1.0 の f32（インターリーブ）を `out` の後ろに足す
     pub fn decode_f32(&mut self, frame: &[u8], out: &mut Vec<f32>) -> Result<()> {
         self.decode_raw(frame)?;
-        let ch = self.chans.len();
-        out.reserve(FRAME_LEN * ch);
-        for i in 0..FRAME_LEN {
+        self.interleave(out, |v| v * (1.0 / 32768.0));
+        Ok(())
+    }
+
+    fn interleave<T>(&self, out: &mut Vec<T>, f: impl Fn(f32) -> T) {
+        let pcm = self.sbr.as_ref().map_or(&self.pcm[..], |s| s.pcm());
+        let (n, ch) = (self.frame_len(), self.channels());
+        out.reserve(n * ch);
+        for i in 0..n {
             for c in 0..ch {
-                out.push(self.pcm[c * FRAME_LEN + i] * (1.0 / 32768.0));
+                out.push(f(pcm[c * n + i]));
             }
         }
-        Ok(())
     }
 
     fn decode_raw(&mut self, frame: &[u8]) -> Result<()> {
         let mut br = Bits::new(frame);
         let nch = self.chans.len();
         let mut ch = 0usize;
+        // 要素ごとのチャンネル数
+        let (mut elements, mut count) = ([0u8; MAX_CHANNELS], 0);
         loop {
             if br.bits_left() < 3 {
                 return Err(Error::Malformed("no END"));
@@ -159,6 +195,8 @@ impl Decoder {
                     ics::apply_pns(&self.ctx, ics, &mut self.rng);
                     self.finish_channel(0, ch);
                     ch += 1;
+                    elements[count] = 1;
+                    count += 1;
                 }
                 // CPE
                 1 => {
@@ -183,6 +221,8 @@ impl Decoder {
                     self.finish_channel(0, ch);
                     self.finish_channel(1, ch + 1);
                     ch += 2;
+                    elements[count] = 2;
+                    count += 1;
                 }
                 2 => return Err(Error::Unsupported("coupling channel")),
                 // DSE
@@ -199,15 +239,28 @@ impl Decoder {
                     br.skip(8 * n as u32);
                 }
                 5 => skip_pce(&mut br),
-                // FIL（SBR などの拡張は読み飛ばす）
+                // FIL
                 6 => {
                     let mut n = br.read(4) as usize;
                     if n == 15 {
                         n += br.read(8) as usize;
                         n -= 1;
                     }
-                    br.skip(8 * n as u32);
-                    self.stats.fill += 1;
+                    let end = br.pos + 8 * n;
+                    // 直前の要素の SBR（13、CRC の付いたものは 14）
+                    let kind = if n > 0 { br.read(4) } else { 0 };
+                    if matches!(kind, 13 | 14) && count > 0 && !self.cfg.no_sbr && end <= 8 * frame.len() {
+                        if kind == 14 {
+                            br.skip(10);
+                        }
+                        if self.sbr.is_none() {
+                            self.start_sbr();
+                        }
+                        if let Some(s) = &mut self.sbr {
+                            s.read(&mut br, end, count - 1, elements[count - 1] as usize, nch == 1);
+                        }
+                    }
+                    br.pos = end;
                 }
                 _ => break,
             }
@@ -217,6 +270,9 @@ impl Decoder {
         }
         if ch != nch {
             return Err(Error::Malformed("channel count"));
+        }
+        if let Some(s) = &mut self.sbr {
+            s.run(&self.pcm, &elements[..count], &mut self.stats);
         }
         self.stats.frames += 1;
         Ok(())

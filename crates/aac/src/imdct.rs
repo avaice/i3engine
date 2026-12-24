@@ -1,22 +1,14 @@
 //! IMDCT（N/4 点の複素 FFT を使う）
+use crate::fft::{C, Fft};
 use crate::math::{PI, sin_cos};
 use alloc::vec::Vec;
-
-#[derive(Clone, Copy, Default)]
-struct C {
-    re: f32,
-    im: f32,
-}
 
 pub struct Imdct {
     /// 出力の長さ N
     n: usize,
     tcos: Vec<f32>,
     tsin: Vec<f32>,
-    /// FFT のビット反転
-    rev: Vec<u16>,
-    /// FFT の回転因子 exp(2πik/(N/4))
-    tw: Vec<C>,
+    fft: Fft,
     z: Vec<C>,
 }
 
@@ -32,48 +24,7 @@ impl Imdct {
             tcos.push((-cs * s) as f32);
             tsin.push((-sn * s) as f32);
         }
-        let bits = n4.trailing_zeros();
-        let rev = (0..n4).map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as u16).collect();
-        let tw = (0..n4 / 2)
-            .map(|k| {
-                let (sn, cs) = sin_cos(2.0 * PI * k as f64 / n4 as f64);
-                C { re: cs as f32, im: sn as f32 }
-            })
-            .collect();
-        Imdct { n, tcos, tsin, rev, tw, z: alloc::vec![C::default(); n4] }
-    }
-
-    fn fft(&mut self) {
-        let n = self.z.len();
-        let z = &mut self.z[..];
-        // 最初の 2 段はまとめて（回転因子が自明）
-        for q in z.as_chunks_mut::<4>().0 {
-            let (a, b, c, d) = (q[0], q[1], q[2], q[3]);
-            let (s0, d0) = (C { re: a.re + b.re, im: a.im + b.im }, C { re: a.re - b.re, im: a.im - b.im });
-            let (s1, d1) = (C { re: c.re + d.re, im: c.im + d.im }, C { re: c.re - d.re, im: c.im - d.im });
-            q[0] = C { re: s0.re + s1.re, im: s0.im + s1.im };
-            q[2] = C { re: s0.re - s1.re, im: s0.im - s1.im };
-            // d1 · i
-            q[1] = C { re: d0.re - d1.im, im: d0.im + d1.re };
-            q[3] = C { re: d0.re + d1.im, im: d0.im - d1.re };
-        }
-        let mut len = 8;
-        while len <= n {
-            let half = len / 2;
-            let step = n / len;
-            for blk in z.chunks_exact_mut(len) {
-                let (lo, hi) = blk.split_at_mut(half);
-                for k in 0..half {
-                    let w = self.tw[k * step];
-                    let b = hi[k];
-                    let t = C { re: b.re * w.re - b.im * w.im, im: b.re * w.im + b.im * w.re };
-                    let a = lo[k];
-                    lo[k] = C { re: a.re + t.re, im: a.im + t.im };
-                    hi[k] = C { re: a.re - t.re, im: a.im - t.im };
-                }
-            }
-            len <<= 1;
-        }
+        Imdct { n, tcos, tsin, fft: Fft::new(n4), z: alloc::vec![C::default(); n4] }
     }
 
     /// `input`（N/2 個）から `out`（N 個）を作る
@@ -87,9 +38,9 @@ impl Imdct {
             let a = input[n2 - 1 - 2 * k];
             let b = input[2 * k];
             let (c, s) = (self.tcos[k], self.tsin[k]);
-            self.z[self.rev[k] as usize] = C { re: a * c - b * s, im: a * s + b * c };
+            self.z[self.fft.place(k)] = C { re: a * c - b * s, im: a * s + b * c };
         }
-        self.fft();
+        self.fft.run(&mut self.z);
         // 後の回転（符号を反転して）。中央の N/2 個（n = N/4 .. 3N/4）ができる
         let mid = &mut out[n4..n4 + n2];
         for k in 0..n8 {

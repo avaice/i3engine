@@ -150,13 +150,6 @@ impl AudioPipe {
         let Codec::Aac { asc } = &cfg.codec else { return false };
         match aac::Decoder::new(asc) {
             Ok(d) => {
-                let rate = d.sample_rate();
-                if rate != self.in_rate {
-                    // 周波数が変わったら、今の時刻から数え直す
-                    self.anchor_us = self.next_us;
-                    self.rs.reset();
-                    self.in_rate = rate;
-                }
                 self.dec = Some(d);
                 self.cfg = Some(cfg.clone());
                 true
@@ -178,7 +171,7 @@ impl AudioPipe {
         if d.decode(data, &mut self.pcm).is_err() {
             self.errors += 1;
             self.pcm.clear();
-            self.pcm.resize(aac::FRAME_LEN * d.channels(), 0);
+            self.pcm.resize(d.frame_len() * d.channels(), 0);
             return false;
         }
         true
@@ -186,8 +179,17 @@ impl AudioPipe {
 
     /// 復号した 1 フレームをステレオにして変換器に入れる
     fn feed(&mut self, f: &Frame) {
-        let ch = self.dec.as_ref().unwrap().channels().max(1);
+        let d = self.dec.as_ref().unwrap();
+        let ch = d.channels().max(1);
         let n = self.pcm.len() / ch;
+        // HE-AAC の周波数は、復号して初めて分かることがある
+        let rate = d.sample_rate();
+        if rate != self.in_rate {
+            // 周波数が変わったら、今の時刻から数え直す
+            self.anchor_us = self.next_us;
+            self.rs.reset();
+            self.in_rate = rate;
+        }
         if n == 0 || self.in_rate == 0 {
             return;
         }

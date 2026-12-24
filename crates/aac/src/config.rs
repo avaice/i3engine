@@ -7,13 +7,15 @@ use crate::{Error, Result};
 pub struct Config {
     /// コアの audioObjectType（2 = LC）
     pub object_type: u8,
-    /// コアの標本化周波数（復号の出力もこの周波数）
+    /// コアの標本化周波数
     pub sample_rate: u32,
     pub sample_rate_index: u8,
     pub channel_config: u8,
     pub channels: u8,
-    /// HE-AAC（SBR は復号しない）
+    /// HE-AAC
     pub sbr: bool,
+    /// SBR がないと明示されている
+    pub no_sbr: bool,
     pub ps: bool,
     /// SBR の出力周波数（なければ 0）
     pub ext_sample_rate: u32,
@@ -54,6 +56,7 @@ pub fn parse_asc(asc: &[u8]) -> Result<Config> {
         channel_config: 0,
         channels: 0,
         sbr: false,
+        no_sbr: false,
         ps: false,
         ext_sample_rate: 0,
         frame_length_flag: false,
@@ -75,8 +78,11 @@ pub fn parse_asc(asc: &[u8]) -> Result<Config> {
         }
         b.skip(1); // extensionFlag
         // 後ろに付く SBR の表明（0x2b7）
-        if !c.sbr && b.bits_left() >= 16 && b.read(11) == 0x2b7 && aot(&mut b) == 5 && b.bit() {
-            c.sbr = true;
+        if !c.sbr && b.bits_left() >= 16 && b.read(11) == 0x2b7 && aot(&mut b) == 5 {
+            c.sbr = b.bit();
+            c.no_sbr = !c.sbr;
+        }
+        if c.sbr && c.ext_sample_rate == 0 {
             c.ext_sample_rate = rate(&mut b).0;
             if b.bits_left() >= 12 && b.read(11) == 0x548 {
                 c.ps = b.bit();

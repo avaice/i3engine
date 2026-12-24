@@ -179,7 +179,7 @@ fn errors() {
     s.ms.borrow_mut().end_of_stream(Some(EndOfStreamError::Network)).unwrap();
     s.tick(10);
     assert_eq!(s.p.error(), Some(MediaErrorCode::Network));
-    // HE-AAC が来たら、コア（半分の周波数）だけで鳴らす
+    // 途中の HE-AAC（周波数と標本数が 2 倍になる）も同じ長さで鳴る
     if let Some(he) = need("aac", "he_music44_st.m4a") {
         let t = read_tracks(&he, false, true);
         let mut s = Sim::new(PlayerConfig::default());
