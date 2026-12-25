@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::cascade::{Style, Styles};
 use super::motion::{INFINITE, NO_NAME};
-use super::props::{mirror, property_code, sided};
+use super::props::{Flow, property_code, sided};
 use super::props_gen::{PROPS, Prop};
 use super::sheet::StyleSheets;
 use super::style::*;
@@ -311,8 +311,10 @@ impl Styles {
         };
         if list[0] == Track::Subgrid {
             let names = |line: &[Track]| line.iter().filter_map(|t| if let Track::LineName(n) = *t { Some(self.string(n)) } else { None }).collect::<Vec<_>>().join(" ");
-            let lines = list[1..].split(|t| *t == Track::Line).skip(1).map(|line| format!(" [{}]", names(line)));
-            return core::iter::once(String::from("subgrid")).chain(lines).collect();
+            let lines = |part: &[Track]| part.split(|t| *t == Track::Line).skip(1).map(|line| format!(" [{}]", names(line))).collect::<String>();
+            let (head, body, tail) = subgrid_parts(&list[1..]);
+            let fill = if body.is_empty() { String::new() } else { format!(" repeat(auto-fill,{})", lines(body)) };
+            return format!("subgrid{}{fill}{}", lines(head), lines(tail));
         }
         let mut out: Vec<String> = Vec::new();
         let mut closing: Vec<usize> = Vec::new(); // repeat() の残りの個数
@@ -496,8 +498,17 @@ impl Styles {
             return None;
         }
         let Style { text: t, boxs: x, size: s, border: b, flex: f, grid: g, motion: m, zoom: _ } = st;
-        let code = if t.direction == Direction::Rtl && sided(name) { mirror(code - 1).map_or(code, |p| p + 1) } else { code };
-        let align = |a: Align, bit: u8| if f.safe & bit != 0 { format!("safe {}", a.name()) } else { a.name().into() };
+        let flow = Flow { axes: t.writing_mode.axes(), rtl: t.direction == Direction::Rtl };
+        let code = if !flow.plain() && sided(name) { flow.physical(code - 1).map_or(code, |p| p + 1) } else { code };
+        let align = |a: Align, bit: u8| {
+            // flex-start と flex-end は、計算すると flow-start と flow-end になる
+            let name = match a {
+                Align::FlexStart => "flow-start",
+                Align::FlexEnd => "flow-end",
+                _ => a.name(),
+            };
+            if f.safe & bit != 0 { format!("safe {name}") } else if f.loose & bit != 0 { format!("unsafe {name}") } else if f.last & bit != 0 { format!("last {name}") } else { name.into() }
+        };
         let gap = |l: Len| self.len_text(l);
         let side = |first: Prop| (code - 1 - first as u16) as usize;
         fn kw<K: Keyword>(k: K) -> String {
@@ -653,6 +664,10 @@ impl Styles {
             P::ListStylePosition => kw(t.list_style_position),
             P::Visibility => kw(t.visibility),
             P::Direction => kw(t.direction),
+            P::WritingMode => kw(t.writing_mode),
+            P::TextOrientation => kw(t.text_orientation),
+            P::TextCombineUpright => kw(t.text_combine),
+            P::TextDecorationSkipInk => kw(t.text_decoration_skip_ink),
             P::Cursor => kw(t.cursor),
             P::BorderCollapse => kw(t.border_collapse),
             P::BorderSpacingX => px(t.border_spacing[0]),
@@ -900,6 +915,22 @@ impl Styles {
                 GridAutoFlow::ColumnDense => "column dense",
             }
             .into(),
+            P::GridLanesDirection => {
+                let mut out = String::from(match g.lanes.rows {
+                    None => "normal",
+                    Some(true) => "row",
+                    Some(false) => "column",
+                });
+                if g.lanes.fill_reverse {
+                    out.push_str(" fill-reverse");
+                }
+                if g.lanes.track_reverse {
+                    out.push_str(" track-reverse");
+                }
+                out
+            }
+            P::GridLanesPack => if g.lanes_dense { "dense" } else { "normal" }.into(),
+            P::FitTolerance => if g.tolerance == Len::None { "infinite".into() } else { self.len_text(g.tolerance) },
             P::GridRowStart => self.line_text(g.row_start),
             P::GridRowEnd => self.line_text(g.row_end),
             P::GridColumnStart => self.line_text(g.column_start),
@@ -966,7 +997,7 @@ pub fn initial_text(name: &str) -> &'static str {
         | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "text-rendering" => {
             if name == "hyphens" { "manual" } else { "auto" }
         }
-        "color-scheme" | "content-visibility" | "zoom" | "tab-size" | "orphans" | "widows" | "writing-mode" | "text-orientation"
+        "color-scheme" | "content-visibility" | "zoom" | "tab-size" | "orphans" | "widows"
         | "object-fit" | "object-position" | "column-fill" | "column-span" | "mask-mode" | "mask-clip" | "mask-origin" | "mask-composite" | "forced-color-adjust"
         | "print-color-adjust" | "clip-rule" | "fill-rule" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "stroke-dasharray" | "stroke-dashoffset"
         | "text-anchor" | "vector-effect" | "stop-opacity" | "paint-order" => match name {
@@ -974,8 +1005,6 @@ pub fn initial_text(name: &str) -> &'static str {
             "zoom" | "stop-opacity" => "1",
             "tab-size" => "8",
             "orphans" | "widows" => "2",
-            "writing-mode" => "horizontal-tb",
-            "text-orientation" => "mixed",
             "object-fit" => "fill",
             "object-position" => "50% 50%",
             "column-fill" => "balance",

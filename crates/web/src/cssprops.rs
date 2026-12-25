@@ -1,7 +1,7 @@
 // CSS のプロパティの表。辞書順（二分探索する）を保つこと
 
 /// 対応している CSS のプロパティの名前（別名を除く）
-pub(crate) static PROPS: [&str; 495] = [
+pub(crate) static PROPS: [&str; 499] = [
     "-webkit-border-horizontal-spacing",
     "-webkit-border-image",
     "-webkit-border-vertical-spacing",
@@ -196,6 +196,7 @@ pub(crate) static PROPS: [&str; 495] = [
     "fill-opacity",
     "fill-rule",
     "filter",
+    "fit-tolerance",
     "flex",
     "flex-basis",
     "flex-direction",
@@ -239,6 +240,9 @@ pub(crate) static PROPS: [&str; 495] = [
     "grid-column",
     "grid-column-end",
     "grid-column-start",
+    "grid-lanes",
+    "grid-lanes-direction",
+    "grid-lanes-pack",
     "grid-row",
     "grid-row-end",
     "grid-row-start",

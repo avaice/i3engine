@@ -87,7 +87,7 @@ impl Letters<'_> {
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let family = if names.is_empty() { 0 } else { self.faces.web.family(&names) };
-        FontSpec { mono, bold: font.weight >= 600, italic: font.italic, px: font.px, weight: font.weight, family, vary: 0, features: 0, synth: 3, letter: 0, word: 0 }
+        FontSpec { mono, bold: font.weight >= 600, italic: font.italic, px: font.px, weight: font.weight, family, vary: 0, features: 0, synth: 3, letter: 0, word: 0, turn: 0, glyphs: Default::default() }
     }
 }
 
@@ -113,7 +113,7 @@ impl svg::Type for Letters<'_> {
         let mut pixels = vec![0u32; width * height];
         let clip = Bounds { x0: 0, y0: 0, x1: width as i32, y1: height as i32 };
         self.faces.fonts.set_flat(true);
-        draw_text(self.faces, &mut pixels, (width, height), clip, x as i64, y as i64, spec, 0xFF_FFFF, text);
+        draw_text(self.faces, &mut pixels, (width, height), clip, x as i64 * font::UNIT as i64, y as i64, spec, 0xFF_FFFF, text);
         self.faces.fonts.set_flat(false);
         for (o, p) in out.iter_mut().zip(&pixels) {
             *o = (p >> 8) as u8;

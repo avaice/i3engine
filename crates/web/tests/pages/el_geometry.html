@@ -39,5 +39,14 @@ log(cs.display, cs.color, cs.marginTop, cs.margin, getComputedStyle($("none")).d
 log($("rel").checkVisibility(), $("none").checkVisibility());
 var d = new DOMRect(1, 2, -3, 4); log(d.left, d.right, d.top, d.bottom); d.x = 10; log(d.x, d.right);
 var ro = DOMRectReadOnly.fromRect({ width: 5 }); log(ro.width, ro.height, ro instanceof DOMRect);
+// 行で分かれた要素の余白は、行の始まりの端が最初の断片に、終わりの端が最後の断片にだけある
+var split = document.createElement("span"); split.style.margin = "1px 2px 3px 4px"; document.body.append(split);
+// ここの getComputedStyle は決まった値しか返さない
+split.style.display = "inline"; getComputedStyle = function (el) { return el.style; };
+split.getClientRects = function () { return [new DOMRect(100, 100, 10, 50), new DOMRect(80, 100, 10, 20)]; };
+[["horizontal-tb", "ltr"], ["horizontal-tb", "rtl"], ["vertical-rl", "ltr"], ["vertical-lr", "rtl"], ["sideways-lr", "ltr"]].forEach(function (v) {
+  split.style.writingMode = v[0]; split.style.direction = v[1];
+  log(v.join(" "), split.getBoxQuads({ box: "margin" }).map(function (q) { return [q.p1.x, q.p1.y, q.p3.x, q.p3.y].join(","); }).join(" "));
+});
 </script>
 </body></html>

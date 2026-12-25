@@ -4,9 +4,10 @@
 // スクロールしていない位置に並べておき、出来上がった表示リストの中で動かす（並べ直さない）。
 use alloc::vec::Vec;
 
-use engine::css::{CONTAIN_PAINT, Overflow, Position, ScrollbarWidth};
+use engine::css::{Axes, CONTAIN_PAINT, Overflow, Position, ScrollbarWidth};
 
 use crate::incr::move_entry;
+use crate::turn::{Turn, sides};
 use crate::*;
 
 /// スクロールする箱（画素）
@@ -204,7 +205,7 @@ impl<'a> Lay<'a> {
 
     /// スクロールする箱の中身を、今のスクロール位置にずらす。over は、はみ出した中身まで含めた範囲（x0, y0, x1, y1）
     pub(crate) fn scroll_box(&mut self, node: NodeId, st: Style<'a>, content: Mark, view: [i32; 4], border: (i32, i32), over: [i32; 4]) {
-        let rtl = st.text.direction == engine::css::Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let (ox, oy) = self.overflow(node, st);
         let mut s = Scroller { view: (view[2] - view[0], view[3] - view[1]), border, ..Scroller::default() };
         if rtl {
@@ -222,14 +223,27 @@ impl<'a> Lay<'a> {
                 || bar.is_some_and(|b| b.boxs.display == engine::css::Display::None || self.abs_len(len(b)) == Some(0))
         };
         s.bare = (gone(|b| b.size.height), gone(|b| b.size.width));
-        let (x, y) = self.offsets.get(&(node.index() as u32)).copied().unwrap_or_default();
-        s.at = (x.clamp(s.min.0, s.max.0), y.clamp(s.min.1, s.max.1));
+        // 覚えておく位置と範囲は、画面の向き
+        let axes = self.styles.1;
+        let (turn, back) = (Turn::of(axes), Turn::between(Axes::Down, axes));
+        let (x, y) = back.way(self.offsets.get(&(node.index() as u32)).copied().unwrap_or_default());
+        let at = (x.clamp(s.min.0, s.max.0), y.clamp(s.min.1, s.max.1));
         let to = self.mark();
-        self.shift(content, to, -s.at.0 * 64, -s.at.1 * 64);
+        // 外の箱を基準に置く絶対配置の子の静的位置は、スクロールで動かない
+        let at_abs = (content.a as usize).min(self.abs.len());
+        let waiting = self.abs.split_off(at_abs);
+        self.shift(content, to, -at.0 * 64, -at.1 * 64);
+        self.abs.extend(waiting);
+        let [x0, y0, x1, y1] = turn.span([s.min.0, s.min.1, s.max.0, s.max.1]);
+        (s.at, s.min, s.max) = (turn.way(at), (x0, y0), (x1, y1));
+        (s.view, s.user, s.bare) = (turn.size(s.view), turn.size(s.user), turn.size(s.bare));
+        let [top, _, _, left] = sides(axes, Axes::Down, st.border.width);
+        s.border = if axes == Axes::Down { border } else { (px_of(self.px(left)), px_of(self.px(top))) };
+        let view = turn.span(view);
         if self.bars && st.text.visibility == Visibility::Visible && self.mute == 0 {
             for rect in s.thumbs(self.scale).into_iter().flatten() {
                 let shape = push_shape(&mut self.out.shapes, Shape { radii: [(rect.w.min(rect.h) * RADIUS_UNIT / 2) as u16; 8], ..Shape::default() });
-                let rect = Rect { x: rect.x + view[0], y: rect.y + view[1], ..rect };
+                let rect = back.rect(Rect { x: rect.x + view[0], y: rect.y + view[1], ..rect });
                 self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::RRect { rect, color: st.flex.thumb.map_or(THUMB, |c| crate::argb(c)), shape, thumb: true } });
             }
         }

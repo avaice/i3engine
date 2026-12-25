@@ -14,7 +14,7 @@ let list = loop {
 };
 painter.set_page(list);
 // pixels は 0x00RRGGBB で1行が width 個。area は上下の帯を除いた、ページを描く所
-if let Some(dirty) = painter.draw(pixels, width, area, scroll_y, focused_link) {
+if let Some(dirty) = painter.draw(pixels, width, area, (scroll_x, scroll_y), focused_link) {
     surface.present(dirty.x as usize, dirty.y as usize, dirty.w as usize, dirty.h as usize);
 }
 ```

@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::motion::{INFINITE, NO_NAME, ms};
-use super::super::props::{longhands, property_code};
+use super::super::props::{longhands, property_code, sided};
 use super::super::props_gen::{PROP_NAMES, SHORTHANDS};
 use super::super::timeline::{self, RANGE, STRIDE, Span, Timeline};
 use super::lerp::lerp;
@@ -364,7 +364,7 @@ fn pick<T: Copy>(list: &[T], i: usize, initial: T) -> T {
 
 // 動かせるプロパティか
 fn animatable(p: Prop) -> bool {
-    (p as u16) < Prop::AnimationName as u16 && !matches!(p, Prop::Contain | Prop::Direction | Prop::ContainerType | Prop::ContainerName)
+    (p as u16) < Prop::AnimationName as u16 && !matches!(p, Prop::Contain | Prop::Direction | Prop::WritingMode | Prop::TextOrientation | Prop::TextCombineUpright | Prop::ContainerType | Prop::ContainerName)
 }
 
 impl Styles {
@@ -485,6 +485,7 @@ impl Styles {
         };
         let id = self.ids.intern(&ids);
         self.apply_zoom();
+        self.apply_axes();
         id
     }
 }
@@ -680,7 +681,8 @@ impl<'a> Computer<'a> {
         let mut m = matched.to_vec();
         m.push(Matched { level, spec: u32::MAX, near: 0, order: u32::MAX, block, important: false, ua: false });
         let style = self.style_for(&mut m, parent, pseudo);
-        let mut props: Vec<u16> = self.block(block).0.iter().map(|d| if d.prop == super::PROP_CUSTOM { d.prop } else { d.prop & !super::LOGICAL }).collect();
+        let flow = self.flow_of(style);
+        let mut props: Vec<u16> = self.block(block).0.iter().map(|&d| if d.prop == super::PROP_CUSTOM { d.prop } else { super::physical(d, flow).prop & !super::LOGICAL }).collect();
         props.sort_unstable();
         props.dedup();
         let easing = if props.contains(&(Prop::AnimationTimingFunction as u16)) {
@@ -735,8 +737,14 @@ impl<'a> Computer<'a> {
         out
     }
 
+    // スタイル id の、書く向き
+    fn flow_of(&self, id: u32) -> Flow {
+        let text = &self.styles.text.items[self.styles.ids.items[id as usize].text as usize];
+        Flow { axes: text.writing_mode.axes(), rtl: text.direction == Direction::Rtl }
+    }
+
     // プロパティ → (かかる時間, 遅れ, 加速のしかた, 離散も)。transition-property の後ろのものが勝つ
-    fn transition_table(&self, motion: &MotionStyle) -> Vec<Option<(f64, f64, Easing, bool)>> {
+    fn transition_table(&self, motion: &MotionStyle, flow: Flow) -> Vec<Option<(f64, f64, Easing, bool)>> {
         let mut table = alloc::vec![None; PROP_COUNT];
         let ar = &self.styles.arena;
         let mut set = |i: usize, name: &str| {
@@ -756,7 +764,10 @@ impl<'a> Computer<'a> {
             } else if code != 0 {
                 props.push(PROPS[code as usize - 1]);
             }
+            let logical = !flow.plain() && sided(name);
             for p in props {
+                let p = p as u16;
+                let p = if logical { flow.physical(p).unwrap_or(p) } else { p };
                 table[p as usize] = v;
             }
         };
@@ -778,7 +789,7 @@ impl<'a> Computer<'a> {
         if m.trans.is_empty() && !self.has_transition(motion) {
             return;
         }
-        let table = self.transition_table(motion);
+        let table = self.transition_table(motion, self.flow_of(base));
         let (a, b, shown) = (self.styles.work(before), self.styles.work(base), self.styles.work(old));
         for i in 0..PROP_COUNT {
             let p = PROPS[i];

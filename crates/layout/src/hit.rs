@@ -1,7 +1,7 @@
 // 点にある要素を、描く順（CSS 2.1 Appendix E）のいちばん手前から探す
 use alloc::vec::Vec;
 
-use engine::css::{ClipPart, Display, Len, ONE, Overflow, PointerEvents, Position, Style, Styles, Visibility};
+use engine::css::{ClipPart, Len, ONE, Overflow, PointerEvents, Position, Style, Styles, Visibility};
 use engine::{Document, NodeId, NodeKind};
 use crate::place::Space;
 use crate::{Lay, Layouter, Rect, TOP};
@@ -181,7 +181,7 @@ fn stacks(doc: &Document, styles: &Styles, node: NodeId, st: Style) -> Option<i3
     let alone = || b.opacity < ONE || Lay::holds_fixed(st) || b.isolation == engine::css::Isolation::Isolate || b.mix_blend_mode != engine::css::Blend::Normal || st.border.clip_path != 0 || st.border.mask_image != 0;
     let item = || {
         let parent = doc.flat_parent(node).and_then(|p| styles.used(p));
-        parent.is_some_and(|p| matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid))
+        parent.is_some_and(|p| p.boxs.display.is_flex() || p.boxs.display.is_grid())
     };
     match (b.position, b.z_index.map(|z| z.min(TOP - 1))) {
         (Position::Static, Some(z)) if item() => Some(z),

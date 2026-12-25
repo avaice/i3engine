@@ -336,3 +336,25 @@ fn forget_and_trim_keep_the_picture() {
     let sans = load(&mut fonts, SANS, 16).unwrap();
     assert_eq!(draw(&mut fonts, sans, Rect::ALL, 2 * UNIT, 50, 0, text), sans_before);
 }
+
+// 大きな字は、覚えきれずに捨てたあとも、描く範囲の外にあるなら作り直さない
+#[test]
+fn large_glyphs_outside_the_clip_are_not_made_again() {
+    if !found() {
+        return;
+    }
+    let mut fonts = Fonts::new();
+    let font = load(&mut fonts, SANS, 500).unwrap();
+    let text: String = ('A'..='Z').chain('a'..='z').chain('\u{C0}'..='\u{FF}').collect();
+    let clip = Rect { x0: 0, y0: 0, x1: WIDTH as i32, y1: HEIGHT as i32 };
+    draw(&mut fonts, font, clip, 0, 300, 0, &text);
+    fonts.forget();
+    draw(&mut fonts, font, clip, 0, 300, 0, &text);
+    // 見えるのは最初の字だけ
+    let start = fonts.memory().1;
+    let (first, _) = draw(&mut fonts, font, clip, 0, 300, 0, &text);
+    let made = fonts.memory().1;
+    assert!(made != start);
+    assert!(draw(&mut fonts, font, clip, 0, 300, 0, &text).0 == first);
+    assert_eq!(fonts.memory().1, made);
+}

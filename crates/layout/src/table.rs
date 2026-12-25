@@ -1,7 +1,7 @@
 // 表: セルを格子に割り当て、列の幅を中身から決めて、行ごとに並べる
 use alloc::vec::Vec;
 
-use engine::css::{BorderCollapse, BoxSizing, CaptionSide, Direction, Display, EmptyCells, Len, LineStyle, Position, Style, TableLayout, VerticalAlign, Visibility};
+use engine::css::{BorderCollapse, BoxSizing, CaptionSide, Display, EmptyCells, Len, LineStyle, Position, Style, TableLayout, VerticalAlign, Visibility};
 use engine::{NodeId, NodeKind, names};
 
 use crate::inline::Flow;
@@ -479,6 +479,13 @@ impl<'a> Lay<'a> {
             }
         }
         b.g.ncols = b.maxc.max(b.g.cols.len());
+        if b.g.rows.is_empty() || b.g.ncols == 0 {
+            // マスが 1 つもない表は、行と列の指定を見ない（CSS Tables 3 §3.1 の 3B）
+            b.g.rows.clear();
+            b.g.groups.clear();
+            b.g.cols.clear();
+            b.g.ncols = 0;
+        }
         b.g
     }
 
@@ -581,7 +588,7 @@ impl<'a> Lay<'a> {
     /// 枠線を重ねる表の、表自身の枠の幅
     pub(crate) fn table_outer(&mut self, node: NodeId, st: Style<'a>) -> [i32; 4] {
         let g = self.table_grid(self.doc.flat_first_child(node), None);
-        let rtl = st.text.direction == Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let e = self.collapse_edges(&g, Some(st), rtl);
         if rtl { e.mirrored().outer() } else { e.outer() }
     }
@@ -933,7 +940,7 @@ impl<'a> Lay<'a> {
             return;
         }
         let start = self.out.entries.len();
-        self.background_images(b.st, &BgBoxes::new([x0, y0, w, h], [0; 4], [0; 4]), false, None);
+        self.upright(|s, turn| s.background_images(b.st, &BgBoxes::new(turn.quad([x0, y0, w, h]), [0; 4], [0; 4]), false, None));
         let at = b.slots.last().map_or(start, |s| s + 1);
         // 文字で切り抜く背景は、セルの文字の形を使う
         self.text_masks(start, self.out.entries.len(), at.min(start)..start);
@@ -999,7 +1006,7 @@ impl<'a> Lay<'a> {
         while let Some(&(node, _)) = g.abs.get(*ai).filter(|a| a.1 <= r) {
             *ai += 1;
             if let Some(st) = self.styles.get(node) {
-                self.abs.push(AbsItem { node, x, y, grid_size: None, flex_size: None, fixed: st.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(node).map_or(0, |i| i as u32 + 1), rtl: false, icb: u32::MAX });
+                self.abs.push(AbsItem { node, x, y, grid_size: None, flex_size: None, lean: None, fixed: st.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(node).map_or(0, |i| i as u32 + 1), rtl: false, up: false, icb: u32::MAX });
             }
         }
     }
@@ -1041,7 +1048,7 @@ impl<'a> Lay<'a> {
     fn table_pass(&mut self, g: &Grid, st: Style<'a>, own: bool, x: i32, y: i32, w: i32, grow: Option<&[i32]>) -> (i32, Vec<i32>, i32) {
         let (sp, spv) = self.spacing(st);
         let collapse = st.text.border_collapse == BorderCollapse::Collapse;
-        let rtl = st.text.direction == Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let edges = if collapse { Some(self.collapse_edges(g, own.then_some(st), rtl)) } else { None };
         let n = g.ncols;
         // 列の幅
@@ -1218,6 +1225,8 @@ impl<'a> Lay<'a> {
             }
             let row_h = if hidden { 0 } else { snap(row_h + grow.map_or(0, |g| g[r as usize])) };
             heights.push(row_h);
+            // 1 行目に基線がなければ、いちばん下のセルの内容の下端（CSS 2 §17.5.3）
+            let mut low = UNSET;
             let mut i = 0;
             while i < open.len() {
                 let p = open[i];
@@ -1238,9 +1247,16 @@ impl<'a> Lay<'a> {
                 if dy > 0 {
                     self.shift(p.out.from, p.to, 0, snap(dy));
                 }
+                if first_base == UNSET && r == 0 {
+                    let edge = if c.anon { 0 } else { self.len(cst.size.padding[2], w).unwrap_or(0).max(0) + p.out.bw[2] };
+                    low = low.max(row_y + row_h - edge);
+                }
                 if !c.anon {
                     self.deco_child(c.node, &p.out, cst, [p.out.x, p.out.y, p.out.w, full]);
                 }
+            }
+            if low != UNSET {
+                first_base = low;
             }
             if hidden {
                 self.mute -= 1;

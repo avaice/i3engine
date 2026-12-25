@@ -1,6 +1,6 @@
 // flexbox
 mod grid;
-pub(crate) use grid::{SubGrid, SzItem};
+pub(crate) use grid::{MAX_LOOKS, MAX_SPREAD, SubGrid, SzItem};
 use alloc::vec::Vec;
 
 use engine::css::{Align, BoxSizing, Display, FlexDirection, FlexWrap, Overflow, Position, Style, Visibility};
@@ -254,7 +254,7 @@ impl<'a> Lay<'a> {
             }
             if let Some(s) = self.styles.get(c) {
                 if s.boxs.display != Display::None && matches!(s.boxs.position, Position::Absolute | Position::Fixed) {
-                    self.abs.push(AbsItem { node: c, x, y, grid_size: None, flex_size: None, fixed: s.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(c).map_or(0, |i| i as u32 + 1), rtl: false, icb: u32::MAX });
+                    self.abs.push(AbsItem { node: c, x, y, grid_size: None, flex_size: None, lean: None, fixed: s.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(c).map_or(0, |i| i as u32 + 1), rtl: false, up: false, icb: u32::MAX });
                 }
             }
         }
@@ -273,12 +273,23 @@ impl<'a> Lay<'a> {
         if end { free } else { 0 }
     }
 
+    /// 両側の inset が決まった絶対配置の箱を、余り free の中で揃える。はみ出すときは、包含ブロックの中に収まるだけずらす（CSS Box Alignment 3 §4.4.1）
+    pub(crate) fn abs_offset(a: Align, st: Style<'a>, bit: u8, free: i32, inset: [i32; 2], rtl: bool) -> i32 {
+        let at = Self::self_offset(a, free, st.flex.safe & bit != 0, rtl);
+        if free >= 0 || (st.flex.safe | st.flex.loose) & bit != 0 {
+            return at;
+        }
+        // inset で狭めた範囲と包含ブロックを合わせた範囲で、箱を動かせる幅
+        let (low, high) = (-inset[0].max(0), free + inset[1].max(0));
+        if low <= high { at.clamp(low, high) } else if rtl { high } else { low }
+    }
+
     /// flex の子の絶対配置の、静的位置。ただ 1 つの子として並べたときの位置（Flexbox 4.1）
     pub(crate) fn flex_offset(st: Style<'a>, s: Style<'a>, free_x: i32, free_y: i32) -> (i32, i32) {
         let f = st.flex;
         let row = matches!(f.direction, FlexDirection::Row | FlexDirection::RowReverse);
         let rev = matches!(f.direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
-        let rtl = st.text.direction == engine::css::Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let wrap_rev = f.wrap == FlexWrap::WrapReverse;
         let (free_main, free_cross) = if row { (free_x, free_y) } else { (free_y, free_x) };
         // 主軸の始まり（向きの反転を含む）と、書字方向の始まりが、右か下にあるか
@@ -302,7 +313,7 @@ impl<'a> Lay<'a> {
         };
         // 交差軸の始まりが、右か下にあるか
         let far = wrap_rev != (!row && rtl);
-        let cross = match Self::align_of(st, s, true) {
+        let cross = match Self::lone_align(st, s) {
             _ if free_cross < 0 && Self::safe_of(st, s, true) => Align::Start,
             a => a,
         };
@@ -461,10 +472,32 @@ impl<'a> Lay<'a> {
 
     fn align_of(st: Style<'a>, item: Style<'a>, el: bool) -> Align {
         let a = if el { item.flex.align_self } else { Align::Auto };
-        match if a == Align::Auto { st.flex.align_items } else { a } {
+        // 列の flex だけ、交差軸が行の向きになる
+        let column = matches!(st.boxs.display, Display::Flex | Display::InlineFlex) && matches!(st.flex.direction, FlexDirection::Column | FlexDirection::ColumnReverse);
+        match crate::turn::own_side(if a == Align::Auto { st.flex.align_items } else { a }, &st.text, &item.text, column) {
             Align::Normal | Align::Auto => Align::Stretch,
             v => v,
         }
+    }
+
+    /// 子が 1 つだけのときの align_of。last baseline は、代わりの揃え方（end）になる
+    fn lone_align(st: Style<'a>, item: Style<'a>) -> Align {
+        let last = if item.flex.align_self != Align::Auto { item.flex.last & 4 } else { st.flex.last & 2 };
+        match Self::align_of(st, item, true) {
+            Align::Baseline if last != 0 => Align::End,
+            v => v,
+        }
+    }
+
+    /// 子の justify-self（auto なら入れ物の justify-items）
+    pub(crate) fn justify_of(st: Style<'a>, item: Style<'a>) -> Align {
+        let a = if item.flex.justify_self == Align::Auto { st.flex.justify_items } else { item.flex.justify_self };
+        crate::turn::own_side(a, &st.text, &item.text, true)
+    }
+
+    /// 子の justify-self（auto なら justify-items）に safe が付いているか
+    pub(crate) fn justify_safe(st: Style<'a>, item: Style<'a>) -> bool {
+        if item.flex.justify_self != Align::Auto { item.flex.safe & 32 != 0 } else { st.flex.safe & 16 != 0 }
     }
 
     /// 子の align-self（auto なら align-items）に safe が付いているか
@@ -571,14 +604,21 @@ impl<'a> Lay<'a> {
             return self.flex_column(node, st, items, x, y, w, height, min_h, max_h);
         }
         let reverse = f.direction == FlexDirection::RowReverse;
-        let right = reverse != (st.text.direction == engine::css::Direction::Rtl); // 主軸の始まりが右
+        let right = reverse != (crate::turn::rtl(&st.text)); // 主軸の始まりが右
         let wrap_rev = f.wrap == FlexWrap::WrapReverse;
         let gap_main = self.len(gap(f.column_gap), w).unwrap_or(0).max(0);
         let gap_cross = self.len(gap(f.row_gap), height.unwrap_or(0)).unwrap_or(0).max(0);
 
         // 伸び縮みの前の大きさ
         for i in 0..items.len() {
+            // 直交する箱の行の長さは、決まっている高さから（CSS Writing Modes 4 §7.3）
+            let outer = self.intr_h;
+            if let Some(h) = height.filter(|_| self.vertical && items[i].el && self.crosses(items[i].node, items[i].st)) {
+                let m = items[i].st.size.margin;
+                self.intr_h = (h - self.len(m[0], w).unwrap_or(0) - self.len(m[2], w).unwrap_or(0)).max(0);
+            }
             let (cmn, cmx) = self.item_content(&items[i]);
+            self.intr_h = outer;
             let it = &mut items[i];
             if !it.el {
                 it.base = cmx;
@@ -1020,7 +1060,7 @@ impl<'a> Lay<'a> {
     ) -> (i32, i32) {
         let f = st.flex;
         let rev = f.direction == FlexDirection::ColumnReverse;
-        let rtl = st.text.direction == engine::css::Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let wrap = f.wrap != FlexWrap::Nowrap;
         let wrap_rev = f.wrap == FlexWrap::WrapReverse;
         let gap_main = self.len(gap(f.row_gap), height.unwrap_or(0)).unwrap_or(0).max(0);
@@ -1082,8 +1122,13 @@ impl<'a> Lay<'a> {
             let full = |v: i32| if bb { v.max(vx) } else { v.max(0) + vx };
             let hdef = height.unwrap_or(UNSET);
             let nat = it.nat;
+            // 直交する箱の高さは、行の長さ
+            let along = if self.vertical { self.along(it.node, s) } else { None };
             let ver = |l: Len| -> Option<i32> {
                 match l {
+                    Len::MinContent if let Some((mn, _)) = along => Some(mn),
+                    Len::MaxContent if let Some((_, mx)) = along => Some(mx),
+                    Len::FitContent if let (Some((mn, mx)), true) = (along, hdef != UNSET) => Some((hdef - it.m0 - it.m1).max(mn).min(mx)),
                     Len::MinContent | Len::MaxContent | Len::FitContent => Some(nat),
                     // stretch: 高さが決まっていれば、余白を除いていっぱい
                     Len::Stretch if hdef != UNSET => Some((hdef - it.m0 - it.m1).max(vx)),
@@ -1322,7 +1367,7 @@ impl<'a> Lay<'a> {
         rev: bool,
         g: i32,
     ) -> (i32, i32) {
-        let rtl = st.text.direction == engine::css::Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let mut cur = y;
         let mut baseline = UNSET;
         let n = items.len();
