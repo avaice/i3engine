@@ -1,0 +1,10 @@
+"a\r\nX-Test: 1" SyntaxError
+"a b" SyntaxError
+"a,b" SyntaxError
+"あ" SyntaxError
+"" SyntaxError
+["a","A"] SyntaxError
+[socket] ws://test/echo
+InvalidAccessError SyntaxError 0
+open echo
+1000 41 true

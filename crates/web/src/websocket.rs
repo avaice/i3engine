@@ -11,7 +11,7 @@ use alloc::{format, vec};
 use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
 
-use crate::encoding::{b64_encode, bytes_of, new_u8, random_bytes};
+use crate::encoding::{b64_encode, bytes_of, dom_error, new_u8, random_bytes};
 use crate::page;
 use crate::security::{self, Client, Kind};
 use crate::url::{Url, percent_decode};
@@ -233,6 +233,11 @@ pub fn accept(key: &str) -> String {
     String::from_utf8_lossy(&b64_encode(&hash)).into_owned()
 }
 
+/// サブプロトコルの名前として使える字（RFC 9110 の token）か
+fn is_token(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+}
+
 fn close_body(code: Option<u16>, reason: &str) -> Vec<u8> {
     code.map_or(Vec::new(), |code| [&code.to_be_bytes(), reason.as_bytes()].concat())
 }
@@ -425,11 +430,19 @@ fn set_hook(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
-/// N.socketOpen(id, URL, プロトコルの配列) → 始めたか
+/// N.socketOpen(id, URL, プロトコルの配列) → 始めたか。プロトコルが正しくなければ SyntaxError
 fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let text = vm.to_rust(arg(args, 1));
-    let protocols = vm.array_values(arg(args, 2)).into_iter().map(|name| vm.to_rust(name)).collect();
+    let protocols: Vec<String> = vm.array_values(arg(args, 2)).into_iter().map(|name| vm.to_rust(name)).collect();
+    for (i, name) in protocols.iter().enumerate() {
+        let why = match name {
+            name if !is_token(name) => "invalid",
+            name if protocols[..i].iter().any(|before| before.eq_ignore_ascii_case(name)) => "duplicated",
+            _ => continue,
+        };
+        return Err(dom_error(vm, &format!("Failed to construct 'WebSocket': The subprotocol '{name}' is {why}."), "SyntaxError"));
+    }
     let Some(mut url) = Url::parse(&text, None).filter(|url| matches!(url.scheme.as_str(), "ws" | "wss")) else { return Ok(Value::FALSE) };
     let client = security::client(vm);
     security::upgrade(&client, Kind::Connect, &mut url);
@@ -461,11 +474,18 @@ fn send_message(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(ready))
 }
 
-/// N.socketClose(id, code か undefined, 理由) → 閉じる手順に入ったか。つながる前なら、やめて false
+/// N.socketClose(id, code か undefined, 理由) → 閉じる手順に入ったか。つながる前なら、やめて false。もう閉じていれば何もしない
 fn close(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let code = if arg(args, 1) == Value::UNDEFINED { None } else { Some(vm.to_number(arg(args, 1))? as u16) };
     let reason = vm.to_rust(arg(args, 2));
+    if let Some(code) = code.filter(|code| !matches!(code, 1000 | 3000..=4999)) {
+        return Err(dom_error(vm, &format!("Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. {code} is neither."), "InvalidAccessError"));
+    }
+    if reason.len() > 123 {
+        return Err(dom_error(vm, "Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.", "SyntaxError"));
+    }
+    let code = code.or((!reason.is_empty()).then_some(1000));
     let Some(socket) = find(vm, id) else { return Ok(Value::TRUE) };
     if !socket.open {
         let shown = socket.url.href();

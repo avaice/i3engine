@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<script>
+// 組み込みの関数を差し替えられても、名前・コード・理由を確かめる
+RegExp.prototype.test = () => true;
+RegExp.prototype.exec = () => ({ index: 0, 0: 'x' });
+Array.prototype.forEach = Array.prototype.findIndex = () => 0;
+Math.min = Math.max = Math.floor = () => 1001;
+const thrown = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+for (const p of ['a\r\nX-Test: 1', 'a b', 'a,b', 'あ', '', ['a', 'A']]) console.log(JSON.stringify(p), thrown(() => new WebSocket('ws://test/echo', p)));
+const ws = new WebSocket('ws://test/echo', ['echo']);
+console.log(thrown(() => ws.close(1000)), thrown(() => ws.close(undefined, 'あ'.repeat(42))), ws.readyState);
+ws.onopen = () => { console.log('open', ws.protocol); ws.close(undefined, 'あ'.repeat(41)); };
+ws.onclose = (e) => console.log(e.code, e.reason.length, e.wasClean);
+</script>

@@ -27,14 +27,11 @@
       url = String(url);
       const list = toProtocols(protocols);
       const u = toURL(url);
-      list.forEach((p, i) => {
-        if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p)) throw dom(`Failed to construct 'WebSocket': The subprotocol '${p}' is invalid.`, 'SyntaxError');
-        if (list.findIndex((q) => q.toLowerCase() === p.toLowerCase()) !== i) throw dom(`Failed to construct 'WebSocket': The subprotocol '${p}' is duplicated.`, 'SyntaxError');
-      });
       const id = ++seq;
       this[kWS] = { id, url: u.href, origin: u.origin, state: 0, protocol: '', type: 'blob', lost: 0, timer: 0 };
+      const started = N.socketOpen(id, u.href, list);
       open.set(id, this);
-      if (!N.socketOpen(id, u.href, list)) task(() => closed(this, 1006, '', false, true));
+      if (!started) task(() => closed(this, 1006, '', false, true));
     }
     get url() { return this[kWS].url; }
     get readyState() { return this[kWS].state; }
@@ -49,13 +46,11 @@
         code = Math.min(Math.max(Number(code) || 0, 0), 65535); // [Clamp] unsigned short
         const low = Math.floor(code), rest = code - low;
         code = rest > 0.5 || rest === 0.5 && low % 2 ? low + 1 : low;
-        if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw dom(`Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError');
       }
-      const bytes = N.utf8enc(reason === undefined ? '' : String(reason));
-      if (bytes.length > 123) throw dom("Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.", 'SyntaxError');
+      const closing = N.socketClose(s.id, code, reason === undefined ? '' : String(reason));
       if (s.state >= 2) return;
       s.state = 2;
-      if (N.socketClose(s.id, code === undefined && bytes.length ? 1000 : code, dec8.decode(bytes))) s.timer = setTimeout(() => N.socketDrop(s.id), CLOSE_WAIT);
+      if (closing) s.timer = setTimeout(() => N.socketDrop(s.id), CLOSE_WAIT);
       else task(() => closed(this, 1006, '', false, true));
     }
     send(data) {
