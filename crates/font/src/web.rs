@@ -3,13 +3,12 @@
 use alloc::boxed::Box;
 use core::cell::RefCell;
 use alloc::string::String;
-#[cfg(not(feature = "core-text"))]
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::draw::Rect;
 use crate::sfnt::{Contours, Sfnt};
 use crate::shape::{Item, Shape};
+use crate::script::{self, EMOJI};
 use crate::{Font, Fonts, Glyph, Instance, Invalid, Metrics, Missing, Slant, Spacing, Style, Target, rast};
 
 /// 作って覚えておく字の大きさの合計の上限（バイト）。超えたら全部捨てる
@@ -24,6 +23,18 @@ const BLANK: usize = 1 << 24;
 
 /// 前の字にまとめた字の送り幅
 const JOINED: i32 = i32::MIN;
+
+/// 並べた字の 1 つ
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    /// 始まりの byte
+    pub at: usize,
+    pub font: usize,
+    pub index: usize,
+    pub advance: i32,
+    /// 重ねて置く印なら、付く字の番号と、そこからの (右, 上)（1/64 px）
+    pub on: Option<(usize, i32, i32)>,
+}
 
 /// add_outline が返す、読み込んだフォントの番号
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +209,7 @@ impl Fonts {
         let mut need = |mono: bool| {
             self.builtin[mono as usize].ok_or_else(|| {
                 self.wanted = Some(mono);
-                Missing { mono }
+                Missing::builtin(mono)
             })
         };
         let sans = need(false)?;
@@ -207,7 +218,7 @@ impl Fonts {
             return Ok(Font(i as u16));
         }
         if self.fonts.len() >= u16::MAX as usize {
-            return Err(Missing { mono: style.mono });
+            return Err(Missing::builtin(style.mono));
         }
         let weight = if style.bold { 700 } else { 400 };
         let links: Vec<Link> = mono
@@ -225,12 +236,13 @@ impl Fonts {
                     features: Vec::new(),
                 }
             })
+            .chain(self.extras.iter().flatten().map(|&o| self.extra_link(o, style, px)))
             .collect();
         let s = &self.outlines[links[0].outline.map_or(0, |o| o.0 as usize)];
         let r = |v: i32| (px_units(v, px as u32, s.upem) + 32) & !63;
         let metrics = Metrics { px: px as i32, ascent: r(s.ascent), descent: r(s.descent), line_gap: r(s.line_gap) };
-        // 内蔵のフォントは、合字や字の間の調整をしない
-        let shapes = vec![None; links.len()];
+        // 内蔵のフォントは、合字や字の間の調整をしない（前後の字で形が変わる字のものは除く）
+        let shapes = links.iter().map(|l| l.outline.filter(|o| self.extras.contains(&Some(*o))).and_then(|_| self.shape_of(l))).collect();
         self.fonts.push(Instance { style, px, fallback: None, ascii: [0; 128], metrics, web: Web::new(links, shapes) });
         let font = self.fonts.len() - 1;
         for c in 0..128u8 {
@@ -240,11 +252,71 @@ impl Fonts {
         Ok(Font(font as u16))
     }
 
+    fn extra_link(&self, o: OutlineId, style: Style, px: u16) -> Link {
+        let s = &self.outlines[o.0 as usize];
+        let weight = if style.bold { 700 } else { 400 };
+        let used = s.weights().map_or(s.weight, |(low, high)| weight.clamp(low, high));
+        let colored = s.color.is_some();
+        Link {
+            outline: Some(o),
+            ranges: Vec::new(),
+            synthetic_italic: style.italic && !colored,
+            synthetic_bold: style.bold && used < 600 && !colored,
+            coords: s.coords(used, px as u32, Slant::None, &[]),
+            features: Vec::new(),
+        }
+    }
+
+    // EXTRAS の k 番目が読めた。作ってある内蔵のフォントの、並びの最後に足す
+    pub(crate) fn add_extra(&mut self, k: usize, sfnt: Sfnt) {
+        self.lacking.set(self.lacking.get() & !(1 << k));
+        self.outlines.push(sfnt);
+        let o = OutlineId(self.outlines.len() as u32 - 1);
+        self.extras[k] = Some(o);
+        for i in 0..self.fonts.len() {
+            if self.fonts[i].fallback.is_none() {
+                let link = self.extra_link(o, self.fonts[i].style, self.fonts[i].px);
+                let shape = self.shape_of(&link);
+                self.fonts[i].web.links.push(link);
+                self.fonts[i].web.shapes.push(shape);
+            }
+        }
+        self.forget_found();
+    }
+
+    // 字を引いた結果を捨てる
+    pub(crate) fn forget_found(&mut self) {
+        for f in &mut self.fonts {
+            f.web.seen.get_mut().clear();
+        }
+    }
+
+    // 絵文字のフォントから c を引く
+    fn find_emoji(&self, font: usize, c: char) -> Option<(usize, usize, i32)> {
+        let base = self.fonts[font].fallback.unwrap_or(font);
+        let Some(o) = self.extras[EMOJI] else {
+            self.lacking.set(self.lacking.get() | 1 << EMOJI);
+            return None;
+        };
+        let instance = &self.fonts[base];
+        let k = instance.web.links.iter().position(|l| l.outline == Some(o))?;
+        let s = &self.outlines[o.0 as usize];
+        let gid = s.glyph_id(c);
+        (gid != 0).then(|| (base, key(k, gid), step_units(s.advance_at(gid, &[]) as i32, instance.px as u32, s.upem)))
+    }
+
     // 内蔵のフォントにもない字。空白は幅だけ空け、ほかは「字がない」印（.notdef）
     pub(crate) fn absent(&self, font: usize, c: char) -> (usize, usize, i32) {
         let instance = &self.fonts[font];
         if let Some(width) = crate::blank(c) {
             return (font, BLANK, instance.px as i32 * width);
+        }
+        if let Some(k) = script::extra(c).filter(|&k| self.extras[k].is_none()) {
+            self.lacking.set(self.lacking.get() | 1 << k);
+        } else if script::extra(c).is_some()
+            && let Some(found) = self.find_emoji(font, c)
+        {
+            return found;
         }
         let Some(link) = instance.web.links.first() else { return (font, BLANK, 0) };
         let Some(s) = link.outline.and_then(|o| self.outlines.get(o.0 as usize)) else { return (font, BLANK, 0) };
@@ -290,7 +362,7 @@ impl Fonts {
             return Ok(Font(i as u16));
         }
         if self.fonts.len() >= u16::MAX as usize {
-            return Err(Missing { mono: style.mono });
+            return Err(Missing::builtin(style.mono));
         }
         // 縦の寸法は、最初に読めている Link のフォントのもの（unicode-range は見ない）
         let metrics = match links.iter().find_map(|l| l.outline) {
@@ -320,58 +392,83 @@ impl Fonts {
             self.shapes.push(Entry { outline, coords: link.coords.clone(), features: link.features.clone(), shape });
             self.shapes.len() - 1
         });
-        (!self.shapes[at].shape.is_empty()).then_some(at as u32)
+        (!self.shapes[at].shape.is_empty() || self.shapes[at].shape.has_marks()).then_some(at as u32)
     }
 
     /// 並びによって字の形や間が変わるフォントか（送り幅の合計が、並びの幅と同じとは限らない）
     #[inline]
     pub fn shapes(&self, font: Font) -> bool {
-        self.fonts.get(font.0 as usize).is_some_and(|f| f.web.shapes.iter().any(|s| s.is_some()))
+        self.fonts.get(font.0 as usize).is_some_and(|f| f.fallback.is_some() && f.web.shapes.iter().flatten().any(|&s| !self.shapes[s as usize].shape.is_empty()))
     }
 
-    // text の字を、置き換えと字の間の調整をして順に渡す（始まりの byte, フォント, 字の番号, 送り幅）。false が返れば終わる
-    pub(crate) fn each(&self, font: usize, text: &str, spacing: Spacing, mut f: impl FnMut(usize, usize, usize, i32) -> bool) {
-        let web = &self.fonts[font].web;
-        let px = self.fonts[font].px as u32;
-        let mut run: Vec<(usize, usize, usize, i32)> = Vec::with_capacity(text.len());
+    // text の字を、形を選び、置き換えと字の間の調整をして並べる（書いてある順）
+    pub(crate) fn place(&self, font: usize, text: &str, spacing: Spacing) -> Vec<Placed> {
+        let complex = script::complex(text);
+        let letters = if complex { script::letters(text) } else { Vec::new() };
+        let mut run: Vec<Placed> = Vec::with_capacity(text.len());
         let mut items: Vec<Item> = Vec::new();
         // 同じフォントの続きごとに調整する（空白で切る。行の折り返しで並びが変わらないように）
-        let mut shape = |part: &mut [(usize, usize, usize, i32)]| {
-            let Some(link) = part.first().map(|g| g.2 >> 16) else { return };
-            let Some(e) = web.shapes.get(link).copied().flatten().map(|s| &self.shapes[s as usize]) else { return };
+        let mut shape = |run: &mut [Placed], from: usize| {
+            let Some(&Placed { font, index, .. }) = run.get(from) else { return };
+            let (link, px) = (index >> 16, self.fonts[font].px as u32);
+            let Some(e) = self.fonts[font].web.shapes.get(link).copied().flatten().map(|s| &self.shapes[s as usize]) else { return };
             let s = &self.outlines[e.outline.0 as usize];
             items.clear();
-            items.extend(part.iter().map(|g| Item { gid: g.2 as u16, changed: false, count: 1, kern: 0 }));
-            e.shape.run(s.data(), &mut items, spacing.letter != 0);
-            for (g, i) in part.iter_mut().zip(&items) {
-                g.2 = key(link, i.gid);
+            items.extend(run[from..].iter().map(|g| Item { gid: g.index as u16, changed: false, count: 1, kern: 0, on: None }));
+            e.shape.run(s.data(), &mut items, spacing.letter != 0, complex);
+            for (g, i) in run[from..].iter_mut().zip(&items) {
+                g.index = key(link, i.gid);
                 if i.count == 0 {
-                    g.3 = JOINED;
+                    g.advance = JOINED;
                 } else if i.changed || i.kern != 0 {
                     // 字の間の調整は、送り幅に足してから画素に丸める
-                    g.3 = step_units(s.advance_at(i.gid, &e.coords) as i32 + i.kern, px, s.upem) + spacing.letter;
+                    g.advance = step_units(s.advance_at(i.gid, &e.coords) as i32 + i.kern, px, s.upem) + spacing.letter;
                 }
+                g.on = i.on.map(|(base, dx, dy)| (from + base, px_units(dx, px, s.upem), px_units(dy, px, s.upem)));
             }
         };
         let mut from = 0;
-        for (at, c) in text.char_indices() {
-            let (found, index, advance) = self.find(font, c);
-            let own = found == font && index < BLANK && !matches!(c, ' ' | '\u{a0}');
-            if from < run.len() && !(own && index >> 16 == run[from].2 >> 16) {
-                shape(&mut run[from..]);
+        for (i, (at, c)) in text.char_indices().enumerate() {
+            let letter = letters.get(i);
+            if letter.is_some_and(|l| l.joined) {
+                continue;
+            }
+            let emoji = letter.filter(|l| l.emoji).and_then(|_| self.find_emoji(font, c));
+            let (found, index, advance) = emoji.unwrap_or_else(|| match letter {
+                // 選んだ形がなければ、もとの字を使う
+                Some(l) if l.c != c => {
+                    let (plain, picked) = (self.find(font, c), self.find(font, l.c));
+                    if picked.0 == plain.0 && picked.1 & 0xFFFF != 0 { picked } else { plain }
+                }
+                _ => self.find(font, c),
+            });
+            let own = index < BLANK && !matches!(c, ' ' | '\u{a0}');
+            if from < run.len() && !(own && found == run[from].font && index >> 16 == run[from].index >> 16) {
+                shape(&mut run, from);
                 from = run.len();
             }
-            run.push((at, found, index, advance + spacing.after(c)));
+            run.push(Placed { at, font: found, index, advance: advance + spacing.after(c), on: None });
             if !own {
                 from = run.len();
             }
         }
-        shape(&mut run[from..]);
-        for (at, font, index, advance) in run {
-            if advance != JOINED && !f(at, font, index, advance) {
-                return;
+        shape(&mut run, from);
+        // まとめた字を除く。印が付く字の番号も詰める
+        let mut out: Vec<Placed> = Vec::with_capacity(run.len());
+        let mut moved: Vec<usize> = Vec::with_capacity(run.len());
+        for mut p in run {
+            moved.push(out.len());
+            if p.advance == JOINED {
+                continue;
             }
+            if complex && matches!(text[p.at..].chars().next(), Some('\u{200d}' | '\u{fe0f}')) {
+                // まとまらなかったつなぎは描かない
+                (p.index, p.advance) = (BLANK, 0);
+            }
+            p.on = p.on.map(|(base, dx, dy)| (moved[base], dx, dy));
+            out.push(p);
         }
+        out
     }
 
     /// 内蔵のフォントから引かず、font 自身（Web フォントなど）が c の字を持つか
@@ -387,9 +484,16 @@ impl Fonts {
         if instance.fallback.is_none() {
             return Some((font, c as usize, system::advance(instance, c)));
         }
+        if instance.fallback.is_none()
+            && script::emoji_look(c)
+            && let Some(found) = self.find_emoji(font, c)
+        {
+            return Some(found);
+        }
         let cp = c as u32;
         for (k, link) in web.links.iter().enumerate() {
-            if !Web::covers(link, cp) {
+            // 記号として出す字は、絵文字のフォントより後の、記号のフォントから引く
+            if !Web::covers(link, cp) || link.outline.is_some() && link.outline == self.extras[EMOJI] {
                 continue;
             }
             match link.outline {
@@ -458,6 +562,28 @@ impl Fonts {
         self.cache_glyph(font, index, cached);
     }
 
+    // 字を描く。色のついた字は、層を奥から重ねる
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_glyph(&mut self, target: &mut Target, clip: Rect, font: usize, index: usize, pen: i32, y: i32, color: u32) {
+        let link = index >> 16;
+        let sfnt = |fonts: &Fonts| Some(fonts.fonts[font].web.links.get(link)?.outline?.0 as usize);
+        if index < BLANK
+            && let Some(o) = sfnt(self)
+            && let Some(table) = self.outlines[o].color
+            && let Some((first, n)) = table.layers(self.outlines[o].data(), index as u16)
+        {
+            for i in first..first + n {
+                let Some((gid, own)) = table.layer(self.outlines[o].data(), i) else { break };
+                self.make_web(font, key(link, gid));
+                let color = own.filter(|_| !self.flat).unwrap_or(0xFF00_0000 | color);
+                self.draw_web(target, clip, font, key(link, gid), pen, y, color, color >> 24);
+            }
+            return;
+        }
+        self.make_web(font, index);
+        self.draw_web(target, clip, font, index, pen, y, color, 255);
+    }
+
     pub(crate) fn picture(&self, font: usize, index: usize) -> Option<Glyph<'_>> {
         let c = self.fonts[font].web.cache.get(index).filter(|c| c.width > 0)?;
         Some(Glyph { left: c.left, top: c.top, width: c.width, data: &c.data })
@@ -494,7 +620,8 @@ impl Fonts {
     }
 
     // 覚えた字を絵にして描く。clip は target に収まっていること
-    pub(crate) fn draw_web(&self, target: &mut Target, clip: Rect, font: usize, index: usize, pen: i32, y: i32, color: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_web(&self, target: &mut Target, clip: Rect, font: usize, index: usize, pen: i32, y: i32, color: u32, alpha: u32) {
         let Some(c) = self.fonts[font].web.cache.get(index) else { return };
         let x0 = (pen.saturating_add(32) >> 6).saturating_add(c.left) as i64;
         let y0 = y.saturating_sub(c.top) as i64;
@@ -514,7 +641,8 @@ impl Fonts {
             };
             // (色 × a + 下の色 × (255 - a) + 127) / 255 を、赤と青はまとめて計算する。分岐しないので、まとめて計算できる
             for (under, &a) in under.iter_mut().zip(row) {
-                let (a, rest) = (a as u32, 255 - a as u32);
+                let a = (a as u32 * (alpha * 257 + 1)) >> 16;
+                let rest = 255 - a;
                 let rb = ink_rb * a + (*under & 0xFF_00FF) * rest + 0x7F_007F;
                 let g = ink_g * a + (*under & 0xFF00) * rest + 0x7F00;
                 let rb = (rb + 0x01_0001 + (rb >> 8 & 0xFF_00FF)) >> 8 & 0xFF_00FF;
@@ -548,7 +676,7 @@ impl Fonts {
 
     /// 読み込んだフォントの中身を捨てる（番号は残り、字はなくなる。Web フォントを読み込んだページを離れるとき）
     pub fn release_outline(&mut self, id: OutlineId) {
-        if self.builtin.contains(&Some(id)) {
+        if self.builtin.contains(&Some(id)) || self.extras.contains(&Some(id)) {
             return;
         }
         if let Some(s) = self.outlines.get_mut(id.0 as usize) {
@@ -557,8 +685,6 @@ impl Fonts {
         for e in self.shapes.iter_mut().filter(|e| e.outline == id) {
             e.shape = Shape::default();
         }
-        for f in self.fonts.iter_mut() {
-            f.web.seen.get_mut().clear();
-        }
+        self.forget_found();
     }
 }

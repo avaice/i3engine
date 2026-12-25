@@ -112,7 +112,9 @@ impl svg::Type for Letters<'_> {
         // 黒い面に白で描いて、明るさを濃さにする
         let mut pixels = vec![0u32; width * height];
         let clip = Bounds { x0: 0, y0: 0, x1: width as i32, y1: height as i32 };
+        self.faces.fonts.set_flat(true);
         draw_text(self.faces, &mut pixels, (width, height), clip, x as i64, y as i64, spec, 0xFF_FFFF, text);
+        self.faces.fonts.set_flat(false);
         for (o, p) in out.iter_mut().zip(&pixels) {
             *o = (p >> 8) as u8;
         }

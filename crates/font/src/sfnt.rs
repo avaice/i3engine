@@ -3,6 +3,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::color::Color;
 use crate::cff::{Cff, Seg};
 use crate::{Slant, inflate};
 use crate::shape::{Shape, Tables};
@@ -66,6 +67,8 @@ pub struct Sfnt {
     hmtx: Table,
     layout: Tables,
     cmap: Cmap,
+    /// 色のついた字
+    pub color: Option<Color>,
     pub glyphs: usize,
     hmetrics: usize,
     pub upem: u32,
@@ -292,6 +295,8 @@ impl Sfnt {
         let cmap = Self::pick_cmap(&data, find(b"cmap"));
         let var = Var::open(&data, find);
         let layout = Tables { gsub: find(b"GSUB"), gpos: find(b"GPOS"), gdef: find(b"GDEF"), kern: find(b"kern") };
+        // 版 1 も、先頭は版 0 と同じ並び
+        let color = find(b"COLR").zip(find(b"CPAL")).map(|(colr, cpal)| Color { colr, cpal });
         Some(Sfnt {
             glyf,
             loca,
@@ -300,6 +305,7 @@ impl Sfnt {
             hmtx,
             layout,
             cmap,
+            color,
             glyphs,
             hmetrics,
             upem,
