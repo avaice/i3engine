@@ -53,8 +53,10 @@ struct Socket {
     at: usize,
     /// 分けて届いている途中の 1 通（文字か、中身）
     partial: Option<(bool, Vec<u8>)>,
-    /// close を送った
+    /// close を渡した
     closing: bool,
+    /// close を渡したか、そのあと最後に送るのが進んだ時刻
+    moved: f64,
     /// 渡して、まだ送られていないもの（全体の長さ、そのうちのページの中身の長さ）
     queue: VecDeque<(usize, usize)>,
     /// queue の全体の長さ
@@ -428,6 +430,9 @@ fn pong(vm: &Vm, id: u32) {
 pub fn sent(vm: &mut Vm, id: u32, mut n: usize) {
     let Some(socket) = find(vm, id) else { return };
     socket.unsent = socket.unsent.saturating_sub(n);
+    if socket.closing {
+        socket.moved = page(vm).embedder.now();
+    }
     socket.ponging = socket.ponging.saturating_sub(n);
     while let Some((left, _)) = socket.queue.front_mut() {
         if *left > n {
@@ -487,7 +492,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let refused = security::check(&client, Kind::Connect, None, false, &url, false).err();
     let busy = connecting(vm, &url);
     let p = page(vm);
-    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, queue: VecDeque::new(), unsent: 0, ponging: 0, pong: None, full: false });
+    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, moved: 0.0, queue: VecDeque::new(), unsent: 0, ponging: 0, pong: None, full: false });
     let why = match refused {
         None if busy || p.embedder.socket_open(id, &url, &client) => return Ok(Value::TRUE),
         why => why.unwrap_or(UNAVAILABLE),
@@ -534,17 +539,23 @@ fn close(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     if !socket.closing {
         send_frame(vm, id, CLOSE, &close_body(code, &reason), 0);
-        socket.closing = true;
+        (socket.closing, socket.moved) = (true, page(vm).embedder.now());
     }
     Ok(Value::TRUE)
 }
 
-/// N.socketDrop(id): 相手が close に答えない
+/// N.socketDrop(id, wait): 送るのが wait ミリ秒進まず、相手も close に答えなければ切る → まだなら、残りの時間
 fn drop_socket(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
+    let wait = vm.to_number(arg(args, 1))?;
+    let Some(socket) = find(vm, id) else { return Ok(Value::smi(0)) };
+    let left = socket.moved + wait - page(vm).embedder.now();
+    if left > 0.0 {
+        return Ok(Value::smi(left as i32 + 1));
+    }
     page(vm).embedder.socket_close(id);
     finish(vm, id, ABNORMAL, "", false, false);
-    Ok(Value::UNDEFINED)
+    Ok(Value::smi(0))
 }
 
 /// N.socketBuffered(id) → まだ送られていないページの中身の長さ
@@ -565,7 +576,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "socketOpen", 3, open);
     builtins::method(vm, n, "socketSend", 3, send_message);
     builtins::method(vm, n, "socketClose", 3, close);
-    builtins::method(vm, n, "socketDrop", 1, drop_socket);
+    builtins::method(vm, n, "socketDrop", 2, drop_socket);
     builtins::method(vm, n, "socketBuffered", 1, buffered);
 }
 

@@ -3,7 +3,8 @@
   const kWS = Symbol('ws');
   const open = new Map(); // 番号 → WebSocket（つながっている間は GC されない）
   let seq = 0;
-  const CLOSE_WAIT = 10000; // 相手が close に答えるのを待つ時間
+  const CLOSE_WAIT = 10000; // close を呼んだあと、送るのが進まず、相手も答えないのを待つ時間
+  const drop = (s) => { const left = N.socketDrop(s.id, CLOSE_WAIT); if (left > 0) s.timer = setTimeout(drop, left, s); };
   const toURL = (url) => {
     const h = N.urlParse(url, N.urlParse(curURL()));
     const u = h === undefined ? null : new URL(h);
@@ -50,7 +51,7 @@
       const closing = N.socketClose(s.id, code, reason === undefined ? '' : String(reason));
       if (s.state >= 2) return;
       s.state = 2;
-      if (closing) s.timer = setTimeout(() => N.socketDrop(s.id), CLOSE_WAIT);
+      if (closing) s.timer = setTimeout(drop, CLOSE_WAIT, s);
       else task(() => closed(this, 1006, '', false, true));
     }
     send(data) {
