@@ -78,10 +78,11 @@ pub(super) fn spread_out(items: &[SzItem], bands: &[Band], left: &Cell<usize>) -
     if items.iter().all(|it| it.room == 0) {
         return items.to_vec();
     }
-    let cost = items.iter().filter(|it| it.room > 0).fold(0usize, |sum, it| sum.saturating_add((it.room + 1).saturating_sub(it.span) * (it.span + 8)));
+    let cost = items.iter().filter(|it| it.room > 0).fold(0u64, |sum, it| sum.saturating_add((it.room + 1).saturating_sub(it.span) as u64 * (it.span + 8) as u64));
     let most = left.get().min(MAX_SPREAD_ONCE);
-    let step = cost / (most + 1) + 1;
-    left.set(left.get().saturating_sub(cost / step));
+    // 32 ビットでも、延べ数と間隔があふれないようにする
+    let step = (cost / (most as u64 + 1)).saturating_add(1);
+    left.set(left.get().saturating_sub((cost / step) as usize));
     let open = Open::new(bands.iter().map(|b| b.collapsed));
     let mut out = Vec::with_capacity(items.len());
     for it in items {
@@ -91,7 +92,7 @@ pub(super) fn spread_out(items: &[SzItem], bands: &[Band], left: &Cell<usize>) -
         }
         let starts = open.starts(it.start, it.room, it.span);
         let last = starts.len().saturating_sub(1);
-        out.extend(starts.iter().enumerate().filter(|&(i, _)| i % step == 0 || i == last).map(|(_, &start)| SzItem { start, room: 0, ..*it }));
+        out.extend(starts.iter().enumerate().filter(|&(i, _)| i as u64 % step == 0 || i == last).map(|(_, &start)| SzItem { start, room: 0, ..*it }));
     }
     out
 }

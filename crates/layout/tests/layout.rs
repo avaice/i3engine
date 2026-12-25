@@ -2280,6 +2280,11 @@ fn grid_lanes_with_many_items_and_tracks() {
     many("grid-template-columns: repeat(1000, auto)", 1_000, items(8, &|i| format!("grid-column: span {}", 496 + i)));
     many("grid-template-columns: repeat(1000, 1px); grid-lanes-pack: dense", 100, items(130, &|_| "grid-column: span 501".into()));
     many("grid-template-rows: repeat(1000, 1px); width: min-content; grid-lanes-pack: dense", 50, items(130, &|_| "grid-row: span 501".into()));
+    // 使いきったあとに、延べ数の大きい親の行を決める
+    let subs = format!("<div class=s>{}</div>", items(1000, &|i| format!("grid-row: span {}", i + 1))).repeat(40);
+    let started = std::time::Instant::now();
+    lay(&format!("<div id=g>{subs}</div>"), "#g { display: grid; grid-template-rows: repeat(1000, auto) } .s { display: grid-lanes; grid-row: 1 / span 1000; grid-template-rows: subgrid } i { height: 4px }");
+    eprintln!("40 * subgrid: {:?}", started.elapsed());
     let sub = "<div style='display:grid-lanes;grid-row:1 / span 1000;grid-template-rows:subgrid'><i></i></div>".repeat(1000);
     lay(&format!("<div style='display:grid'>{sub}</div>"), "");
 }
