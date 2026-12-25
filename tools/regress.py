@@ -15,6 +15,14 @@ SUITES = {  # クレート、結果、悪くなったものの行
     "test262": ("i3engine-js", "tests/test262/results.txt", re.compile(r"^REGRESSED (\S+) ")),
 }
 RETRIES = 2  # 時間切れなど、たまに落ちるものを除く
+# 確かめて、項目の数が変わってよいとしたテストと、変更後の項目の数。全項目が合格のときだけ認める。
+# main に入ったら、次の変更で消す
+RECOUNTED = {
+    "wpt": {
+        # 縦書きが効くと、作られる項目が減る
+        "css/css-text/text-spacing-trim/text-spacing-trim-combinations-001.html?class=vrl&test=MO:FH": 30,
+    },
+}
 MANY = 500  # これより多ければ、流し直さない
 
 
@@ -37,6 +45,13 @@ def record(suite, tree, output):
     shutil.copy(tree / "crates" / crate / results, output)
 
 
+def recounted(suite, text):
+    """悪くなったものの行が、RECOUNTED で認めたものか"""
+    match = re.match(r"^  - (\S+) OK \d+ -> OK (\d+)/(\d+)$", text)
+    want = match and RECOUNTED.get(suite, {}).get(match[1])
+    return bool(want) and int(match[2]) == int(match[3]) == want
+
+
 def compare(suite, before):
     crate, results, line = SUITES[suite]
     shutil.copy(before, ROOT / "crates" / crate / results)
@@ -48,14 +63,21 @@ def compare(suite, before):
             print(text)
         if not code:
             return
-        found = [match[1] for match in map(line.match, text.splitlines()) if match]
-        if code != 1 or not found:
+        lines = [one for one in text.splitlines() if line.match(one)]
+        if code != 1 or not lines:
             sys.exit(f"{suite}: {code} で終わりました\n{text if attempt else ''}")
+        for one in lines:
+            if recounted(suite, one):
+                print(f"項目の数が変わることを確かめたもの:{one[3:]}")
+        lines = [one for one in lines if not recounted(suite, one)]
+        found = [line.match(one)[1] for one in lines]
+        if not found:
+            return
         worse = found
         if len(worse) > MANY:
             break
         print(f"悪くなったもの: {len(worse)} 件", flush=True)
-    print(*(text for text in text.splitlines() if line.match(text)), sep="\n")
+    print(*lines, sep="\n")
     print(f"::error::{suite}: {len(worse)} 件が、変更前より悪くなりました")
     sys.exit(1)
 
