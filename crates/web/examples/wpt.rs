@@ -950,6 +950,9 @@ impl web::Embedder for Host {
     fn computed_style(&mut self, doc: &engine::Document, node: engine::NodeId, pseudo: &str, name: &str) -> String {
         self.lay().computed(doc, node, pseudo, name)
     }
+    fn css_zoom(&mut self, doc: &engine::Document, node: engine::NodeId) -> f64 {
+        self.lay().css_zoom(doc, node)
+    }
     fn scroll_position(&mut self, doc: &engine::Document, node: Option<engine::NodeId>) -> (f64, f64) {
         self.lay().scroll_position(doc, node)
     }

@@ -293,7 +293,8 @@ pub(crate) fn point_in(vm: &Vm, el: NodeId, x: f64, y: f64) -> Option<(f64, f64)
         Some(h) => unplace(&h, x, y)?,
         None => (x, y),
     };
-    Some((x - b.x - b.border_left, y - b.y - b.border_top))
+    let zoom = zoom_of(vm, n);
+    Some(((x - b.x - b.border_left) / zoom, (y - b.y - b.border_top) / zoom))
 }
 
 fn check_visibility(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
@@ -380,24 +381,36 @@ fn offset_pos(vm: &Vm, el: NodeId) -> (f64, f64) {
     }
 }
 
+/// 祖先の分も掛けた zoom。offset* や scroll* は、これで割った値になる
+fn zoom_of(vm: &Vm, el: NodeId) -> f64 {
+    let p = page(vm);
+    p.embedder.css_zoom(&p.doc, el)
+}
+
+fn current_css_zoom(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
+    let el = this_element(vm, this)?;
+    let v = if layout(vm, el).is_some() { zoom_of(vm, el) } else { 1.0 };
+    Ok(vm.number(v))
+}
+
 fn offset_left(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(offset_pos(vm, el).0))
+    Ok(int(offset_pos(vm, el).0 / zoom_of(vm, el)))
 }
 
 fn offset_top(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(offset_pos(vm, el).1))
+    Ok(int(offset_pos(vm, el).1 / zoom_of(vm, el)))
 }
 
 fn offset_width(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.width)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.width) / zoom_of(vm, el)))
 }
 
 fn offset_height(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.height)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.height) / zoom_of(vm, el)))
 }
 
 // ---- client* ----
@@ -408,12 +421,12 @@ fn is_viewport_element(vm: &Vm, el: NodeId) -> bool {
 
 fn client_top(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.border_top)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.border_top) / zoom_of(vm, el)))
 }
 
 fn client_left(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.border_left)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.border_left) / zoom_of(vm, el)))
 }
 
 fn client_width(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
@@ -421,7 +434,7 @@ fn client_width(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     if is_viewport_element(vm, el) {
         return Ok(int(viewport(vm).0));
     }
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.client_width)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.client_width) / zoom_of(vm, el)))
 }
 
 fn client_height(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
@@ -429,21 +442,21 @@ fn client_height(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     if is_viewport_element(vm, el) {
         return Ok(int(viewport(vm).1));
     }
-    Ok(int(layout(vm, el).map_or(0.0, |b| b.client_height)))
+    Ok(int(layout(vm, el).map_or(0.0, |b| b.client_height) / zoom_of(vm, el)))
 }
 
 // ---- scroll* ----
 
 fn scroll_width(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    let w = layout(vm, el).map_or(0.0, |b| b.scroll_width);
+    let w = layout(vm, el).map_or(0.0, |b| b.scroll_width) / zoom_of(vm, el);
     let w = if is_viewport_element(vm, el) { w.max(viewport(vm).0) } else { w };
     Ok(int(w))
 }
 
 fn scroll_height(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    let h = layout(vm, el).map_or(0.0, |b| b.scroll_height);
+    let h = layout(vm, el).map_or(0.0, |b| b.scroll_height) / zoom_of(vm, el);
     let h = if is_viewport_element(vm, el) { h.max(viewport(vm).1) } else { h };
     Ok(int(h))
 }
@@ -456,20 +469,22 @@ fn scroll_of(vm: &Vm, el: NodeId) -> (f64, f64) {
     if layout(vm, el).is_none() {
         return (0.0, 0.0);
     }
+    let zoom = zoom_of(vm, el);
     let p = page(vm);
-    p.embedder.scroll_position(&p.doc, Some(el))
+    let (x, y) = p.embedder.scroll_position(&p.doc, Some(el));
+    (x / zoom, y / zoom)
 }
 
 fn scroll_el(vm: &Vm, el: NodeId, x: f64, y: f64, smooth: bool) {
-    let target = if is_viewport_element(vm, el) {
-        None
+    let (target, zoom) = if is_viewport_element(vm, el) {
+        (None, 1.0)
     } else if layout(vm, el).is_some() {
-        Some(el)
+        (Some(el), zoom_of(vm, el))
     } else {
         return;
     };
     let p = page(vm);
-    p.embedder.scroll_to(&p.doc, target, x, y, smooth);
+    p.embedder.scroll_to(&p.doc, target, x * zoom, y * zoom, smooth);
 }
 
 fn scroll_top(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
@@ -846,6 +861,7 @@ pub(crate) fn init(vm: &mut Vm) {
     accessor(vm, el, "clientLeft", Some(client_left), None);
     accessor(vm, el, "clientWidth", Some(client_width), None);
     accessor(vm, el, "clientHeight", Some(client_height), None);
+    accessor(vm, el, "currentCSSZoom", Some(current_css_zoom), None);
     accessor(vm, el, "scrollWidth", Some(scroll_width), None);
     accessor(vm, el, "scrollHeight", Some(scroll_height), None);
     accessor(vm, el, "scrollTop", Some(scroll_top), Some(set_scroll_top));

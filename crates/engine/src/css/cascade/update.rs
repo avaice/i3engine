@@ -755,6 +755,7 @@ impl<'a> Cascade<'a> {
         let up = self.update_styles(styles, doc, states, changes);
         styles.arrive();
         styles.mark_pseudo();
+        styles.apply_zoom();
         up
     }
 

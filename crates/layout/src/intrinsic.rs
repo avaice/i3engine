@@ -180,6 +180,12 @@ impl<'a> Lay<'a> {
             };
             n = doc.flat_next_sibling(node);
             let cur = stack.last().map(|e| e.2).unwrap_or(root);
+            if let Some(r) = stack.last().and_then(|e| self.ruby_at(e.0, node)) {
+                let w = self.ruby_width(&r);
+                acc.atom(w, w);
+                n = doc.flat_next_sibling(r.text);
+                continue;
+            }
             match doc.kind(node) {
                 NodeKind::Text => {
                     self.measure_text(&mut acc, doc.text(node), cur);
@@ -206,12 +212,12 @@ impl<'a> Lay<'a> {
                 }
             }
             let floated = st.boxs.float != engine::css::Float::None;
-            if repl.is_none() && !floated && matches!(d, Display::Inline | Display::Contents) && !self.is_legend(node) {
+            if repl.is_none() && !floated && (d.is_inline() || d == Display::Contents) && !self.is_legend(node) {
                 let sz = st.size;
                 let side = |s: &Self, i: usize| {
                     s.abs_len(sz.padding[i]).unwrap_or(0).max(0) + s.px(st.border.width[i]) + s.abs_len(sz.margin[i]).unwrap_or(0)
                 };
-                let (left, right) = if d == Display::Inline { (side(self, 3), side(self, 1)) } else { (0, 0) };
+                let (left, right) = if d.is_inline() { (side(self, 3), side(self, 1)) } else { (0, 0) };
                 acc.line = acc.line.saturating_add(left);
                 acc.word = acc.word.saturating_add(left);
                 let ts = self.ts(st);
@@ -237,7 +243,7 @@ impl<'a> Lay<'a> {
             }
             let (a, b) = self.intrinsic_outer(node, st);
             if floated
-                || matches!(d, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+                || d.is_inline() || matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
             {
                 acc.atom(a, b);
             } else {

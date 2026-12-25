@@ -1714,3 +1714,51 @@ fn thumb_over_contents() {
     // 入れ子では、外のつまみが手前
     assert_eq!(order(".c { position: relative } .s .s { height: 200px }", "<div class=s><div class=s><div class=c></div></div></div>"), "ctt");
 }
+
+#[test]
+fn closed_details_show_only_the_summary() {
+    let dl = lay("<details>aa<p>bb</p><summary>cc</summary>dd</details>ee", "");
+    for s in ["aa", "bb", "dd"] {
+        assert!(texts(&dl, s).is_empty(), "{s}");
+    }
+    // 開閉の印は summary の中に入り、続きは summary のすぐ下に並ぶ
+    assert_eq!(texts(&dl, "\u{25B6}").len(), 1);
+    assert_eq!(text(&dl, "ee"), (0, text(&dl, "cc").1 + 16));
+    let dl = lay("<details open><summary>cc</summary>dd</details>", "");
+    assert_eq!(text(&dl, "dd"), (0, text(&dl, "cc").1 + 16));
+}
+
+#[test]
+fn ruby_text_goes_above_its_base() {
+    let css = "rt { font-size: 8px; line-height: 1 } body { width: 80px; line-height: 32px }";
+    let dl = lay("<p>あ<ruby>漢<rp>(</rp><rt>かんじ</rt><rp>)</rp>字<rt>x</rt></ruby>う</p>", &format!("{css} p {{ margin: 0 }}"));
+    // かんじ（24px）は漢（16px）より広いので、下の字を真ん中に置く
+    assert_eq!(text(&dl, "かんじ").0, 16);
+    assert_eq!(text(&dl, "漢").0, 20);
+    assert_eq!(text(&dl, "字").0, 40);
+    assert_eq!(text(&dl, "x").0, 46);
+    assert_eq!(text(&dl, "う").0, 56);
+    let base = text(&dl, "あ").1;
+    assert_eq!((text(&dl, "漢").1, text(&dl, "う").1), (base, base));
+    assert!(text(&dl, "かんじ").1 <= base - 12);
+    assert!(texts(&dl, "(").is_empty());
+    // 行間が狭いときは、行を広げてルビを入れる
+    let dl = lay("<div>あ<ruby>漢<rt>か</rt></ruby></div>", "rt { font-size: 8px; line-height: 1 }");
+    assert_eq!(text(&dl, "あ").1, text(&dl, "漢").1);
+    // 句点は、手前のルビと離して行頭に送らない
+    let dl = lay("<div>ああああ<ruby>漢<rt>か</rt></ruby>。</div>", css);
+    assert_eq!((text(&dl, "漢").0, text(&dl, "。").0), (0, 16));
+    // 狭い注釈は、字の間を空けて広げる
+    let dl = lay("<ruby>漢字漢<rt>かん</rt></ruby>", css);
+    assert_eq!((text(&dl, "か").0, text(&dl, "ん").0), (8, 32));
+}
+
+#[test]
+fn zoom_scales_lengths_but_not_viewport_percentages() {
+    let css = "body { margin: 0 } div { height: 10px } #a { zoom: 2; width: 30px; background: red } #b { zoom: 50%; width: 40px; background: blue } #c { width: 50%; background: lime }";
+    let dl = lay("<div id=a><div id=b></div></div><div style='zoom: 3'><div id=c></div></div>", css);
+    let size = |c: u32| rects(&dl, c).first().map(|r| (r.w, r.h));
+    assert_eq!(size(0xFFFF_0000), Some((60, 20)));
+    assert_eq!(size(0xFF00_00FF), Some((40, 10)));
+    assert_eq!(size(0xFF00_FF00).map(|s| s.1), Some(30));
+}

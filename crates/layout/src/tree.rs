@@ -3,7 +3,7 @@ use alloc::string::String;
 use core::ops::Deref;
 
 use engine::css::{Pseudo, Style, Styles};
-use engine::{Atom, Document, Namespace, NodeId, NodeKind};
+use engine::{Atom, Document, Namespace, NodeId, NodeKind, names};
 
 use crate::counter::{Counters, Run};
 
@@ -164,12 +164,24 @@ impl<'a> Tree<'a> {
         self.doc.flat_parent(n)
     }
 
+    /// 閉じた <details> か（最初の <summary> だけを並べる）
+    fn is_closed(&self, n: NodeId) -> bool {
+        self.doc.is_html(n, names::DETAILS) && self.doc.attr(n, names::OPEN).is_none()
+    }
+
+    fn doc_first_child(&self, n: NodeId) -> Option<NodeId> {
+        if self.is_closed(n) {
+            return self.doc.children(n).find(|&c| self.doc.is_html(c, names::SUMMARY));
+        }
+        self.doc.flat_first_child(n)
+    }
+
     pub fn flat_first_child(&self, n: NodeId) -> Option<NodeId> {
         if is_generated(n) {
             let (host, which, item) = parts(n);
             return (item == 0 && !self.counters.runs(host, which).is_empty()).then(|| item_of(n, 1));
         }
-        self.pseudo(n, Pseudo::Before).or_else(|| self.lettered(self.doc.flat_first_child(n))).or_else(|| self.pseudo(n, Pseudo::After))
+        self.pseudo(n, Pseudo::Before).or_else(|| self.lettered(self.doc_first_child(n))).or_else(|| self.pseudo(n, Pseudo::After))
     }
 
     pub fn flat_next_sibling(&self, n: NodeId) -> Option<NodeId> {
@@ -178,11 +190,12 @@ impl<'a> Tree<'a> {
             return match which {
                 _ if item > 0 => (item < self.counters.runs(host, which).len()).then(|| item_of(box_of(host, which), item + 1)),
                 Pseudo::FirstLetter => self.counters.lettered(host),
-                Pseudo::Before => self.lettered(self.doc.flat_first_child(host)).or_else(|| self.pseudo(host, Pseudo::After)),
+                Pseudo::Before => self.lettered(self.doc_first_child(host)).or_else(|| self.pseudo(host, Pseudo::After)),
                 _ => None,
             };
         }
-        self.lettered(self.doc.flat_next_sibling(n)).or_else(|| self.pseudo(self.doc.flat_parent(n)?, Pseudo::After))
+        let next = self.doc.flat_next_sibling(n).filter(|_| !self.doc.flat_parent(n).is_some_and(|p| self.is_closed(p)));
+        self.lettered(next).or_else(|| self.pseudo(self.doc.flat_parent(n)?, Pseudo::After))
     }
 
     pub fn flat_children(self, n: NodeId) -> impl Iterator<Item = NodeId> + use<'a> {
@@ -210,11 +223,20 @@ impl<'a> TreeStyles<'a> {
     #[inline]
     pub fn get(&self, n: NodeId) -> Option<Style<'a>> {
         if !is_generated(n) {
-            return self.0.get(n);
+            return self.0.used(n);
         }
         let (host, which, item) = parts(n);
-        let st = self.0.pseudo(host, which)?;
+        let st = self.0.used_pseudo(host, which)?;
         Some(if item == 0 { st } else { self.0.anonymous(st) })
+    }
+
+    /// zoom で伸ばしていないスタイル。svg の中身は、絵にしてからまとめて伸ばす
+    pub fn plain(&self, n: NodeId) -> Option<Style<'a>> {
+        self.0.get(n)
+    }
+
+    pub fn zoom(&self, n: NodeId) -> i32 {
+        self.0.zoom(NodeId::from_index(host_of(n.index() as u32) as usize))
     }
 
     pub fn string(&self, id: u32) -> &'a str {
@@ -222,7 +244,7 @@ impl<'a> TreeStyles<'a> {
     }
 
     pub fn pseudo(&self, n: NodeId, which: Pseudo) -> Option<Style<'a>> {
-        if is_generated(n) { None } else { self.0.pseudo(n, which) }
+        if is_generated(n) { None } else { self.0.used_pseudo(n, which) }
     }
 }
 

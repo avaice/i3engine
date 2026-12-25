@@ -328,7 +328,15 @@ keywords!(Display {
     TableColumnGroup = k::TABLE_COLUMN_GROUP,
     TableColumn = k::TABLE_COLUMN,
     TableCaption = k::TABLE_CAPTION,
+    Ruby = k::RUBY,
+    RubyText = k::RUBY_TEXT,
 });
+impl Display {
+    /// 行内の箱（中身が親の行に続く）か
+    pub fn is_inline(self) -> bool {
+        matches!(self, Display::Inline | Display::Ruby | Display::RubyText)
+    }
+}
 keywords!(Position {
     Static = k::STATIC,
     Relative = k::RELATIVE,
@@ -889,6 +897,8 @@ pub struct TextStyle {
     pub image_rendering: ImageRendering,
     /// block-ellipsis。0 は no-ellipsis、1 は ellipsis、2 以上は文字列（番号 - 2 を `Styles::string` で引く）
     pub block_ellipsis: u32,
+    /// 祖先の分も掛けた zoom（16.16）
+    pub(crate) zoom: i32,
     /// カスタムプロパティの組
     pub(crate) custom: u32,
 }
@@ -967,6 +977,8 @@ pub struct BoxStyle {
     pub isolation: Isolation,
     pub mix_blend_mode: Blend,
     pub appearance: Appearance,
+    /// 16.16
+    pub zoom: i32,
     // 線の色が currentcolor のまま（color が決まってから埋める）
     pub(crate) decoration_current: bool,
 }
@@ -1362,6 +1374,7 @@ impl TextStyle {
             dominant_baseline: DominantBaseline::Auto,
             image_rendering: ImageRendering::Auto,
             block_ellipsis: 0,
+            zoom: ONE,
             custom: 0,
         }
     }
@@ -1407,6 +1420,7 @@ impl BoxStyle {
             isolation: Isolation::Auto,
             mix_blend_mode: Blend::Normal,
             appearance: Appearance::None,
+            zoom: ONE,
             decoration_current: true,
         }
     }

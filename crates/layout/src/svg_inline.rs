@@ -113,7 +113,7 @@ impl<'a> Lay<'a> {
         o.order.push(n);
         let atoms = doc.atoms();
         let tag = atoms.name(doc.tag(n));
-        let st = self.styles.get(n);
+        let st = self.styles.plain(n);
         // 計算済みスタイルがない（display: none の中）要素は、借りたものでなければ描かない
         if st.is_none() && !root && !borrowed && parent.is_some() {
             return;
@@ -350,7 +350,7 @@ impl<'a> Lay<'a> {
             }
             defs.defined.push(id);
             // 継承する値は、借りた先（use）から受けるので、元の親と比べて違うものだけ焼く
-            let parent = doc.parent(target).and_then(|p| self.styles.get(p));
+            let parent = doc.parent(target).and_then(|p| self.styles.plain(p));
             self.svg_write(defs, target, parent, false, true);
         }
     }

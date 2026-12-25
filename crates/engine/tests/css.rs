@@ -1313,6 +1313,8 @@ fn gradients() {
         "linear-gradient(red, blue, 10px)",
         "radial-gradient(circle 10% 20%, red, blue)",
         "radial-gradient(cover, red, blue)",
+        // 色の名前から始まるもの
+        "radial-gradient(red, blue)",
     ];
     let html: String = (0..cases.len()).map(|i| format!("<i id=g{i}></i>")).collect();
     let css: String = cases.iter().enumerate().map(|(i, c)| format!("#g{i} {{ background-image: {c} }}\n")).collect();
@@ -1357,7 +1359,15 @@ fn gradients() {
             stop(0x0000FFFF, pct(50)),
         ]
     );
-    for i in 9..cases.len() {
+    assert_eq!(
+        parts(15),
+        [
+            GradientPart::Radial { circle: false, size: RadialSize::FarthestCorner, at: [Len::Percent(50 * ONE); 2], repeating: false },
+            stop(0xFF0000FF, None),
+            stop(0x0000FFFF, None),
+        ]
+    );
+    for i in 9..15 {
         assert!(parts(i).is_empty(), "{} is invalid", cases[i]);
     }
 }

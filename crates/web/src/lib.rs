@@ -208,6 +208,10 @@ pub trait Embedder {
     fn computed_style(&mut self, _doc: &Document, _node: NodeId, _pseudo: &str, _name: &str) -> alloc::string::String {
         alloc::string::String::new()
     }
+    /// 祖先の分も掛けた CSS の zoom
+    fn css_zoom(&mut self, _doc: &Document, _node: NodeId) -> f64 {
+        1.0
+    }
     /// スクロール位置。None はビューポート（environment の scroll_x / scroll_y と同じ値）
     fn scroll_position(&mut self, _doc: &Document, _node: Option<NodeId>) -> (f64, f64) {
         (0.0, 0.0)

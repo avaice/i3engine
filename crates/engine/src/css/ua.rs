@@ -40,7 +40,8 @@ small { font-size: smaller; }
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
 sub, sup { line-height: normal; font-size: smaller; }
-rt { font-size: 50%; }
+ruby { display: ruby; }
+rt { display: ruby-text; font-size: 50%; line-height: 1; white-space: nowrap; text-emphasis: none; text-align: start; }
 :link { color: #0000ee; }
 :link { text-decoration: underline; cursor: pointer; }
 mark { background: mark; color: marktext; }
@@ -156,7 +157,7 @@ input[type=checkbox i]:disabled, input[type=radio i]:disabled, input[type=range 
 input::placeholder, textarea::placeholder { color: #757575; }
 meter, progress { display: inline-block; box-sizing: border-box; width: 10em; height: 1em; vertical-align: -0.2em; appearance: auto; }
 meter { width: 5em; }
-details > summary:first-of-type { display: list-item; list-style-type: disclosure-closed; }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 details:not([open]) > :not(summary:first-of-type) { display: none; }
 "#;

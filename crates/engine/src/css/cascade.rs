@@ -688,6 +688,9 @@ pub struct Styles {
     /// `Cascade::reveal` で計算した、display: none の中の要素（と擬似要素）のスタイル
     hidden: BTreeMap<(u32, u8), u32>,
     ids: Interner<StyleIds>,
+    /// zoom で伸ばしたスタイルの番号（伸ばす前の番号から引く）と、ids をどこまで見たか
+    zoomed: BTreeMap<u32, u32>,
+    zoom_seen: usize,
     text: Interner<TextStyle>,
     boxs: Interner<BoxStyle>,
     size: Interner<SizeStyle>,
@@ -744,6 +747,8 @@ pub struct Style<'a> {
     pub flex: &'a FlexStyle,
     pub grid: &'a GridStyle,
     pub motion: &'a MotionStyle,
+    /// 祖先の分も掛けた zoom（16.16）。used のスタイルでは、長さはもう伸びている
+    pub zoom: i32,
 }
 
 impl Cascade<'_> {
@@ -800,6 +805,8 @@ impl Styles {
             has_pseudo: Vec::new(),
             hidden: BTreeMap::new(),
             ids: Interner::new(),
+            zoomed: BTreeMap::new(),
+            zoom_seen: 0,
             text: Interner::new(),
             boxs: Interner::new(),
             size: Interner::new(),
@@ -839,6 +846,7 @@ impl Styles {
             flex: &self.flex.items[ids.flex as usize],
             grid: &self.grid.items[ids.grid as usize],
             motion: &self.motion.items[ids.motion as usize],
+            zoom: self.text.items[ids.text as usize].zoom,
         })
     }
 
@@ -852,12 +860,66 @@ impl Styles {
             flex: &self.flex.items[0],
             grid: &self.grid.items[0],
             motion: &self.motion.items[0],
+            zoom: parent.zoom,
         }
     }
 
     /// 要素の計算済みスタイル。要素でないノードと、display: none の中の要素は None
     pub fn get(&self, node: NodeId) -> Option<Style<'_>> {
         self.view(*self.node_style.get(node.index())?)
+    }
+
+    /// 並べるときに使うスタイル。zoom で伸ばした長さが入る
+    pub fn used(&self, node: NodeId) -> Option<Style<'_>> {
+        self.zoomed_view(*self.node_style.get(node.index())?)
+    }
+
+    /// 並べるときに使う、擬似要素のスタイル
+    pub fn used_pseudo(&self, node: NodeId, which: Pseudo) -> Option<Style<'_>> {
+        self.zoomed_view(self.pseudo_id(node, which)?)
+    }
+
+    fn zoomed_view(&self, id: u32) -> Option<Style<'_>> {
+        let st = self.view(id)?;
+        if st.zoom == ONE {
+            return Some(st);
+        }
+        Some(Style { zoom: st.zoom, ..self.view(*self.zoomed.get(&id)?)? })
+    }
+
+    /// 祖先の分も掛けた zoom（16.16）
+    pub fn zoom(&self, node: NodeId) -> i32 {
+        if self.zoomed.is_empty() { ONE } else { self.get(node).map_or(ONE, |s| s.zoom) }
+    }
+
+    /// 新しくできたスタイルのうち、zoom のあるものを伸ばしておく
+    fn apply_zoom(&mut self) {
+        while let Some(&ids) = self.ids.items.get(self.zoom_seen) {
+            let id = self.zoom_seen as u32;
+            self.zoom_seen += 1;
+            let by = self.text.items[ids.text as usize].zoom;
+            if by == ONE {
+                continue;
+            }
+            let mut z = super::zoom::Zoom { by, arena: &mut self.arena };
+            let text = z.text(&self.text.items[ids.text as usize]);
+            let boxs = z.boxs(&self.boxs.items[ids.boxs as usize]);
+            let size = z.size(&self.size.items[ids.size as usize]);
+            let border = z.border(&self.border.items[ids.border as usize]);
+            let flex = z.flex(&self.flex.items[ids.flex as usize]);
+            let grid = z.grid(&self.grid.items[ids.grid as usize]);
+            let to = StyleIds {
+                text: self.text.intern(&text),
+                boxs: self.boxs.intern(&boxs),
+                size: self.size.intern(&size),
+                border: self.border.intern(&border),
+                flex: self.flex.intern(&flex),
+                grid: self.grid.intern(&grid),
+                motion: ids.motion,
+            };
+            let to = self.ids.intern(&to);
+            self.zoomed.insert(id, to);
+        }
     }
 
     /// スタイルの番号。同じ番号なら同じ内容
@@ -867,12 +929,16 @@ impl Styles {
 
     /// 擬似要素のスタイル（::before / ::after は content が none でないもの、::marker / ::placeholder は当てはまる規則があるもの）
     pub fn pseudo(&self, node: NodeId, which: Pseudo) -> Option<Style<'_>> {
+        self.view(self.pseudo_id(node, which)?)
+    }
+
+    fn pseudo_id(&self, node: NodeId, which: Pseudo) -> Option<u32> {
         if self.has_pseudo.get(node.0 as usize / 64).is_none_or(|w| w >> (node.0 % 64) & 1 == 0) {
             return None;
         }
         let key = (node.0, which as u8);
         let i = self.pseudo.binary_search_by(|e| (e.0, e.1).cmp(&key)).ok()?;
-        self.view(self.pseudo[i].2)
+        Some(self.pseudo[i].2)
     }
 
     /// `Cascade::reveal` で計算したスタイル
@@ -1422,7 +1488,7 @@ macro_rules! fields {
         WebkitBoxOrient => w.boxs.box_orient_vertical, Content => w.boxs.content, AspectRatio => w.boxs.aspect_ratio,
         CounterReset => w.boxs.counter_reset, CounterIncrement => w.boxs.counter_increment,
         ScrollbarWidth => w.boxs.scrollbar_width, ContentVisibility => w.boxs.content_visibility, Contain => w.boxs.contain,
-        ContainerType => w.boxs.container_type, ContainerName => w.boxs.container_name, Isolation => w.boxs.isolation, MixBlendMode => w.boxs.mix_blend_mode,
+        ContainerType => w.boxs.container_type, ContainerName => w.boxs.container_name, Isolation => w.boxs.isolation, MixBlendMode => w.boxs.mix_blend_mode, Zoom => w.boxs.zoom,
         CounterSet => w.boxs.counter_set, UserSelect => w.boxs.user_select, Appearance => w.boxs.appearance,
         Width => w.size.width, Height => w.size.height, MinWidth => w.size.min_width, MinHeight => w.size.min_height,
         MaxWidth => w.size.max_width, MaxHeight => w.size.max_height,
@@ -1867,6 +1933,7 @@ impl<'a> Computer<'a> {
         self.walk(root, NONE, NONE, None);
         self.styles.pseudo.sort_unstable();
         self.styles.mark_pseudo();
+        self.styles.apply_zoom();
         self.styles.stats.shapes = self.shape_reps.len() as u32;
         self.styles.stats.chains = self.chains.items.len() as u32;
     }
@@ -2995,6 +3062,16 @@ impl<'a> Computer<'a> {
             motion: MotionStyle::initial(),
         };
         w.text.custom = custom;
+        let zoom = Prop::Zoom as usize;
+        if self.stamp[zoom] == self.generation {
+            let own = match self.winners[zoom] {
+                Decl { kind: Vk::Num, v, .. } => v,
+                Decl { kind: Vk::Wide, v: WIDE_INHERIT, .. } => self.styles.boxs.items[parent_ids.boxs as usize].zoom,
+                _ => ONE,
+            };
+            // 0 になるほど小さい倍率と、桁があふれるほど大きい倍率は端に丸める
+            w.text.zoom = ((parent_text.zoom as i64 * own as i64) >> 16).clamp(ONE as i64 / 1024, ONE as i64 * 1024) as i32;
+        }
         // inherit のために、親のグループを必要になったら取り出す
         let mut parent_work: Option<Work> = None;
         let initial_text = TextStyle::initial();
@@ -3072,7 +3149,7 @@ impl<'a> Computer<'a> {
             units.rlh = units.lh;
             self.units.rlh = units.lh;
         }
-        let text_id = if dirty & 1 == 0 && custom == parent_text.custom && !is_root {
+        let text_id = if dirty & 1 == 0 && custom == parent_text.custom && w.text.zoom == parent_text.zoom && !is_root {
             parent_ids.text
         } else {
             self.styles.text.intern(&w.text)
@@ -3139,9 +3216,9 @@ impl<'a> Computer<'a> {
                     ));
             if blockify {
                 boxs.was_inline = matches!(boxs.position, Position::Absolute | Position::Fixed)
-                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
+                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::Ruby | Display::RubyText);
                 boxs.display = match boxs.display {
-                    Display::Inline | Display::InlineBlock => Display::Block,
+                    Display::Inline | Display::InlineBlock | Display::Ruby | Display::RubyText => Display::Block,
                     Display::InlineFlex => Display::Flex,
                     Display::InlineGrid => Display::Grid,
                     Display::InlineTable => Display::Table,
@@ -4045,6 +4122,7 @@ impl<'a> Computer<'a> {
                 }
             }
             Prop::Isolation => b.isolation = Isolation::from_u8(kw),
+            Prop::Zoom if d.kind == Vk::Num => b.zoom = d.v,
             Prop::MixBlendMode => b.mix_blend_mode = Blend::from_u8(kw),
             p @ (Prop::CounterReset | Prop::CounterIncrement | Prop::CounterSet) => {
                 // 省いた値は、increment なら 1、それ以外は 0

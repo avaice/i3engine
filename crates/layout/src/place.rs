@@ -99,7 +99,7 @@ impl Space {
 impl Resolver<'_> {
     /// node の変換を up に重ねる。変換がなければ None
     pub(crate) fn enter(&self, up: &Space, node: NodeId, st: Style<'_>) -> Option<Space> {
-        let parent = || self.doc.flat_parent(node).and_then(|p| Some((p, self.styles.get(p)?)));
+        let parent = || self.doc.flat_parent(node).and_then(|p| Some((p, self.styles.used(p)?)));
         let own = self.matrix(node, st);
         let b = st.border;
         if own.is_none() && b.transform_style != engine::css::TransformStyle::Preserve3d && b.backface_visibility != engine::css::BackfaceVisibility::Hidden {
@@ -187,7 +187,7 @@ impl Layouter {
         let mut at = Some(node);
         let mut any = false;
         while let Some(n) = at.filter(|&n| doc.kind(n) == NodeKind::Element) {
-            let Some(st) = styles.get(n) else { break };
+            let Some(st) = styles.used(n) else { break };
             let b = st.border;
             any |= [b.translate, b.rotate, b.scale, b.transform] != [0; 4];
             line.push((n, st));

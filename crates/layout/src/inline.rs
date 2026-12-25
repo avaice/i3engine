@@ -145,7 +145,7 @@ pub(crate) struct Line {
     /// この行に収まらず、行の下に置く回り込み
     late: Vec<Late>,
     /// 次に進むノード（兄弟をまとめて並べたとき）
-    skip: Option<Option<NodeId>>,
+    pub skip: Option<Option<NodeId>>,
     /// 詰めた約物の描き方（元の番号, 開き, 閉じ）
     trims: Vec<[u32; 3]>,
     /// 直前に確かめた折れ目が &shy; なら、その字の描き方（折ったら行末にハイフンを足す）
@@ -266,11 +266,13 @@ pub(crate) struct Flow {
     pub over: bool,
     /// 行のほかに、ブロックか回り込みの箱がある
     pub mixed: bool,
+    /// text-align の代わりに使う寄せ方（ルビ）
+    pub align: Option<TextAlign>,
 }
 
 impl Flow {
     pub fn new(x: i32, w: i32, y: i32, collapse_top: bool) -> Flow {
-        Flow { x, w, y, pending: Margin::ZERO, esc_top: Margin::ZERO, at_top: true, collapse_top, last_base: UNSET, first_base: UNSET, cb_h: UNSET, inset: 0, lines: 0, over: false, mixed: false }
+        Flow { x, w, y, pending: Margin::ZERO, esc_top: Margin::ZERO, at_top: true, collapse_top, last_base: UNSET, first_base: UNSET, cb_h: UNSET, inset: 0, lines: 0, over: false, mixed: false, align: None }
     }
 }
 
@@ -294,12 +296,15 @@ impl<'a> Lay<'a> {
         ln.align = pst.text.text_align;
         ln.align_last = align_last(pst.text.text_align_last);
         ln.no_justify = pst.text.text_justify == engine::css::TextJustify::None;
+        if fl.align.is_some() {
+            (ln.align, ln.align_last, ln.no_justify) = (fl.align.unwrap_or(ln.align), fl.align, false);
+        }
         ln.rtl = pst.text.direction == engine::css::Direction::Rtl;
         // スクロールする箱は、スクロール位置で省略の場所が変わるので、並べるときには入れない
         if matches!(pst.boxs.overflow_x, engine::css::Overflow::Hidden | engine::css::Overflow::Clip) {
             ln.tov = pst.boxs.text_overflow[1];
         }
-        ln.indent = self.len(pst.text.text_indent, fl.w).unwrap_or(0);
+        ln.indent = if fl.align.is_some() { 0 } else { self.len(pst.text.text_indent, fl.w).unwrap_or(0) };
         ln.avail = fl.w - ln.indent + SLACK;
         let doc = self.doc;
         if whole {
@@ -312,7 +317,12 @@ impl<'a> Lay<'a> {
                     let mut s = alloc::string::String::new();
                     let ordinal = self.counters.ordinals.get(&(parent.index() as u32)).copied().unwrap_or(0);
                     self.marker_str(parent, mst, own, ordinal, &mut s);
-                    let t = self.tst(mst, 0);
+                    let mut t = self.tst(mst, 0);
+                    if !own && mst.text.list_style_string == 0 && matches!(mst.text.list_style_type, ListStyleType::DisclosureOpen | ListStyleType::DisclosureClosed) {
+                        // 全角の三角を、小さくして字の中ほどに置く
+                        t.font = self.font_scaled(t.font, 7, 10);
+                        t.shift += t.size / 16;
+                    }
                     ln.tsts.push(t);
                     let sti = (ln.tsts.len() - 1) as u32;
                     self.text(&mut ln, fl, &s, sti);
@@ -450,6 +460,11 @@ impl<'a> Lay<'a> {
             }
             return false;
         }
+        if let Some(r) = ln.istack.last().and_then(|e| self.ruby_at(e.node, node)) {
+            let wrap = ln.tsts[ln.cur_st() as usize].flags & F_WRAP != 0;
+            self.ruby(ln, fl, r, wrap);
+            return false;
+        }
         match doc.kind(node) {
             NodeKind::Text => {
                 let sti = ln.cur_st();
@@ -501,7 +516,7 @@ impl<'a> Lay<'a> {
             // 大きさの分からない画像は、代わりの文字だけ
             if let Some(alt) = self.replaced_as_text(node, st, k) {
                 self.image_size_needed(self.img_src(node), fl.y + fl.pending.value(), 64);
-                if d == Display::Inline && st.boxs.float == Float::None {
+                if d.is_inline() && st.boxs.float == Float::None {
                     self.inline_enter(ln, fl, node, st);
                     let sti = ln.cur_st();
                     self.text(ln, fl, alt, sti);
@@ -541,14 +556,14 @@ impl<'a> Lay<'a> {
                 });
                 return true;
             }
-            if d == Display::Inline {
+            if d.is_inline() {
                 self.inline_enter(ln, fl, node, st);
                 return true;
             }
         }
         if repl.is_none() && is_table_part(d) {
             self.table_part(ln, fl, node, st);
-        } else if matches!(d, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+        } else if d.is_inline() || matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
         {
             self.atomic(ln, fl, node, st, wrap);
         } else {
@@ -563,7 +578,7 @@ impl<'a> Lay<'a> {
         match doc.kind(node) {
             NodeKind::Text => doc.text(node).bytes().any(|b| !b.is_ascii_whitespace()),
             NodeKind::Element => match self.styles.get(node) {
-                Some(st) if matches!(st.boxs.display, Display::Inline | Display::Contents) => {
+                Some(st) if st.boxs.display.is_inline() || st.boxs.display == Display::Contents => {
                     doc.flat_children(node).any(|c| self.has_content(c))
                 }
                 Some(st) => st.boxs.display != Display::None,
@@ -1173,6 +1188,25 @@ impl<'a> Lay<'a> {
         ln.last_space = false;
         ln.prev = '\0';
         self.commit(ln, fl, wrap);
+    }
+
+    /// 次が c のとき、その前で折れるなら切れ目を入れる
+    pub(crate) fn break_before(&mut self, ln: &mut Line, fl: &mut Flow, c: Option<char>, wrap: bool) {
+        let flags = ln.tsts[ln.cur_st() as usize].flags;
+        if wrap && ln.word_w > 0 && (flags & F_ANY != 0 || c.is_some_and(|c| ln.prev != '\0' && can_break(ln.prev, c, flags))) {
+            self.commit(ln, fl, true);
+        }
+    }
+
+    /// 字と同じように折る箱を足す。last は中の最後の字
+    pub(crate) fn atom_push(&mut self, ln: &mut Line, from: Mark, to: Mark, w: i32, asc: i32, desc: i32, last: Option<char>) {
+        let up = ln.tsts[ln.cur_st() as usize].shift;
+        ln.atoms.push(AtomBox { from, to, asc: asc + up, desc: desc - up, link: self.cur_link });
+        ln.segs.push(Seg { kind: ATOM, st: ln.cur_st(), a: (ln.atoms.len() - 1) as u32, b: (asc + desc) as u32, w });
+        ln.word_w += w;
+        ln.word_content = true;
+        ln.last_space = false;
+        ln.prev = last.unwrap_or('\0');
     }
 
     // ---- 文字 ----

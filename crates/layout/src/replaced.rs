@@ -89,7 +89,20 @@ impl<'a> Lay<'a> {
     }
 
     fn attr_len(&self, node: NodeId, name: engine::Atom) -> Option<i32> {
-        self.doc.attr(node, name).and_then(attr_num).map(|v| v * self.scale)
+        self.doc.attr(node, name).and_then(attr_num).map(|v| (v as i64 * self.node_one(node) as i64).min(LIM as i64) as i32)
+    }
+
+    /// 要素の 1 CSS px（zoom の分も掛ける）
+    pub(crate) fn node_one(&self, node: NodeId) -> i32 {
+        self.zoomed(self.styles.zoom(node))
+    }
+
+    pub(crate) fn one(&self, st: Style<'_>) -> i32 {
+        self.zoomed(st.zoom)
+    }
+
+    fn zoomed(&self, zoom: i32) -> i32 {
+        ((self.scale as i64 * zoom as i64) >> 16).clamp(1, LIM as i64) as i32
     }
 
     // 画像を、object-fit と object-position に合わせて箱 r の中に置く
@@ -166,7 +179,7 @@ impl<'a> Lay<'a> {
             // 描く画素はまだなくても、大きさは分かっている
             None => pick.and_then(|p| p.natural).map(|(w, h)| crate::Intrinsic { width: Some(w), height: Some(h), ratio: Some((w, h)) })?,
         };
-        let unit = self.scale;
+        let unit = self.node_one(node);
         let lim = (LIM / unit) as u32;
         // 1 CSS px に何画素入れるか（srcset の 2x や、幅の指定と sizes から）
         let density = pick.map_or(1.0, |p| p.density);
@@ -196,16 +209,16 @@ impl<'a> Lay<'a> {
     fn media_size(&mut self, node: NodeId) -> Option<(i32, i32)> {
         match self.doc.tag(node) {
             names::CANVAS => {
-                let len = |name, v: i32| self.attr_len(node, name).unwrap_or(v * self.scale);
+                let len = |name, v: i32| self.attr_len(node, name).unwrap_or(v * self.node_one(node));
                 Some((len(names::WIDTH, 300), len(names::HEIGHT, 150)))
             }
             names::OBJECT | names::EMBED => {
                 let src = self.object_src(node)?;
                 let size = self.m.image_size(src)?;
-                Some(self.pixels(size))
+                Some(self.pixels(node, size))
             }
             names::VIDEO => match self.m.image_size(&live_image(node)) {
-                Some(size) => Some(self.pixels(size)),
+                Some(size) => Some(self.pixels(node, size)),
                 None => self.poster_size(node),
             },
             _ => None,
@@ -228,12 +241,13 @@ impl<'a> Lay<'a> {
     fn poster_size(&mut self, node: NodeId) -> Option<(i32, i32)> {
         let src = self.doc.attr(node, names::POSTER)?.trim();
         let size = self.m.image_size(src)?;
-        Some(self.pixels(size))
+        Some(self.pixels(node, size))
     }
 
-    fn pixels(&self, (w, h): (u32, u32)) -> (i32, i32) {
-        let lim = (LIM / self.scale) as u32;
-        (w.min(lim) as i32 * self.scale, h.min(lim) as i32 * self.scale)
+    fn pixels(&self, node: NodeId, (w, h): (u32, u32)) -> (i32, i32) {
+        let one = self.node_one(node);
+        let lim = (LIM / one) as u32;
+        (w.min(lim) as i32 * one, h.min(lim) as i32 * one)
     }
 
     fn svg_ratio(&self, node: NodeId, st: Style<'a>) -> Option<(i32, i32)> {
@@ -256,7 +270,7 @@ impl<'a> Lay<'a> {
 
     fn img_natural(&mut self, node: NodeId) -> Option<(i32, i32)> {
         let (w, h, ratio) = self.img_intrinsic(node)?;
-        let one = self.scale;
+        let one = self.node_one(node);
         let by = |v: i32, num: i32, den: i32| ((v as i64 * num as i64) / den.max(1) as i64).clamp(0, LIM as i64) as i32;
         Some(match (w, h, ratio) {
             (Some(w), Some(h), _) => (w, h),
@@ -372,7 +386,7 @@ impl<'a> Lay<'a> {
 
     // select の字の左右の空き（右は矢印の分を含む）
     fn select_room(&self, st: Style<'a>) -> (i32, i32) {
-        if st.boxs.appearance == engine::css::Appearance::None { (0, 0) } else { (4 * self.scale, 20 * self.scale) }
+        if st.boxs.appearance == engine::css::Appearance::None { (0, 0) } else { (4 * self.one(st), 20 * self.one(st)) }
     }
 
     /// 中身の大きさ（幅, 高さ）。base と cb_h は包含ブロックの幅と高さ、avail は使える幅
@@ -388,7 +402,7 @@ impl<'a> Lay<'a> {
         let css_w = if no_w { None } else { rel(self, sz.width).map(|v| fix(v, hx)) };
         let vertical = |s: &Self, l: Len| if cb_h == UNSET { s.abs_len(l) } else { s.len(l, cb_h) };
         let css_h = vertical(self, sz.height).map(|v| fix(v, vx));
-        let one = self.scale;
+        let one = self.node_one(node);
         let font = self.font(st.text);
         let (fasc, fdesc) = self.fonts.get(font as usize).map(|f| (f.asc, f.desc)).unwrap_or((0, 0));
         // 行の高さ。入力欄と select は、字の高さより縮まない
@@ -516,9 +530,9 @@ impl<'a> Lay<'a> {
         let end = v.bytes().take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+')).count();
         let n: f32 = v[..end].parse().ok()?;
         let px = match v[end..].trim() {
-            "" | "px" => n * self.scale as f32,
+            "" | "px" => n * self.node_one(node) as f32,
             "em" => n * self.px(st.text.font_size) as f32,
-            "pt" => n * self.scale as f32 * 4.0 / 3.0,
+            "pt" => n * self.node_one(node) as f32 * 4.0 / 3.0,
             _ => return None,
         };
         (n >= 0.0).then_some(px.min(LIM as f32) as i32)
@@ -605,8 +619,7 @@ impl<'a> Lay<'a> {
     }
 
     // 下向きの矢印（中心が x, y）
-    fn chevron(&mut self, x: i32, y: i32, color: u32) {
-        let one = self.scale;
+    fn chevron(&mut self, x: i32, y: i32, one: i32, color: u32) {
         let px = (one / 64).max(1) * 64;
         let n = (4 * one / px).max(2);
         let (x, top) = (snap(x), snap(y) - n * px / 2);
@@ -619,7 +632,7 @@ impl<'a> Lay<'a> {
     }
 
     fn check_box(&mut self, node: NodeId, [x, y, w, h]: [i32; 4], radio: bool) {
-        let one = self.scale;
+        let one = self.node_one(node);
         let (on, off) = (self.checked(node), !self.enabled(node));
         let side = w.min(h);
         let r = [x + (w - side) / 2, y + (h - side) / 2, side, side];
@@ -675,7 +688,7 @@ impl<'a> Lay<'a> {
             return UNSET;
         }
         let doc = self.doc;
-        let one = self.scale;
+        let one = self.node_one(node);
         // 部品は、リンクと同じように選べる（href は空）
         if matches!(k, Repl::Input | Repl::Textarea | Repl::Select) && self.mute == 0 && self.enabled(node) {
             let link = self.new_link(node);
@@ -835,7 +848,7 @@ impl<'a> Lay<'a> {
                 let (l, r) = self.select_room(st);
                 let base = self.line_text(st, self.select_label(node), [x + l, y, w - l - r, h], st.text.text_align, None, 0);
                 if r > 0 {
-                    self.chevron(x + w - 10 * one, y + h / 2, argb(st.text.color));
+                    self.chevron(x + w - 10 * one, y + h / 2, one, argb(st.text.color));
                 }
                 return base;
             }

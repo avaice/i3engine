@@ -10,7 +10,7 @@ use super::props_gen::{PROP_COUNT, PROP_OF_ATOM, PROPS, Prop, SHORTHANDS, Shorth
 use super::style::{self as st, Arena};
 use super::syntax::{Texts, next, skip_ws, trim};
 use super::token::{Tk, Tokens};
-use super::value::{self, CalcOp, ColorValue, Dim, PX, Units, fx, lower_atom};
+use super::value::{ONE, self, CalcOp, ColorValue, Dim, PX, Units, fx, lower_atom};
 use crate::atom::Atom;
 use crate::atoms_gen::atom as k;
 
@@ -676,6 +676,19 @@ impl<'a, N: Names> DeclParser<'a, N> {
             ScrollbarWidth => self.keyword(st::ScrollbarWidth::TABLE, lo, hi),
             ContentVisibility => self.keyword(st::ContentVisibility::TABLE, lo, hi),
             Isolation => self.keyword(st::Isolation::TABLE, lo, hi),
+            // 0 は 1 とみなす
+            Zoom => match self.ident(lo, hi) {
+                Some(k::NORMAL | k::RESET) => Some(Val::num(ONE)),
+                _ => {
+                    let t = self.tk.toks[self.single(lo, hi)?];
+                    let v = match t.kind {
+                        Tk::Number => fx(t.val()),
+                        Tk::Percentage => fx(t.val() / 100),
+                        _ => return None,
+                    };
+                    (v >= 0).then(|| Val::num(if v == 0 { ONE } else { v }))
+                }
+            },
             MixBlendMode => self.keyword(st::Blend::TABLE, lo, hi),
             ContainerType => self.cx().container_type(lo, hi).map(|v| Val::int(v as i32)),
             ContainerName => {
@@ -764,6 +777,7 @@ impl<'a, N: Names> DeclParser<'a, N> {
                     (k::INLINE, k::GRID) | (k::GRID, k::INLINE) => st::Display::InlineGrid,
                     (k::BLOCK, k::TABLE) | (k::TABLE, k::BLOCK) => st::Display::Table,
                     (k::INLINE, k::TABLE) | (k::TABLE, k::INLINE) => st::Display::InlineTable,
+                    (k::INLINE, k::RUBY) | (k::RUBY, k::INLINE) => st::Display::Ruby,
                     _ => return None,
                 };
                 Some(Val::kw(d as i32))
