@@ -84,6 +84,7 @@ fn contenteditable() {
     editing();
     clipboard();
     forgery();
+    secure_context();
 }
 
 fn editing() {
@@ -194,7 +195,6 @@ fn clipboard() {
 }
 
 // navigator.clipboard は、安全な文脈の文書にだけある
-#[test]
 fn secure_context() {
     for (url, expected) in [("https://a.test/", "object function"), ("http://a.test/", "undefined undefined")] {
         let out = Rc::new(RefCell::new(Vec::new()));
