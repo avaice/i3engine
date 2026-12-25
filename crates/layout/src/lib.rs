@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod bidi;
 mod block;
 mod border_image;
 mod clip;
@@ -1508,6 +1509,12 @@ impl<'a> Lay<'a> {
 
     pub(crate) fn str_width(&mut self, font: u16, s: &str) -> i32 {
         if let Some(f) = self.fonts.get(font as usize).filter(|f| f.shaped) {
+            return self.m.width(f.spec, s).clamp(0, LIM);
+        }
+        if s.len() > 1
+            && s.chars().any(text::complex)
+            && let Some(f) = self.fonts.get(font as usize)
+        {
             return self.m.width(f.spec, s).clamp(0, LIM);
         }
         let mut w = 0i32;

@@ -138,6 +138,10 @@ pub(crate) struct Line {
     no_justify: bool,
     tab_end: usize, // 行の最後の tab の次の seg の番号（tab 揃えが吸うので、その前では両端揃えで間を足さない）
     rtl: bool,
+    /// 溜めた語に、前後の字と合わせて幅が決まる字があるか
+    complex: bool,
+    /// 右から左の字があるか
+    bidi: bool,
     /// 折り返しで行を出しているか（両端揃えにする行）
     soft: bool,
     /// text-overflow の右端（0 は clip、1 は ellipsis、2 以上は文字列）
@@ -196,6 +200,8 @@ impl Line {
             no_justify: false,
             tab_end: 0,
             rtl: false,
+            complex: false,
+            bidi: false,
             soft: false,
             tov: 0,
             late: Vec::new(),
@@ -235,6 +241,8 @@ impl Line {
         self.shy = None;
         self.hang = 0;
         self.smalls.clear();
+        self.complex = false;
+        self.bidi = false;
     }
 
     fn cur_st(&self) -> u32 {
@@ -1193,7 +1201,7 @@ impl<'a> Lay<'a> {
     /// 次が c のとき、その前で折れるなら切れ目を入れる
     pub(crate) fn break_before(&mut self, ln: &mut Line, fl: &mut Flow, c: Option<char>, wrap: bool) {
         let flags = ln.tsts[ln.cur_st() as usize].flags;
-        if wrap && ln.word_w > 0 && (flags & F_ANY != 0 || c.is_some_and(|c| ln.prev != '\0' && can_break(ln.prev, c, flags))) {
+        if wrap && ln.word_w > 0 && (flags & F_ANY != 0 && c.is_none_or(|c| !text::glued(ln.prev, c)) || c.is_some_and(|c| ln.prev != '\0' && can_break(ln.prev, c, flags))) {
             self.commit(ln, fl, true);
         }
     }
@@ -1284,6 +1292,11 @@ impl<'a> Lay<'a> {
                 continue;
             }
             if text::invisible(c) {
+                if ln.word_w > 0 && text::shapes_neighbors(ln.prev, c) {
+                    self.push_char(ln, sti, font, c, c.len_utf16() as u32);
+                    ln.prev = c;
+                    continue;
+                }
                 if matches!(c, '\u{2060}' | '\u{feff}') {
                     ln.prev = '\0'; // 前後で折らない
                 }
@@ -1300,9 +1313,9 @@ impl<'a> Lay<'a> {
             let dots = c == '…' && self.dots(font) && !*japanese.get_or_insert_with(|| text::japanese(s));
             let c = transform(c, t.transform, ln.prev);
             if wrap && ln.word_w > 0 {
-                if t.flags & F_ANY != 0 || (ln.prev != '\0' && can_break(ln.prev, c, t.flags)) {
+                if t.flags & F_ANY != 0 && !text::glued(ln.prev, c) || (ln.prev != '\0' && can_break(ln.prev, c, t.flags)) {
                     self.commit(ln, fl, true);
-                } else if t.flags & F_OVERFLOW != 0 && self.overflows(ln, font, c) {
+                } else if t.flags & F_OVERFLOW != 0 && !text::glued(ln.prev, c) && self.overflows(ln, font, c) {
                     // 1 行に収まらない語は途中で折る
                     self.commit(ln, fl, true);
                     ln.soft = true;
@@ -1349,10 +1362,12 @@ impl<'a> Lay<'a> {
     // 溜めた語に c を足すと、1 行に収まらないか
     fn overflows(&mut self, ln: &mut Line, font: u16, c: char) -> bool {
         let a = self.adv(font, c);
+        let complex = ln.complex;
         if ln.word_w + a <= ln.avail {
             return false;
         }
         self.reshape(ln);
+        ln.complex = complex;
         ln.word_w + a > ln.avail
     }
 
@@ -1361,12 +1376,13 @@ impl<'a> Lay<'a> {
         for i in ln.committed..ln.segs.len() {
             let s = ln.segs[i];
             let font = ln.tsts[s.st as usize].font;
-            if s.kind == TEXT && self.shaped(font) && !ln.tsts[s.st as usize].cut {
+            if s.kind == TEXT && (ln.complex || self.shaped(font)) && !ln.tsts[s.st as usize].cut {
                 let w = self.run_width(font, s.a, s.a + s.b);
                 ln.word_w = ln.word_w.saturating_add(w - s.w);
                 ln.segs[i].w = w;
             }
         }
+        ln.complex = false;
     }
 
     // 行の途中で切れ目をまたいで続く字の間のカーニング
@@ -1461,6 +1477,10 @@ impl<'a> Lay<'a> {
         self.out.text.push(c);
         let l = c.len_utf8() as u32;
         self.note_src(start, l, n16, c);
+        if text::complex(c) {
+            ln.complex = true;
+            ln.bidi |= bidi::rtl(c);
+        }
         let pending = ln.segs.len() > ln.committed;
         match ln.segs.last_mut() {
             Some(s) if pending && s.kind == TEXT && s.st == sti && s.a + s.b == start => {
@@ -1714,7 +1734,9 @@ impl<'a> Lay<'a> {
             Some(a) if !ln.soft => (a, a == TextAlign::Justify),
             _ => (ln.align, false),
         };
-        let x0 = fl.x
+        // 右から左の行は、収まらない分を左へはみ出させる
+        let over = if ln.rtl { (ln.line_w - (ln.avail - SLACK)).max(0) } else { 0 };
+        let x0 = fl.x - over
             + ln.xoff
             + if ln.first { ln.indent } else { 0 }
             + match align {
@@ -1737,13 +1759,22 @@ impl<'a> Lay<'a> {
                         if free > SLACK {
                             n = self.justify(ln, n, free);
                         }
+                        0
+                    } else if ln.rtl {
+                        free
+                    } else {
+                        0
                     }
-                    0
                 }
                 _ => 0,
             };
         if ln.has_abs {
             self.place_abs(ln, n, fl.x + if ln.rtl { fl.w } else { 0 }, x0, top, h);
+        }
+        // 右から左の字があるときの、segs ごとの (左端, 深さ)
+        let mut seen: Vec<(i32, u8)> = Vec::new();
+        if ln.rtl || ln.bidi {
+            (n, seen) = self.reorder(ln, n, x0);
         }
         let part = self.part_begin(true);
         let frags_at = self.out.entries.len();
@@ -1763,7 +1794,10 @@ impl<'a> Lay<'a> {
             let mut frags = core::mem::take(&mut ln.frags);
             frags.clear();
             let mut x = x0;
-            for i in 0..n {
+            if !seen.is_empty() {
+                Self::seen_frags(ln, &seen, &mut frags);
+            }
+            for i in 0..if seen.is_empty() { n } else { 0 } {
                 let s = ln.segs[i];
                 match s.kind {
                     OPEN => {
@@ -1781,7 +1815,7 @@ impl<'a> Lay<'a> {
                 }
                 x += s.w;
             }
-            for &(d, fx, started, q) in &ln.open {
+            for &(d, fx, started, q) in ln.open.iter().filter(|_| seen.is_empty()) {
                 frags.push((q, d, fx, x, started, false));
             }
             frags.sort_unstable_by_key(|f| f.0);
@@ -1816,6 +1850,9 @@ impl<'a> Lay<'a> {
         let mut i = 0;
         while i < n {
             let s = ln.segs[i];
+            if let Some(s) = seen.get(i) {
+                x = s.0;
+            }
             match s.kind {
                 OPEN if ln.decos[s.a as usize].own != [0; 2] || ln.decos[s.a as usize].group == s.a => self.open_inline(ln, s.a, base, &mut live),
                 CLOSE => {
@@ -1833,6 +1870,14 @@ impl<'a> Lay<'a> {
                         k += 1;
                         match g.kind {
                             TEXT | SPACE if g.st == s.st && g.a == s.a + len && !ln.tsts[s.st as usize].cut => {
+                                if let (Some(a), Some(b)) = (seen.get(i), seen.get(k - 1)) {
+                                    // 見た目でも隣どうしの、同じ向きの字だけ
+                                    let next = if a.1 % 2 == 0 { b.0 == x.saturating_add(w) } else { b.0.saturating_add(g.w) == x };
+                                    if a.1 != b.1 || !next {
+                                        break;
+                                    }
+                                    x = x.min(b.0);
+                                }
                                 len += g.b;
                                 w = w.saturating_add(g.w);
                                 ink |= g.kind == TEXT;
@@ -1877,6 +1922,9 @@ impl<'a> Lay<'a> {
             x = x.saturating_add(s.w);
             i += 1;
         }
+        if !seen.is_empty() {
+            x = ln.segs[..n].iter().fold(x0, |x, s| x.saturating_add(s.w));
+        }
         while !live.is_empty() {
             self.close_inline(ln, &mut live);
         }
@@ -1911,6 +1959,7 @@ impl<'a> Lay<'a> {
         ln.content = false;
         ln.first = false;
         ln.tab_end = 0;
+        ln.bidi = ln.segs.iter().any(|s| s.kind == TEXT && self.out.text.get(s.a as usize..(s.a + s.b) as usize).is_some_and(|t| t.chars().any(|c| text::complex(c) && bidi::rtl(c))));
     }
 
     // 行の中で、まとめて描くかずらす箱を始める。まとめて描く箱は、中の箱の背景も一緒に出す
@@ -2002,7 +2051,7 @@ impl<'a> Lay<'a> {
                 TEXT => {
                     let text = self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or("");
                     for (at, c) in text.char_indices() {
-                        if prev == ' ' || (prev != '\0' && (crate::text::is_cjk(prev) || crate::text::is_cjk(c)) && c != ' ') {
+                        if prev == ' ' || (prev != '\0' && (crate::text::is_cjk(prev) || crate::text::is_cjk(c)) && c != ' ' && !text::glued(prev, c)) {
                             if live && after {
                                 gaps.push((i, at as u32));
                             }
@@ -2051,6 +2100,115 @@ impl<'a> Lay<'a> {
         used
     }
 
+    // 右から左の字のある行の、見た目の位置を決める。向きの変わる所で segs を分ける。(新しい n, segs ごとの (左端, 深さ)) を返す
+    fn reorder(&mut self, ln: &mut Line, n: usize, x0: i32) -> (usize, Vec<(i32, u8)>) {
+        let mut classes = Vec::new();
+        for s in &ln.segs[..n] {
+            match s.kind {
+                TEXT => classes.extend(self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or("").chars().map(bidi::class)),
+                SPACE | GAP => classes.push(bidi::Class::Ws),
+                ATOM => classes.push(bidi::Class::On),
+                _ => {}
+            }
+        }
+        let mut found = bidi::levels(classes, ln.rtl).into_iter();
+        let base = ln.rtl as u8;
+        let mut segs: Vec<Seg> = Vec::with_capacity(n);
+        let mut levels: Vec<Option<u8>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let s = ln.segs[i];
+            if s.kind != TEXT {
+                levels.push(if matches!(s.kind, SPACE | GAP | ATOM) { found.next() } else { None });
+                segs.push(s);
+                continue;
+            }
+            let text = String::from(self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or(""));
+            let (mut from, mut level, mut left) = (0, None, s.w);
+            for (at, _) in text.char_indices() {
+                let next = found.next();
+                if level.is_some() && next != level {
+                    let w = self.str_width(ln.tsts[s.st as usize].font, &text[from..at]);
+                    segs.push(Seg { a: s.a + from as u32, b: (at - from) as u32, w, ..s });
+                    levels.push(level);
+                    (from, left) = (at, left - w);
+                }
+                level = next;
+            }
+            segs.push(Seg { a: s.a + from as u32, b: s.b - from as u32, w: left, ..s });
+            levels.push(level);
+        }
+        // 行内の箱の始まりは次の中身、終わりは前の中身と同じ深さ
+        let mut last = base;
+        let ahead: Vec<u8> = levels.iter().rev().map(|l| { last = l.unwrap_or(last); last }).collect();
+        let mut last = base;
+        let mut depth = Vec::with_capacity(levels.len());
+        for (i, l) in levels.iter().enumerate() {
+            let level = l.unwrap_or(if segs[i].kind == OPEN { ahead[levels.len() - 1 - i] } else { last });
+            last = level;
+            depth.push(level);
+            // 右から左の箱は、始まりが右の端
+            if level % 2 == 1 && matches!(segs[i].kind, OPEN | CLOSE) {
+                let d = &ln.decos[segs[i].a as usize];
+                let left = d.ml + d.bw[3] + d.pad_x[0];
+                let swapped = if segs[i].kind == OPEN { d.right } else { left };
+                if segs[i].b == 0 || segs[i].kind == OPEN {
+                    segs[i].w = swapped;
+                }
+            }
+        }
+        // 括弧だけの所は、描く側では向きが分からないので、ここで裏返す
+        for (s, _) in segs.iter().zip(&depth).filter(|(s, d)| s.kind == TEXT && *d % 2 == 1) {
+            let range = s.a as usize..(s.a + s.b) as usize;
+            if let Some(text) = self.out.text.get(range.clone()).filter(|t| !t.chars().any(bidi::rtl)) {
+                let flipped: String = text.chars().map(bidi::mirror).collect();
+                self.out.text.replace_range(range, &flipped);
+            }
+        }
+        let mut seen: Vec<(i32, u8)> = depth.iter().map(|&l| (0, l)).collect();
+        let mut x = x0;
+        for i in bidi::order(&depth) {
+            seen[i].0 = x;
+            x = x.saturating_add(segs[i].w);
+        }
+        let m = segs.len();
+        ln.segs.splice(..n, segs);
+        ln.committed = ln.committed + m - n;
+        (m, seen)
+    }
+
+    // 並べ替えた行の、行内の箱の背景と枠線の範囲
+    fn seen_frags(ln: &mut Line, seen: &[(i32, u8)], frags: &mut Vec<(u32, u32, i32, i32, bool, bool)>) {
+        // 開いている箱の (左端, 右端, 右から左か)
+        let mut spans: Vec<(i32, i32, bool)> = ln.open.iter().map(|_| (i32::MAX, i32::MIN, false)).collect();
+        let frag = |ln: &Line, (d, _, started, q): (u32, i32, bool, u32), (x0, x1, rtl): (i32, i32, bool), ended: bool| {
+            let dc = &ln.decos[d as usize];
+            let (left, right) = if rtl { (ended, started) } else { (started, ended) };
+            (q, d, x0 + if left { dc.ml } else { 0 }, x1 - if right { dc.mr } else { 0 }, left, right)
+        };
+        for (i, &(x, level)) in seen.iter().enumerate() {
+            let s = ln.segs[i];
+            if s.kind == OPEN {
+                ln.open.push((s.a, x, true, ln.nopen));
+                ln.nopen += 1;
+                spans.push((i32::MAX, i32::MIN, false));
+            }
+            for span in &mut spans {
+                if span.0 == i32::MAX {
+                    span.2 = level % 2 == 1;
+                }
+                *span = (span.0.min(x), span.1.max(x.saturating_add(s.w)), span.2);
+            }
+            if s.kind == CLOSE
+                && let (Some(o), Some(span)) = (ln.open.pop(), spans.pop())
+            {
+                frags.push(frag(ln, o, span, s.b == 0));
+            }
+        }
+        for (&o, &span) in ln.open.iter().zip(&spans).filter(|(_, s)| s.0 != i32::MAX) {
+            frags.push(frag(ln, o, span, false));
+        }
+    }
+
     /// segs[a..b] にある行内の箱の出力を空にする（行に入らなくなったとき）
     fn blank_atoms(&mut self, ln: &Line, a: usize, b: usize) {
         for s in &ln.segs[a..b] {
@@ -2091,9 +2249,9 @@ impl<'a> Lay<'a> {
                         let font = ln.tsts[s.st as usize].font;
                         let (mut off, x0) = (0u32, x);
                         for c in text.chars() {
-                            if fits(x) {
+                            if fits(x) && !text::glued(prev, c) {
                                 any = Some((i, off, x, x0));
-                                if wrap && prev != '\0' && (flags & F_ANY != 0 || can_break(prev, c, flags)) {
+                                if wrap && prev != '\0' && (flags & F_ANY != 0 && !text::glued(prev, c) || can_break(prev, c, flags)) {
                                     brk = Some((i, off, x, x0));
                                 }
                             }

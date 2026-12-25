@@ -5,11 +5,11 @@ use engine::css::{ListStyleType, TextTransform};
 
 use crate::{F_KEEP, F_STRICT};
 
-/// 字の間で折り返せる字（漢字・かな・全角の記号など）
+/// 字の間で折り返せる字（漢字・かな・ハングル・全角の記号・絵文字など）
 #[inline]
 pub(crate) fn is_cjk(c: char) -> bool {
     let u = c as u32;
-    u >= 0x2E80 && (u <= 0x9FFF || (0xF900..=0xFAFF).contains(&u) || (0xFF00..=0xFFEF).contains(&u) || (0x20000..=0x3FFFF).contains(&u))
+    u >= 0x2E80 && (u <= 0x9FFF || (0xAC00..=0xD7A3).contains(&u) || (0xF900..=0xFAFF).contains(&u) || (0xFF00..=0xFFEF).contains(&u) || (0x1F000..=0x1FAFF).contains(&u) || (0x20000..=0x3FFFF).contains(&u))
 }
 
 // 行頭に置かない字
@@ -33,6 +33,40 @@ fn no_end(c: char) -> bool {
     matches!(c, '（' | '〔' | '［' | '｛' | '〈' | '《' | '「' | '『' | '【' | '(' | '[' | '{' | '“' | '‘')
 }
 
+/// 前の字 p とひとまとまりで、間を分けない字か（重ねる印、絵文字の続き、旗の 2 字め）
+pub(crate) fn glued(p: char, c: char) -> bool {
+    if (c as u32) < 0x300 && (p as u32) < 0x300 {
+        return false;
+    }
+    let flag = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    p == '\u{200d}' || flag(p) && flag(c)
+        || matches!(c, '\u{300}'..='\u{36f}' | '\u{591}'..='\u{5bd}' | '\u{64b}'..='\u{65f}' | '\u{670}' | '\u{e31}' | '\u{e33}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}'
+            | '\u{200c}' | '\u{200d}' | '\u{20e3}' | '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}')
+}
+
+/// 描かないが、前後の字の形を決めるので残す字
+pub(crate) fn shapes_neighbors(p: char, c: char) -> bool {
+    match c {
+        '\u{fe0e}' | '\u{fe0f}' => !p.is_ascii_control() && p != ' ',
+        '\u{200c}' | '\u{200d}' => ('\u{620}'..='\u{6ff}').contains(&p) || p as u32 >= 0x2600 || p == '\u{fe0f}',
+        _ => false,
+    }
+}
+
+// タイの字。語の切れ目は辞書がないと分からないので、字のまとまりの間で折る（CSS Text 3 の 5.1）
+fn thai_break(p: char, c: char) -> bool {
+    let thai = |c: char| ('\u{e01}'..='\u{e5b}').contains(&c);
+    thai(p) && thai(c) && !('\u{e40}'..='\u{e44}').contains(&p) && !matches!(c, '\u{e2f}' | '\u{e30}' | '\u{e32}' | '\u{e45}' | '\u{e46}' | '\u{e4f}' | '\u{e5a}' | '\u{e5b}')
+}
+
+/// 前後の字とまとめて形と幅が決まる字（右から左の字、タイの字、絵文字とその続き）
+#[inline]
+pub(crate) fn complex(c: char) -> bool {
+    c >= '\u{590}'
+        && matches!(c, '\u{590}'..='\u{7ff}' | '\u{e01}'..='\u{e5b}' | '\u{200c}' | '\u{200d}' | '\u{20e3}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe0e}' | '\u{fe0f}'
+            | '\u{fe70}'..='\u{fefc}' | '\u{1f000}'..='\u{1faff}')
+}
+
 /// p と c の間で折り返せるか（空白以外の字どうし）
 #[inline]
 pub(crate) fn can_break(p: char, c: char, flags: u16) -> bool {
@@ -40,8 +74,11 @@ pub(crate) fn can_break(p: char, c: char, flags: u16) -> bool {
         // 語の途中のハイフンの後
         return p == '-' && c.is_ascii_alphabetic();
     }
-    if flags & F_KEEP != 0 {
+    if flags & F_KEEP != 0 || glued(p, c) {
         return false;
+    }
+    if thai_break(p, c) {
+        return true;
     }
     (is_cjk(p) || is_cjk(c)) && !(no_start(c) && (flags & F_STRICT != 0 || !small_kana(c))) && !no_end(p)
 }

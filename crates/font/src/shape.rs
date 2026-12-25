@@ -26,6 +26,8 @@ const fn tag(s: &[u8; 4]) -> u32 {
 const LIGA: u32 = tag(b"liga");
 const CLIG: u32 = tag(b"clig");
 const KERN: u32 = tag(b"kern");
+const MARK: u32 = tag(b"mark");
+const MKMK: u32 = tag(b"mkmk");
 
 // 1 つの lookup の中の表 (種類, 位置)
 struct Lookup {
@@ -41,6 +43,8 @@ struct Lookup {
 pub struct Shape {
     subst: Vec<Lookup>,
     pos: Vec<Lookup>,
+    /// 印を付ける位置（種類 4 と 6）
+    marks: Vec<Lookup>,
     /// kern 表の組の並び (位置, 数)
     kern: Vec<(usize, usize)>,
     /// GDEF の変化量の表と、軸の位置での効き方
@@ -58,6 +62,8 @@ pub struct Item {
     pub count: u16,
     /// 後ろの字との間に足す分（フォント単位）
     pub kern: i32,
+    /// 印なら、付く字の番号と、そこからの (右, 上)（フォント単位）
+    pub on: Option<(usize, i32, i32)>,
 }
 
 // 使う書記体系の、既定の言語の機能 (名前, 表の位置)
@@ -204,6 +210,7 @@ impl Shape {
                 kern = t.kern.and_then(|t| old_kern(d, t.at)).unwrap_or_default();
             }
         }
+        let marks = t.gpos.and_then(|t| lookups(d, t.at, |name| matches!(name, MARK | MKMK) as u32, &[4, 6], 9)).unwrap_or_default();
         let store = if pos.is_empty() || coords.is_empty() {
             None
         } else {
@@ -213,7 +220,7 @@ impl Shape {
             })
         };
         let n = if pos.is_empty() && kern.is_empty() { 0 } else { SLOTS };
-        Shape { subst, pos, kern, store, seen: (0..n).map(|_| Cell::new((VACANT, 0))).collect() }
+        Shape { subst, pos, marks, kern, store, seen: (0..n).map(|_| Cell::new((VACANT, 0))).collect() }
     }
 
     /// 何もしないか
@@ -221,8 +228,38 @@ impl Shape {
         self.subst.is_empty() && self.seen.is_empty()
     }
 
-    /// 字の並びを置き換えて、間を決める。spaced なら、省いてよい合字は使わない
-    pub fn run(&self, d: &[u8], items: &mut [Item], spaced: bool) {
+    /// 印を付ける位置を持つか
+    pub fn has_marks(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
+    // 印の i 番目を、手前の字に付ける
+    fn attach(&self, d: &[u8], items: &[Item], i: usize) -> Option<(usize, i32, i32)> {
+        let mut found = None;
+        for &(kind, at) in self.marks.iter().flat_map(|l| &l.subs) {
+            let marks = at + be16(d, at + 2)? as usize;
+            let Some(mark) = covered(d, marks, items[i].gid) else { continue };
+            // 種類 4 は手前の印でない字、6 はすぐ前の印に付く
+            let on = (0..i).rev().filter(|&k| items[k].count != 0).find(|&k| kind == 6 || covered(d, marks, items[k].gid).is_none());
+            let Some((k, base)) = on.and_then(|k| Some((k, covered(d, at + be16(d, at + 4)? as usize, items[k].gid)?))) else { continue };
+            let classes = be16(d, at + 6)? as usize;
+            let (list, bases) = (at + be16(d, at + 8)? as usize, at + be16(d, at + 10)? as usize);
+            let r = list + 2 + mark * 4;
+            let (class, anchor) = (be16(d, r)? as usize, list + be16(d, r + 2)? as usize);
+            let to = be16(d, bases + 2 + (base * classes + class) * 2)? as usize;
+            if class >= classes || to == 0 {
+                continue;
+            }
+            let point = |at: usize| Some((bei16(d, at + 2)? as i32, bei16(d, at + 4)? as i32));
+            let (m, b) = (point(anchor)?, point(bases + to)?);
+            // 後ろの規則が勝つ
+            found = Some((k, b.0 - m.0, b.1 - m.1));
+        }
+        found
+    }
+
+    /// 字の並びを置き換えて、間を決める。spaced なら、省いてよい合字は使わない。marks なら、印の位置も決める
+    pub fn run(&self, d: &[u8], items: &mut [Item], spaced: bool, marks: bool) {
         for l in &self.subst {
             if l.optional && spaced {
                 continue;
@@ -237,6 +274,13 @@ impl Shape {
                     }
                 }
                 i += 1;
+            }
+        }
+        if marks && self.has_marks() {
+            for i in 1..items.len() {
+                if items[i].count != 0 {
+                    items[i].on = self.attach(d, items, i);
+                }
             }
         }
         if self.seen.is_empty() {
@@ -370,7 +414,7 @@ fn subst(d: &[u8], kind: u16, at: usize, alternate: u32, items: &mut [Item], i: 
                         s.count = 0;
                     }
                     let rest = items[j + 1..].iter().position(|s| s.count != 0).unwrap_or(items.len() - j - 1);
-                    items[i] = Item { gid: to, changed: true, count: (j + 1 + rest - i) as u16, kern: 0 };
+                    items[i] = Item { gid: to, changed: true, count: (j + 1 + rest - i) as u16, kern: 0, on: None };
                     return Some(());
                 }
             }

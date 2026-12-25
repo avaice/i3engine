@@ -351,7 +351,7 @@ impl Painter {
 
     /// 足りないフォントのファイル（file() が名前）。measure() を使ったレイアウトの後と、set_page・add_font の後に見る
     pub fn missing(&self) -> Option<Missing> {
-        self.faces.missing
+        self.faces.missing.or_else(|| self.faces.fonts.missing())
     }
 
     /// ページが使うフォントを残し、使っていないフォントと生成済みの字形を捨てる。
@@ -1415,8 +1415,12 @@ impl Pass<'_> {
         let at = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
         // 隣の字のかたまりとの間に隙間ができないよう、終わりは切り上げる
         let width = |faces: &mut Faces, s: &str| faces.width(font, spec, s) as i64;
-        let x0 = x + (width(&mut self.faces, text.get(..a as usize).unwrap_or("")) >> 6);
-        let x1 = x + ((width(&mut self.faces, text.get(..b as usize).unwrap_or("")) + 63) >> 6);
+        let (mut from, mut to) = (width(&mut self.faces, text.get(..a as usize).unwrap_or("")), width(&mut self.faces, text.get(..b as usize).unwrap_or("")));
+        if font::rtl(text) {
+            let all = width(&mut self.faces, text);
+            (from, to) = (all - to, all - from);
+        }
+        let (x0, x1) = (x + (from >> 6), x + ((to + 63) >> 6));
         Bounds { x0: at(x0), y0: at(entry.top as i64 + dy), x1: at(x1.max(x0 + 1)), y1: at(entry.bottom as i64 + dy) }.and(clip)
     }
 
@@ -1448,7 +1452,9 @@ impl Pass<'_> {
         }
         shadow::glyphs(self.pixels, self.width, &mut self.corners.shadow, area, visible, color, blur, |pixels, w, h| {
             let at = Bounds { x0: 0, y0: 0, x1: w as i32, y1: h as i32 };
+            self.faces.fonts.set_flat(true);
             draw_text(self.faces, pixels, (w, h), at, x - area.x0 as i64, y - area.y0 as i64, spec, 0xFF_FFFF, text);
+            self.faces.fonts.set_flat(false);
         });
     }
 
@@ -1467,7 +1473,7 @@ fn draw_text(faces: &mut Faces, pixels: &mut [u32], (width, height): (usize, usi
     let fonts = &mut faces.fonts;
     let mut pen = x * UNIT as i64;
     let spaced = spec.letter != 0 || spec.word != 0;
-    if text.len() > LONG_TEXT && !spaced {
+    if text.len() > LONG_TEXT && !spaced && !font::rtl(text) {
         // 切り抜きの左に隠れる字と、右にはみ出す字を省く
         let room = |width: i64| width.clamp(0, i32::MAX as i64) as i32;
         let slack = spec.px.max(12) as i64 * 2 * UNIT as i64; // 字の絵が送り幅からはみ出す分

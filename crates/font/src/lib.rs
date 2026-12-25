@@ -1,5 +1,5 @@
 //! Kingy のブラウザ用フォント。アウトラインのフォント（TrueType・CFF・WOFF）を読み、字幅を測り、字を描く。
-//! 内蔵のフォント（system/fonts/ の sans.ttf と mono.ttf）は add で渡す
+//! 内蔵のフォント（system/fonts/ の sans.ttf・mono.ttf と、そこにない字の emoji.ttf など）は add で渡す
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -7,9 +7,11 @@ extern crate alloc;
 mod brotli;
 mod cff;
 mod brotli_tables;
+mod color;
 mod draw;
 mod inflate;
 mod rast;
+mod script;
 mod sfnt;
 mod shape;
 mod var;
@@ -19,11 +21,14 @@ mod woff2;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
+use script::EXTRAS;
 use sfnt::Sfnt;
 use web::{Entry, Web};
 
 pub use draw::{Rect, Target};
+pub use script::{is_rtl, rtl};
 pub use web::{Link, OutlineId, OutlineInfo};
 
 /// 幅と x の位置の単位。1px が 64
@@ -55,13 +60,17 @@ pub struct Metrics {
 /// まだ add していないファイルが要る
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Missing {
-    mono: bool,
+    file: &'static str,
 }
 
 impl Missing {
-    /// 要るファイルの名前（"sans.ttf" か "mono.ttf"）
+    fn builtin(mono: bool) -> Missing {
+        Missing { file: if mono { "mono.ttf" } else { "sans.ttf" } }
+    }
+
+    /// 要るファイルの名前
     pub fn file(&self) -> &'static str {
-        if self.mono { "mono.ttf" } else { "sans.ttf" }
+        self.file
     }
 }
 
@@ -131,6 +140,9 @@ pub struct Fonts {
     outlines: Vec<Sfnt>,
     builtin: [Option<OutlineId>; 2], // 内蔵のフォント（本文、等幅）
     wanted: Option<bool>,            // 最後に Missing で頼んだもの（等幅か）
+    extras: [Option<OutlineId>; EXTRAS.len()],
+    lacking: Cell<u8>, // 字が出てきたのに、まだ読んでいない EXTRAS（番号の bit）
+    flat: bool,
     shapes: Vec<Entry>,
     web_bytes: usize, // 作って覚えている字の大きさ
     fonts: Vec<Instance>,
@@ -145,18 +157,33 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { outlines: Vec::new(), builtin: [None; 2], wanted: None, shapes: Vec::new(), web_bytes: 0, fonts: Vec::new(), run: Vec::new() }
+        Fonts { outlines: Vec::new(), builtin: [None; 2], wanted: None, extras: [None; EXTRAS.len()], lacking: Cell::new(0), flat: false, shapes: Vec::new(), web_bytes: 0, fonts: Vec::new(), run: Vec::new() }
     }
 
     /// 内蔵のフォントのファイルの中身を渡す。font() が Missing を返したら、そのファイルを読んで渡す
     pub fn add(&mut self, data: impl Into<Cow<'static, [u8]>>) -> Result<(), Invalid> {
         let sfnt = Sfnt::open_shared(data.into()).ok_or(Invalid)?;
+        if self.wanted.is_none() && self.lacking.get() != 0 {
+            self.add_extra(self.lacking.get().trailing_zeros() as usize, sfnt);
+            return Ok(());
+        }
         let mono = self.wanted.take().unwrap_or(sfnt.mono);
         if self.builtin[mono as usize].is_none() {
             self.outlines.push(sfnt);
             self.builtin[mono as usize] = Some(OutlineId(self.outlines.len() as u32 - 1));
         }
         Ok(())
+    }
+
+    /// 引いた字のうち、内蔵のフォントのどれにもなかったものが要るファイル。add で渡して、幅を測り直す
+    pub fn missing(&self) -> Option<Missing> {
+        let lacking = self.lacking.get();
+        (lacking != 0).then(|| Missing { file: EXTRAS[lacking.trailing_zeros() as usize] })
+    }
+
+    /// 絵文字も、draw に渡した 1 色で描く（影や切り抜きの形をとるとき）
+    pub fn set_flat(&mut self, flat: bool) {
+        self.flat = flat;
     }
 
     /// px（画面の倍率を掛けた後の画素数）の大きさの、内蔵のフォント
@@ -221,15 +248,11 @@ impl Fonts {
     /// 字の間を空けた text の幅（1/64 px）
     pub fn width_spaced(&self, font: Font, text: &str, spacing: Spacing) -> i32 {
         let Some(instance) = self.fonts.get(font.0 as usize) else { return 0 };
-        let mut width = 0i64;
-        if self.shapes(font) {
-            self.each(font.0 as usize, text, spacing, |_, _, _, advance| {
-                width += advance as i64;
-                true
-            });
+        let width: i64 = if self.shapes(font) || script::complex(text) {
+            self.place(font.0 as usize, text, spacing).iter().map(|p| p.advance as i64).sum()
         } else {
-            width = text.chars().map(|c| (self.step(instance, font, c) + spacing.after(c)) as i64).sum();
-        }
+            text.chars().map(|c| (self.step(instance, font, c) + spacing.after(c)) as i64).sum()
+        };
         width.clamp(i32::MIN as i64, i32::MAX as i64) as i32
     }
 
@@ -237,7 +260,7 @@ impl Fonts {
     pub fn fit(&self, font: Font, text: &str, max: i32) -> (usize, i32) {
         let Some(instance) = self.fonts.get(font.0 as usize) else { return (0, 0) };
         let mut width = 0i32;
-        if self.shapes(font) {
+        if self.shapes(font) || script::complex(text) {
             // 空白をまたぐ合字やカーニングは行わない（each と同じ区切り）。
             // 長い行を切り抜くとき、入らないと分かった後の単語は調整しない。
             let mut start = 0;
@@ -248,17 +271,11 @@ impl Fonts {
                 } else {
                     text.len()
                 };
-                let mut stop = None;
-                self.each(font.0 as usize, &text[start..end], Spacing::default(), |at, _, _, advance| {
-                    if width.saturating_add(advance) > max {
-                        stop = Some(start + at);
-                        return false;
+                for p in self.place(font.0 as usize, &text[start..end], Spacing::default()) {
+                    if width.saturating_add(p.advance) > max {
+                        return (start + p.at, width);
                     }
-                    width += advance;
-                    true
-                });
-                if let Some(at) = stop {
-                    return (at, width);
+                    width += p.advance;
                 }
                 start = end;
             }
@@ -296,23 +313,46 @@ impl Fonts {
         let mut pen = x;
         let mut run = core::mem::take(&mut self.run);
         run.clear();
-        if self.shapes(font) {
-            self.each(font.0 as usize, text, spacing, |_, font, index, advance| {
-                run.push((font, index, advance));
-                true
-            });
-        } else {
-            run.extend(text.chars().map(|c| {
-                let (font, index, advance) = self.find(font.0 as usize, c);
-                (font, index, advance + spacing.after(c))
-            }));
+        if self.shapes(font) || script::complex(text) {
+            self.run = run;
+            return self.draw_placed(target, clip, font.0 as usize, (x, y), color, text, spacing);
         }
+        run.extend(text.chars().map(|c| {
+            let (font, index, advance) = self.find(font.0 as usize, c);
+            (font, index, advance + spacing.after(c))
+        }));
         for &(font, index, advance) in &run {
-            self.make_web(font, index);
-            self.draw_web(target, clip, font, index, pen, y, color);
+            self.draw_glyph(target, clip, font, index, pen, y, color);
             pen = pen.saturating_add(advance);
         }
         self.run = run;
+        pen
+    }
+
+    // 字の形と位置を決めて描く。次の字の x を返す
+    #[allow(clippy::too_many_arguments)]
+    fn draw_placed(&mut self, target: &mut Target, clip: Rect, font: usize, (x, y): (i32, i32), color: u32, text: &str, spacing: Spacing) -> i32 {
+        let placed = self.place(font, text, spacing);
+        let mut order: Vec<usize> = (0..placed.len()).collect();
+        if script::rtl(text) {
+            let chars: Vec<char> = placed.iter().filter_map(|p| text[p.at..].chars().next()).collect();
+            order = script::visual(&chars);
+        }
+        let mut pens = alloc::vec![x; placed.len()];
+        let mut pen = x;
+        for i in order {
+            pens[i] = pen;
+            pen = pen.saturating_add(placed[i].advance);
+        }
+        let mut at: Vec<(i32, i32)> = Vec::with_capacity(placed.len());
+        for (p, &pen) in placed.iter().zip(&pens) {
+            // 印は、付く字からの位置に置く
+            let on = p.on.and_then(|(base, dx, dy)| at.get(base).map(|b: &(i32, i32)| (b.0.saturating_add(dx), b.1.saturating_sub(dy))));
+            at.push(on.unwrap_or((pen, y.saturating_mul(UNIT))));
+        }
+        for (p, (x, y)) in placed.iter().zip(at) {
+            self.draw_glyph(target, clip, p.font, p.index, x, y.saturating_add(UNIT / 2) >> 6, color);
+        }
         pen
     }
 
@@ -350,9 +390,7 @@ impl Fonts {
             }
         }
         // 字を引いた結果は、フォントの番号を持っている
-        for font in &mut self.fonts {
-            font.web.seen.get_mut().clear();
-        }
+        self.forget_found();
         self.forget();
         self.run = Vec::new();
     }
