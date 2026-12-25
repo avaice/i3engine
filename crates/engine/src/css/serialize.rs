@@ -658,6 +658,7 @@ impl Styles {
             P::Direction => kw(t.direction),
             P::WritingMode => kw(t.writing_mode),
             P::TextOrientation => kw(t.text_orientation),
+            P::TextCombineUpright => kw(t.text_combine),
             P::TextDecorationSkipInk => kw(t.text_decoration_skip_ink),
             P::Cursor => kw(t.cursor),
             P::BorderCollapse => kw(t.border_collapse),

@@ -364,7 +364,7 @@ fn pick<T: Copy>(list: &[T], i: usize, initial: T) -> T {
 
 // 動かせるプロパティか
 fn animatable(p: Prop) -> bool {
-    (p as u16) < Prop::AnimationName as u16 && !matches!(p, Prop::Contain | Prop::Direction | Prop::WritingMode | Prop::TextOrientation | Prop::ContainerType | Prop::ContainerName)
+    (p as u16) < Prop::AnimationName as u16 && !matches!(p, Prop::Contain | Prop::Direction | Prop::WritingMode | Prop::TextOrientation | Prop::TextCombineUpright | Prop::ContainerType | Prop::ContainerName)
 }
 
 impl Styles {

@@ -543,6 +543,7 @@ keywords!(WritingMode {
 });
 keywords!(SkipInk { Auto = k::AUTO, None = k::NONE, All = k::ALL });
 keywords!(TextOrientation { Mixed = k::MIXED, Upright = k::UPRIGHT, Sideways = k::SIDEWAYS | k::SIDEWAYS_RIGHT });
+keywords!(TextCombine { None = k::NONE, All = k::ALL });
 
 // 縦横の向きを入れ替えたもの。turned は、縦に並べるときに使う
 impl BoxStyle {
@@ -985,6 +986,7 @@ pub struct TextStyle {
     pub direction: Direction,
     pub writing_mode: WritingMode,
     pub text_orientation: TextOrientation,
+    pub text_combine: TextCombine,
     pub text_decoration_skip_ink: SkipInk,
     pub cursor: Cursor,
     pub border_collapse: BorderCollapse,
@@ -1483,6 +1485,7 @@ impl TextStyle {
             direction: Direction::Ltr,
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
+            text_combine: TextCombine::None,
             text_decoration_skip_ink: SkipInk::Auto,
             cursor: Cursor::Auto,
             border_collapse: BorderCollapse::Separate,

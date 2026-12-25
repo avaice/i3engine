@@ -14,6 +14,8 @@ pub enum Glyphs {
     Mixed,
     /// 全部
     Upright,
+    /// 並びの全部を 1em の枠の中に横に並べる（縦中横）。入りきらなければ幅を縮める
+    Combined,
 }
 
 /// 字の指定。px は画素数（HiDPI の倍率を掛けた後）

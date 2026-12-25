@@ -83,6 +83,9 @@ impl Faces {
         if spec.glyphs == Glyphs::Along {
             return self.fonts.width_spaced(font, text, spacing(spec));
         }
+        if spec.glyphs == Glyphs::Combined {
+            return if text.is_empty() { 0 } else { em(spec) };
+        }
         let (mut rest, mut sum) = (text, 0i32);
         while let Some((n, pose)) = piece(rest, spec.glyphs) {
             let (now, next) = rest.split_at(n);
@@ -135,6 +138,10 @@ pub fn draw(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: B
         turned(faces, pixels, size, clip, (x, y * UNIT as i64), spec, color, text);
         return;
     }
+    if spec.glyphs == Glyphs::Combined {
+        combined(faces, pixels, size, clip, (x, y), spec, font, color, text);
+        return;
+    }
     let m = faces.fonts.metrics(font);
     let latin = ((m.ascent - m.descent) / 2 + UNIT / 2).div_euclid(UNIT) as i64;
     let middle = faces.middle(font, spec);
@@ -175,6 +182,66 @@ pub fn draw(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: B
                 let left = x * UNIT as i64 - wide as i64 / 2 + by as i64;
                 faces.fonts.draw(&mut target, font, left as i32, row(by), color & 0xFF_FFFF, now);
             }
+        }
+    }
+}
+
+// 縮める前の並びの長さの上限（1em の何倍か）。これより長い並びは、読めない細さになる
+const LONGEST: i32 = 64;
+
+/// 縦中横。(x, y) を上の辺の真ん中とする 1em の枠に、横に並べて描く。入りきらなければ、幅を枠まで縮める
+#[allow(clippy::too_many_arguments)]
+fn combined(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: Bounds, (x, y): (i64, i64), spec: FontSpec, font: Font, color: u32, text: &str) {
+    let m = faces.fonts.metrics(font);
+    let row = y as i32 + ((em(spec) + m.ascent - m.descent) / 2 + UNIT / 2).div_euclid(UNIT);
+    let wide = faces.fonts.width(font, text);
+    let area = Clip { x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: clip.y1 };
+    if wide <= em(spec) {
+        let mut target = Target { pixels, width: size.0, height: size.1, stride: size.0, clip: area };
+        faces.fonts.draw(&mut target, font, x as i32 * UNIT - wide / 2, row, color & 0xFF_FFFF, text);
+        return;
+    }
+    let px = spec.px as i32;
+    let screen = Bounds { x0: 0, y0: 0, x1: size.0 as i32, y1: size.1 as i32 };
+    let left = x as i32 - px / 2;
+    let seen = Bounds { x0: left, y0: row - px * 3 / 2, x1: left + px, y1: row + px * 3 / 4 + 1 }.and(clip).and(screen);
+    if seen.is_empty() {
+        return;
+    }
+    let (n, wide) = if wide > em(spec) * LONGEST { faces.fonts.fit(font, text, em(spec) * LONGEST) } else { (text.len(), wide) };
+    let text = text.get(..n).unwrap_or("");
+    // もとの幅で黒と白の上に描き、違いから濃さを求めて、横に平均する
+    let (w, h) = (((wide + UNIT - 1) / UNIT).max(1) as usize, (seen.y1 - seen.y0) as usize);
+    let mut plates = [vec![0u32; w * h], vec![0xFF_FFFFu32; w * h]];
+    for plate in &mut plates {
+        let mut target = Target { pixels: plate, width: w, height: h, stride: w, clip: Clip { x0: 0, y0: 0, x1: w as i32, y1: h as i32 } };
+        faces.fonts.draw(&mut target, font, 0, row - seen.y0, color & 0xFF_FFFF, text);
+    }
+    let [black, white] = &plates;
+    // 画面の 1 画素は、もとの wide / px 画素。端の画素は、掛かる分だけ数える
+    let (w64, px64) = (w as u64, px as u64);
+    for sx in seen.x0..seen.x1 {
+        let i = (sx - left) as u64;
+        let (from, to) = (i * w64, (i + 1) * w64);
+        for t in 0..h {
+            let (mut ink, mut gone) = ([0u64; 3], [0u64; 3]);
+            for s in from / px64..to.div_ceil(px64).min(w64) {
+                let part = to.min((s + 1) * px64) - from.max(s * px64);
+                let at = t * w + s as usize;
+                for k in 0..3 {
+                    let (b, f) = ((black[at] >> (8 * k) & 255) as u64, (white[at] >> (8 * k) & 255) as u64);
+                    ink[k] += part * b;
+                    gone[k] += part * f.saturating_sub(b);
+                }
+            }
+            let Some(p) = pixels.get_mut((seen.y0 as usize + t) * size.0 + sx as usize) else { continue };
+            let mut out = *p & 0xFF00_0000;
+            for k in 0..3 {
+                let under = (*p >> (8 * k) & 255) as u64;
+                let v = (ink[k] * 255 + under * gone[k] + w64 * 255 / 2) / (w64 * 255);
+                out |= (v.min(255) as u32) << (8 * k);
+            }
+            *p = out;
         }
     }
 }

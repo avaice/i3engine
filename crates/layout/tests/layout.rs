@@ -1834,6 +1834,21 @@ fn vertical_lines_wrap_at_the_height() {
 }
 
 #[test]
+fn combined_text_is_one_upright_glyph() {
+    let place = |css: &str| {
+        let dl = lay("<div>漢<span> 12 </span>字<span>３４</span></div>", &format!("div {{ writing-mode: vertical-rl; width: 100px }} span {{ text-combine-upright: all }} {css}"));
+        (turned(&dl, "12"), turned(&dl, "字"), turned(&dl, "34"))
+    };
+    let (a, b, c) = place("");
+    assert_eq!((a.1, b.1, c.1), (16, 32, 48));
+    assert!(a.0 == b.0 && a.2 == 1);
+    // 中では折り返さず、前後では折り返す
+    let (a, b, c) = place("div { height: 20px; overflow-wrap: anywhere }");
+    assert_eq!((a.1, b.1, c.1), (0, 0, 0));
+    assert_eq!((a.0 - b.0, b.0 - c.0), (16, 16));
+}
+
+#[test]
 fn vertical_percentages_and_margins_use_the_inline_size() {
     let css = "div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 0; padding-left: 10%; width: 50px; height: 50%; background: red }";
     assert_eq!(rect(&lay("<div><p id=p></p></div>", css), RED), r(0, 0, 60, 50));

@@ -651,3 +651,29 @@ fn huge_underlines_look_only_near_the_text() {
     // 拡大を重ねて、字の大きさの指定が大きくなっても、調べる広さは増えない
     whole(&mut shown(u16::MAX), ALL, (0, 0), None);
 }
+
+// 縦中横の並びは、長くても 1em の枠からはみ出さない
+#[test]
+fn combined_text_fits_in_one_em() {
+    for text in ["12", "1234567", &"mW".repeat(2000)] {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        let font = FontSpec { turn: 1, glyphs: layout::Glyphs::Combined, ..spec(32) };
+        page.list.text = text.into();
+        page.list.entries.push(Entry { top: 90, bottom: 142, item: Item::Text { x: 200, y: 100, font, color: 0xFF00_0000, start: 0, len: text.len() as u32 } });
+        let mut painter = painter(page.list);
+        whole(&mut painter, ALL, (0, 0), None);
+        assert!(common::load(&mut painter));
+        let pixels = whole(&mut painter, ALL, (0, 0), None);
+        let mut ink = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if at(&pixels, x, y) != 0xFF_FFFF {
+                    assert!((183..=216).contains(&x) && (99..=133).contains(&y), "{x} {y}");
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 50, "{ink}");
+    }
+}

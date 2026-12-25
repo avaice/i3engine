@@ -795,6 +795,7 @@ impl<'a, N: Names> DeclParser<'a, N> {
             Direction => self.keyword(st::Direction::TABLE, lo, hi),
             WritingMode => self.keyword(st::WritingMode::TABLE, lo, hi),
             TextOrientation => self.keyword(st::TextOrientation::TABLE, lo, hi),
+            TextCombineUpright => self.keyword(st::TextCombine::TABLE, lo, hi),
             TextDecorationSkipInk => self.keyword(st::SkipInk::TABLE, lo, hi),
             Cursor => {
                 // 画像の指定（url(...), ...）は飛ばして、最後のキーワードを使う

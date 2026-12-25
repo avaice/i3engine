@@ -1270,6 +1270,9 @@ impl<'a> Lay<'a> {
 
     pub(crate) fn text(&mut self, ln: &mut Line, fl: &mut Flow, s: &str, sti: u32) {
         let t = ln.tsts[sti as usize];
+        if t.combine != 0 {
+            return self.combined(ln, fl, s, sti);
+        }
         let collapse = t.flags & F_COLLAPSE != 0;
         let wrap = t.flags & F_WRAP != 0;
         let nl = t.flags & F_NL != 0;
@@ -1362,15 +1365,8 @@ impl<'a> Lay<'a> {
             let dots = c == '…' && self.dots(font) && !*japanese.get_or_insert_with(|| text::japanese(s));
             let c = transform(c, t.transform, ln.prev);
             if wrap && ln.word_w > 0 {
-                if t.flags & F_ANY != 0 && !text::glued(ln.prev, c) || (ln.prev != '\0' && can_break(ln.prev, c, t.flags)) {
-                    self.commit(ln, fl, true);
-                } else if t.flags & F_OVERFLOW != 0 && !text::glued(ln.prev, c) && self.overflows(ln, font, c) {
-                    // 1 行に収まらない語は途中で折る
-                    self.commit(ln, fl, true);
-                    ln.soft = true;
-                    self.flush(ln, fl, false);
-                    ln.soft = false;
-                }
+                let a = if t.flags & F_OVERFLOW != 0 { self.adv(font, c) } else { 0 };
+                self.fold(ln, fl, c, a, t.flags);
             }
             if dots {
                 // 間を空けて、前の字とは別に描く（省略記号を足したときと同じ位置になる）
@@ -1402,15 +1398,71 @@ impl<'a> Lay<'a> {
         }
     }
 
+    // 溜めた語と、次に来る幅 a の字 c の間で、折れるなら折る
+    fn fold(&mut self, ln: &mut Line, fl: &mut Flow, c: char, a: i32, flags: u16) {
+        if flags & F_ANY != 0 && !text::glued(ln.prev, c) || (ln.prev != '\0' && can_break(ln.prev, c, flags)) {
+            self.commit(ln, fl, true);
+        } else if flags & F_OVERFLOW != 0 && !text::glued(ln.prev, c) && self.overflows(ln, a) {
+            // 1 行に収まらない語は途中で折る
+            self.commit(ln, fl, true);
+            ln.soft = true;
+            self.flush(ln, fl, false);
+            ln.soft = false;
+        }
+    }
+
+    /// 縦中横の並び。1em の 1 字として行に置く
+    fn combined(&mut self, ln: &mut Line, fl: &mut Flow, s: &str, sti: u32) {
+        let mut t = ln.tsts[sti as usize];
+        let collapse = t.flags & F_COLLAPSE != 0;
+        let list = text::combined(s, collapse, t.flags & F_NL != 0, t.transform);
+        if list.is_empty() && (s.is_empty() || collapse && ln.last_space) {
+            return;
+        }
+        let shown: String = if list.is_empty() { String::from(" ") } else { list.iter().map(|c| c.0).collect() };
+        // 前後で折れるかは、中の字で決まる
+        let first = shown.chars().next().filter(|&c| c != ' ').unwrap_or('\u{3000}');
+        if t.flags & F_WRAP != 0 && ln.word_w > 0 {
+            self.fold(ln, fl, first, t.size, t.flags);
+        }
+        // 枠の真ん中を、まわりの字の上端と下端の真ん中に合わせる
+        if !self.central(t.font) {
+            t.shift += (t.asc - t.desc) / 2;
+            (t.asc, t.desc) = ((t.asc + t.desc) / 2, t.asc + t.desc - (t.asc + t.desc) / 2);
+        }
+        t.font = self.combined_font(t.combine, &shown);
+        t.flags &= !(F_INK | F_INK_ALL);
+        // 隣の字とはまとめずに描く
+        (t.cut, t.orig) = (true, sti);
+        ln.tsts.push(t);
+        let start = self.out.text.len() as u32;
+        let from = self.src.1;
+        for &(c, at) in &list {
+            let out = self.out.text.len() as u32;
+            self.out.text.push(c);
+            self.src.1 = from + at;
+            self.note_src(out, c.len_utf8() as u32, c.len_utf16() as u32, c);
+        }
+        if list.is_empty() {
+            self.out.text.push(' ');
+        }
+        let w = self.run_width(t.font, start, start + shown.len() as u32);
+        ln.segs.push(Seg { kind: TEXT, st: (ln.tsts.len() - 1) as u32, a: start, b: shown.len() as u32, w });
+        ln.word_w = ln.word_w.saturating_add(w);
+        ln.word_content = true;
+        ln.last_space = false;
+        ln.col += 1;
+        ln.prev = shown.chars().next_back().filter(|&c| c != ' ').unwrap_or('\u{3000}');
+    }
+
     /// 標準のフォントの … は和文用で、字の中ほどに出る。和文のない字では、下に並ぶ点 3 つにする
     fn dots(&mut self, font: u16) -> bool {
         let spec = self.fonts[font as usize].spec;
         !spec.mono && !self.m.own_glyph(spec, '…')
     }
 
-    // 溜めた語に c を足すと、1 行に収まらないか
-    fn overflows(&mut self, ln: &mut Line, font: u16, c: char) -> bool {
-        let a = self.adv(font, c);
+    // 溜めた語に幅 a の字を足すと、1 行に収まらないか
+    fn overflows(&mut self, ln: &mut Line, a: i32) -> bool {
         let complex = ln.complex;
         if ln.word_w + a <= ln.avail {
             return false;
@@ -2132,6 +2184,14 @@ impl<'a> Lay<'a> {
         for (i, s) in ln.segs[..n].iter().enumerate() {
             let live = tab == 0 || i >= tab;
             match s.kind {
+                // 縦中横は、和文の 1 字と同じ
+                TEXT if ln.tsts[s.st as usize].combine != 0 => {
+                    if prev != '\0' && live && after {
+                        gaps.push((i, 0));
+                    }
+                    after |= live;
+                    prev = '\u{3000}';
+                }
                 TEXT => {
                     let text = self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or("");
                     for (at, c) in text.char_indices() {
@@ -2189,6 +2249,7 @@ impl<'a> Lay<'a> {
         let mut classes = Vec::new();
         for s in &ln.segs[..n] {
             match s.kind {
+                TEXT if ln.tsts[s.st as usize].combine != 0 => classes.push(bidi::Class::L),
                 TEXT => classes.extend(self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or("").chars().map(bidi::class)),
                 SPACE | GAP => classes.push(bidi::Class::Ws),
                 ATOM => classes.push(bidi::Class::On),
@@ -2201,8 +2262,8 @@ impl<'a> Lay<'a> {
         let mut levels: Vec<Option<u8>> = Vec::with_capacity(n);
         for i in 0..n {
             let s = ln.segs[i];
-            if s.kind != TEXT {
-                levels.push(if matches!(s.kind, SPACE | GAP | ATOM) { found.next() } else { None });
+            if s.kind != TEXT || ln.tsts[s.st as usize].combine != 0 {
+                levels.push(if matches!(s.kind, TEXT | SPACE | GAP | ATOM) { found.next() } else { None });
                 segs.push(s);
                 continue;
             }
@@ -2328,7 +2389,7 @@ impl<'a> Lay<'a> {
                 let wrap = flags & F_WRAP != 0;
                 let fits = |x: i32| x.saturating_add(ew) <= limit;
                 match s.kind {
-                    TEXT => {
+                    TEXT if ln.tsts[s.st as usize].combine == 0 => {
                         let text = String::from(self.out.text.get(s.a as usize..(s.a + s.b) as usize).unwrap_or(""));
                         let font = ln.tsts[s.st as usize].font;
                         let (mut off, x0) = (0u32, x);
@@ -2344,7 +2405,7 @@ impl<'a> Lay<'a> {
                             prev = c;
                         }
                     }
-                    SPACE | ATOM => {
+                    TEXT | SPACE | ATOM => {
                         if fits(x) {
                             any = Some((i, 0, x, x));
                             if wrap {

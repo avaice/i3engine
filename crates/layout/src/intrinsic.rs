@@ -49,6 +49,8 @@ struct Ts {
     flags: u16,
     transform: engine::css::TextTransform,
     tab: u32,
+    /// 縦中横なら 1em の幅、しないなら 0
+    em: i32,
 }
 
 impl<'a> Lay<'a> {
@@ -187,7 +189,7 @@ impl<'a> Lay<'a> {
 
     fn ts(&mut self, st: Style<'a>) -> Ts {
         let t = self.tst(st, 0);
-        Ts { font: t.font, flags: t.flags, transform: t.transform, tab: t.tab }
+        Ts { font: t.font, flags: t.flags, transform: t.transform, tab: t.tab, em: if t.combine != 0 { t.size } else { 0 } }
     }
 
     /// parent の子（first から stop の手前まで）を流し込んだときの、中身の幅
@@ -287,6 +289,23 @@ impl<'a> Lay<'a> {
         let collapse = t.flags & F_COLLAPSE != 0;
         let wrap = t.flags & F_WRAP != 0;
         let nl = t.flags & F_NL != 0;
+        if t.em != 0 {
+            let list = text::combined(s, collapse, nl, t.transform);
+            if list.is_empty() && (s.is_empty() || collapse && acc.last_space) {
+                return;
+            }
+            let of = |c: Option<&(char, u32)>| c.map_or('\u{3000}', |c| if c.0 == ' ' { '\u{3000}' } else { c.0 });
+            let (first, last) = (of(list.first()), of(list.last()));
+            if wrap && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 && !text::glued(acc.prev, first) || acc.prev != '\0' && can_break(acc.prev, first, t.flags)) {
+                acc.end_word();
+            }
+            acc.line = acc.line.saturating_add(acc.sp).saturating_add(t.em);
+            acc.sp = 0;
+            acc.word = acc.word.saturating_add(t.em);
+            acc.prev = last;
+            acc.last_space = false;
+            return;
+        }
         let shaped = self.shaped(t.font) || s.chars().any(text::complex);
         // 切れ目からここまでの字の並び（合字とカーニングを入れるとき）
         let mut run = String::new();

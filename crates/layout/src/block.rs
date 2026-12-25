@@ -1762,8 +1762,7 @@ impl<'a> Lay<'a> {
             _ if own || st.text.list_style_string != 0 => {
                 let mut s = String::new();
                 self.marker_str(node, st, own, 0, &mut s);
-                let w = if rtl { 0 } else { self.str_width(t.font, &s) };
-                self.text_str(x - w, base, &t, &s);
+                self.marker_text(x, base, t, s, rtl);
             }
             ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
                 // 字の上の端からの高さの 3 分の 1 の丸
@@ -1796,10 +1795,23 @@ impl<'a> Lay<'a> {
             _ => {
                 let mut s = String::new();
                 self.marker_str(node, st, false, ordinal, &mut s);
-                let w = if rtl { 0 } else { self.str_width(t.font, &s) };
-                self.text_str(x - w, base, &t, &s);
+                self.marker_text(x, base, t, s, rtl);
             }
         }
+    }
+
+    // 外側の印の文字。x は印の終わり（右から左なら始まり）
+    fn marker_text(&mut self, x: i32, base: i32, mut t: TextSt, mut s: String, rtl: bool) {
+        let mut base = base;
+        if t.combine != 0 {
+            s = crate::text::combined(&s, t.flags & F_COLLAPSE != 0, t.flags & F_NL != 0, t.transform).into_iter().map(|c| c.0).collect();
+            if !self.central(t.font) {
+                base -= (t.asc - t.desc) / 2;
+            }
+            t.font = self.combined_font(t.combine, &s);
+        }
+        let w = if rtl { 0 } else { self.str_width(t.font, &s) };
+        self.text_str(x - w, base, &t, &s);
     }
 
     /// mark 以降に溜まった position: absolute / fixed の箱を、cb（x, y, w, h）を基準に置く。

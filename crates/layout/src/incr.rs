@@ -506,6 +506,8 @@ impl<'a> Lay<'a> {
         for v in [cx.x, cx.w, cx.h, cx.pending.pos, cx.pending.neg, cx.top_escape as i32] {
             h.add(v as i64);
         }
+        // 幅の決まった箱を寄せる側は、囲む箱の向きで決まる
+        h.add(self.in_rtl_flow(node, st) as i64);
         if self.vertical {
             h.add(self.styles.1 as i64);
             h.add(self.cross_key(node));

@@ -137,6 +137,8 @@ const DECLS: &[&str] = &[
     "writing-mode: vertical-lr; height: 90px",
     "writing-mode: horizontal-tb",
     "writing-mode: vertical-rl; text-orientation: upright",
+    "writing-mode: vertical-rl; text-combine-upright: all",
+    "text-combine-upright: all",
     "writing-mode: sideways-lr",
     "direction: rtl",
     "position: absolute; align-self: center",

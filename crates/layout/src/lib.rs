@@ -405,6 +405,8 @@ pub(crate) struct TextSt {
     pub shadow: u32,
     /// タブの幅（字の数）
     pub tab: u32,
+    /// 縦中横にする字の設定（Lay::combine の番号。0 はしない）
+    pub combine: u16,
 }
 
 /// line-clamp で行を数えている間の状態（同じブロック整形文脈の行だけを数える）
@@ -454,6 +456,8 @@ pub(crate) struct Lay<'a> {
     /// 0 でなければ描かない（opacity: 0 の中）
     pub mute: u32,
     pub(crate) fonts: Vec<Box<FontInfo>>,
+    /// 縦中横にするフォント（もとの番号、字の数ごとの指定）
+    combined: Vec<(u16, [FontSpec; 4])>,
     /// font-family の番号 → Measure::family が返した番号
     pub(crate) families: Vec<(u32, u16)>,
     /// 中身から決まる幅（最小, 最大）の覚え。枠まで含む
@@ -1083,6 +1087,7 @@ impl<'a> Lay<'a> {
             depth: 0,
             mute: 0,
             fonts: Vec::new(),
+            combined: Vec::new(),
             families: Vec::new(),
             memo: Vec::new(),
             waiting: BTreeSet::new(),
@@ -1475,9 +1480,9 @@ impl<'a> Lay<'a> {
     }
 
     // font-kerning・font-variant・font-feature-settings を、機能の並びにする（後ろのものが勝つ）
-    fn features(&mut self, t: &TextStyle) -> u16 {
+    fn features(&mut self, t: &TextStyle, extra: Option<&[u8; 4]>) -> u16 {
         use engine::css::{FontCaps, FontKerning};
-        if t.font_features == 0 && t.font_kerning != FontKerning::None && t.font_ligatures == 0 && t.font_numeric == 0 && t.font_caps == FontCaps::Normal {
+        if extra.is_none() && t.font_features == 0 && t.font_kerning != FontKerning::None && t.font_ligatures == 0 && t.font_numeric == 0 && t.font_caps == FontCaps::Normal {
             return 0;
         }
         let mut list: Vec<(u32, i32)> = Vec::new();
@@ -1509,7 +1514,7 @@ impl<'a> Lay<'a> {
             FontCaps::Unicase => &[b"unic"],
             FontCaps::TitlingCaps => &[b"titl"],
         };
-        caps.iter().for_each(|tag| set(tag, 1));
+        caps.iter().copied().chain(extra).for_each(|tag| set(tag, 1));
         list.extend_from_slice(self.styles.font_variations(t.font_features));
         self.m.variation(&list)
     }
@@ -1519,11 +1524,16 @@ impl<'a> Lay<'a> {
         let Some(f) = self.fonts.get(font as usize) else { return font };
         let mut spec = f.spec;
         spec.px = ((spec.px as u32 * num + den / 2) / den).max(1) as u16;
+        self.font_of(spec).unwrap_or(font)
+    }
+
+    // spec の番号。種類が多すぎれば None
+    fn font_of(&mut self, spec: FontSpec) -> Option<u16> {
         if let Some(i) = self.fonts.iter().position(|f| f.spec == spec) {
-            return i as u16;
+            return Some(i as u16);
         }
         if self.fonts.len() >= 4096 {
-            return font;
+            return None;
         }
         let m = self.m.metrics(spec);
         self.fonts.push(Box::new(FontInfo {
@@ -1534,7 +1544,44 @@ impl<'a> Lay<'a> {
             ascii: [UNSET; 128],
             shaped: self.m.shapes(spec),
         }));
-        (self.fonts.len() - 1) as u16
+        Some((self.fonts.len() - 1) as u16)
+    }
+
+    /// 縦中横にする字の設定の番号（しないなら 0）。font は字のフォント
+    fn combine(&mut self, t: &TextStyle, font: u16) -> u16 {
+        use engine::css::{TextCombine, WritingMode};
+        let vertical = matches!(t.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && self.styles.1 != Axes::Down;
+        if t.text_combine == TextCombine::None || !vertical {
+            return 0;
+        }
+        if let Some(i) = self.combined.iter().position(|c| c.0 == font) {
+            return i as u16 + 1;
+        }
+        let Some(f) = self.fonts.get(font as usize) else { return 0 };
+        let spec = FontSpec { letter: 0, word: 0, glyphs: Glyphs::Combined, ..f.spec };
+        // 2〜4 字のときに使う、幅の狭い字の形（組み込みのフォントは持たない）
+        let mut tags = [spec.features; 4];
+        if spec.family != 0 {
+            for (i, tag) in [b"hwid", b"twid", b"qwid"].into_iter().enumerate() {
+                tags[i + 1] = self.features(t, Some(tag));
+            }
+        }
+        self.combined.push((font, tags.map(|features| FontSpec { features, ..spec })));
+        self.combined.len() as u16
+    }
+
+    /// 縦中横の並び s を描くフォント。combine は TextSt::combine
+    pub(crate) fn combined_font(&mut self, combine: u16, s: &str) -> u16 {
+        let Some(&(font, specs)) = self.combined.get((combine as usize).wrapping_sub(1)) else { return 0 };
+        let em = specs[0].px as i32 * 64;
+        let n = s.chars().count();
+        let mut wide = |spec: FontSpec| self.m.run(FontSpec { glyphs: Glyphs::Along, turn: 0, ..spec }, s);
+        // 入りきらない並びは、入りきる狭い字の形があれば使う。なければ描くときに縮める
+        let spec = match specs.get(n.wrapping_sub(1)) {
+            Some(&narrow) if n > 1 && narrow != specs[0] && wide(specs[0]) > em && wide(narrow) <= em => narrow,
+            _ => specs[0],
+        };
+        self.font_of(spec).unwrap_or(font)
     }
 
     pub(crate) fn font(&mut self, t: &TextStyle) -> u16 {
@@ -1548,29 +1595,14 @@ impl<'a> Lay<'a> {
             weight: t.font_weight.clamp(1, 1000),
             family: self.family(t.font_family),
             vary: if t.font_variations == 0 { 0 } else { self.m.variation(self.styles.font_variations(t.font_variations)) },
-            features: self.features(t),
+            features: self.features(t, None),
             synth: (t.font_synthesis_weight == FontSynthesis::Auto) as u8 | ((t.font_synthesis_style == FontSynthesis::Auto) as u8) << 1,
             glyphs,
             turn,
             letter: self.px(t.letter_spacing).clamp(-0x7000, 0x7000) as i16,
             word: self.px(t.word_spacing).clamp(-0x7000, 0x7000) as i16,
         };
-        if let Some(i) = self.fonts.iter().position(|f| f.spec == spec) {
-            return i as u16;
-        }
-        if self.fonts.len() >= 4096 {
-            return 0;
-        }
-        let m = self.m.metrics(spec);
-        self.fonts.push(Box::new(FontInfo {
-            spec,
-            asc: m.ascent.clamp(0, LIM),
-            desc: m.descent.clamp(0, LIM),
-            gap: m.line_gap.clamp(0, LIM),
-            ascii: [UNSET; 128],
-            shaped: self.m.shapes(spec),
-        }));
-        (self.fonts.len() - 1) as u16
+        self.font_of(spec).unwrap_or(0)
     }
 
     #[inline]
@@ -1602,7 +1634,7 @@ impl<'a> Lay<'a> {
     }
 
     pub(crate) fn str_width(&mut self, font: u16, s: &str) -> i32 {
-        if let Some(f) = self.fonts.get(font as usize).filter(|f| f.shaped) {
+        if let Some(f) = self.fonts.get(font as usize).filter(|f| f.shaped || f.spec.glyphs == Glyphs::Combined) {
             return self.m.width(f.spec, s).clamp(0, LIM);
         }
         if s.len() > 1
@@ -1714,6 +1746,7 @@ impl<'a> Lay<'a> {
             shift,
             size,
             link: self.cur_link,
+            combine: self.combine(t, font),
         }
     }
 
