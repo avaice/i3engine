@@ -88,6 +88,11 @@ TypeError
         ("(async () => { try { await 0; confirm('leave'); } finally { console.log('finally'); } })().catch(() => console.log('catch'));", "confirm \"leave\""),
         ("addEventListener('x', () => confirm('leave')); addEventListener('x', () => console.log('second')); dispatchEvent(new Event('x')); console.log('after');", "confirm \"leave\""),
         ("function* g() { try { yield confirm('leave'); } finally { console.log('finally'); } } for (const x of g()) console.log(x);", "confirm \"leave\""),
+        // 打ち切りは、ページの reject や例外のプロパティにも渡らない
+        ("class P extends Promise { constructor(f) { super((a, b) => f(a, (e) => { console.log('reject'); b(e); })); } } P.resolve(1).then(() => confirm('leave')); new P(() => alert('leave'));", "alert \"leave\"\nconfirm \"leave\""),
+        ("const s = new DisposableStack(); s.defer(() => { throw 1; }); s.defer(() => confirm('leave')); s.defer(() => { throw 2; }); try { s.dispose(); } catch (e) { console.log('catch'); }", "confirm \"leave\""),
+        ("const s = new AsyncDisposableStack(); s.defer(() => { throw 1; }); s.defer(async () => { await 0; confirm('leave'); }); s.disposeAsync().catch((e) => console.log('catch'));", "confirm \"leave\""),
+        ("const s = new AsyncDisposableStack(); s.defer(() => confirm('leave')); s.defer(() => { throw 1; }); s.disposeAsync().catch((e) => console.log('catch'));", "confirm \"leave\""),
         // 残りのマイクロタスクは次の機会に
         ("function f() { queueMicrotask(f); confirm('leave'); } f();", "confirm \"leave\"\nconfirm \"leave\""),
     ] {
