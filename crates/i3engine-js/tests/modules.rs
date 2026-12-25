@@ -120,6 +120,16 @@ fn module_semantics() {
     assert_eq!(run(&files, "main"), "undefined undefined undefined");
 }
 
+/// 属性の意味を決めるのは埋め込む側なので、書かれたとおりに渡す
+#[test]
+fn attributes_reach_host() {
+    let mut vm = Vm::new(32 << 20);
+    let id = vm.module_compile("import x from 'x' with { type: 'json' }; import 'y';".to_string(), "main").unwrap();
+    assert_eq!(vm.module_requests(id), ["x", "y"]);
+    assert_eq!(vm.module_request_attributes(id, 0), [("type".to_string(), "json".to_string())]);
+    assert!(vm.module_request_attributes(id, 1).is_empty());
+}
+
 #[test]
 fn errors() {
     let missing = run(&[("main", "import { nope } from 'x';"), ("x", "export const a = 1;")], "main");
@@ -133,8 +143,6 @@ fn errors() {
     assert!(undeclared.starts_with("SyntaxError"), "{undeclared}");
     let duplicate = run(&[("main", "export const a = 1; export { a };")], "main");
     assert!(duplicate.starts_with("SyntaxError"), "{duplicate}");
-    let attributes = run(&[("main", "import x from 'x' with { type: 'json' };"), ("x", "")], "main");
-    assert!(attributes.starts_with("SyntaxError: Import attributes are not supported"), "{attributes}");
     let thrown = run(&[("main", "import 'x'; log.push('no');"), ("x", "throw new Error('boom');")], "main");
     assert_eq!(thrown, "Error: boom");
 }

@@ -2,7 +2,7 @@
 4 | 4,5,6,7 | 2 | 0 | 16 | 14,15
 4 | 4
 4
-RangeError | Invalid array buffer length
+RangeError | Invalid index
 TypeError | Constructor ArrayBuffer requires 'new'
 TypeError
 true | true | 4
@@ -16,7 +16,7 @@ true | true | 4
 7 | 7 | 7
 RangeError | Offset is outside the bounds of the DataView
 RangeError | Offset is outside the bounds of the DataView
-RangeError | Offset is outside the bounds of the DataView
+RangeError | Invalid index
 TypeError | Cannot convert 1 to a BigInt
 TypeError | First argument to DataView constructor must be an ArrayBuffer
 RangeError | Start offset 17 is outside the bounds of the buffer
