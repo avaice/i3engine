@@ -88,8 +88,7 @@ impl Permissions {
     /// 応答のヘッダーを読む。origin は文書の出どころ
     pub fn declare(&mut self, headers: &[(String, String)], origin: &str) {
         let values: Vec<&str> = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("permissions-policy")).map(|(_, value)| value.as_str()).collect();
-        for (name, value) in dictionary(&values.join(",")).unwrap_or_default() {
-            let Some(feature) = Feature::parse(&name) else { continue };
+        for (feature, value) in dictionary(&values.join(",")).unwrap_or_default() {
             let mut list = Allowlist::default();
             for item in value {
                 match item {
@@ -143,7 +142,8 @@ fn parse_allow(text: &str) -> Vec<(Feature, Allowlist)> {
                 list.src = true;
             } else if let Some(url) = Url::parse(word, None).filter(|url| url.scheme != "blob" && url.username.is_empty() && url.password.is_empty()) {
                 let origin = url.origin();
-                if origin != "null" {
+                // 「*.」はヘッダーだけ（Chrome と同じ）
+                if origin != "null" && !origin.contains('*') {
                     list.sources.push(origin);
                 }
             }
@@ -162,10 +162,10 @@ enum Item {
     Other,
 }
 
-/// 名前と値（リストでない値は 1 つ）。形が正しくなければ、全体を捨てる
-fn dictionary(text: &str) -> Option<Vec<(String, Vec<Item>)>> {
+/// 知っている機能と値（リストでない値は 1 つ）。形が正しくなければ、全体を捨てる
+fn dictionary(text: &str) -> Option<Vec<(Feature, Vec<Item>)>> {
     let mut p = Parser(text.trim_matches(' '));
-    let mut found: Vec<(String, Vec<Item>)> = Vec::new();
+    let mut found: Vec<(Feature, Vec<Item>)> = Vec::new();
     while !p.0.is_empty() {
         let name = p.key()?;
         let mut value = Vec::new();
@@ -188,9 +188,11 @@ fn dictionary(text: &str) -> Option<Vec<(String, Vec<Item>)>> {
         }
         p.parameters()?;
         // 同じ名前は、後のものを使う
-        match found.iter_mut().find(|(old, _)| *old == name) {
-            Some((_, old)) => *old = value,
-            None => found.push((name, value)),
+        if let Some(feature) = Feature::parse(name) {
+            match found.iter_mut().find(|(old, _)| *old == feature) {
+                Some((_, old)) => *old = value,
+                None => found.push((feature, value)),
+            }
         }
         p.0 = p.0.trim_start_matches([' ', '\t']);
         if p.0.is_empty() {
@@ -229,11 +231,11 @@ impl<'a> Parser<'a> {
         found
     }
 
-    fn key(&mut self) -> Option<String> {
+    fn key(&mut self) -> Option<&'a str> {
         if !self.0.starts_with(|c: char| c.is_ascii_lowercase() || c == '*') {
             return None;
         }
-        Some(self.take(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.*".contains(c)).to_string())
+        Some(self.take(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.*".contains(c)))
     }
 
     fn parameters(&mut self) -> Option<()> {
@@ -335,6 +337,7 @@ mod tests {
             ("autoplay 'self' 'src'", true, true, false),
             ("autoplay https://in.test/path", false, true, false),
             ("autoplay in.test", false, false, false),
+            ("autoplay https://*.test", false, false, false),
             ("autoplay https://user@in.test", false, false, false),
             ("autoplay https://moved.test", false, false, true),
             ("clipboard-write", true, false, false),
@@ -387,6 +390,9 @@ mod tests {
             let got = [top.allows(Feature::Autoplay), allowed(&top, "", TOP, true, TOP), allowed(&top, "autoplay", IN, true, IN)];
             assert_eq!(got, want, "{value}");
         }
+        // 知らない名前がいくつあっても、読める
+        let many: String = (0..60000).map(|i| alloc::format!("x{i},")).collect();
+        assert!(!declared(&(many + "autoplay=()")).allows(Feature::Autoplay));
         // ヘッダーが 2 つあれば、つないで読む
         let mut two = Permissions::default();
         two.declare(&[("permissions-policy".into(), "camera=()".into()), ("permissions-policy".into(), "autoplay=()".into())], TOP);

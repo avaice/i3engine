@@ -55,6 +55,12 @@ function show() {{
         let (kind, data) = step.split_once('=').map_or((*step, None), |(a, b)| (a, Some(b)));
         match kind {
             "type" => data.unwrap().chars().for_each(|c| assert!(web::host::edit(&mut vm, "insertText", Some(&c.to_string())), "{:?}", out.borrow())),
+            // 別のサイトの iframe の、allow 属性
+            "allow" => {
+                let container = web::permissions::Container { origin: "https://a.test".into(), src: "https://b.test".into(), allow: data.unwrap().into(), initial: true, ..Default::default() };
+                let permissions = web::permissions::Permissions::inherit(&container, "https://b.test");
+                web::Page::set_security(&mut vm, web::security::Context { permissions, ..Default::default() });
+            }
             "copy" | "cut" => {
                 if let (Some(text), _) = web::host::copy(&mut vm, kind == "cut", data.unwrap()) {
                     out.borrow_mut().push(format!("write {text}"));
@@ -216,6 +222,9 @@ fn forgery() {
         assert_eq!(run("a|", "", &[step, select]), "false\n|a");
     }
     assert_eq!(run("a|", "", &["key=x", select]), "wrote a\ntrue\n|a");
+    assert_eq!(run("a|", "", &["allow=", "key=x", select]), "false\n|a");
+    assert_eq!(run("a|", "", &["allow=clipboard-write 'none'", "key=x", select]), "false\n|a");
+    assert_eq!(run("a|", "", &["allow=clipboard-write", "key=x", select]), "wrote a\ntrue\n|a");
     // コンストラクタや dispatchEvent を差し替えても、作ったイベントは isTrusted にならない
     let forge = "js=const c = new MouseEvent('click', { bubbles: true }), all = ['Event', 'ClipboardEvent', 'InputEvent', 'CompositionEvent', 'TextEvent', 'ToggleEvent', 'CommandEvent'];
         for (const n of all) { const C = window[n]; if (n !== 'Event') Object.setPrototypeOf(C, function () { return c; }); window[n] = function () { return c; }; }
