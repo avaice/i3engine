@@ -523,9 +523,10 @@ impl Code {
 
     /// IC を読む（表がまだなければ空）
     #[inline(always)]
-    pub fn ic(&self, i: u32) -> Ic {
+    pub fn ic(&self, i: u32) -> &Ic {
+        const EMPTY: &Ic = &Ic { shape: 0, kind: 0, off: 0, holder: 0, holder_shape: 0, mid: 0 };
         // 表は空か、IC の個数ぶんある
-        if self.ics.is_empty() { Ic::default() } else { unsafe { *self.ics.get_unchecked(i as usize) } }
+        if self.ics.is_empty() { EMPTY } else { unsafe { self.ics.get_unchecked(i as usize) } }
     }
 
     /// IC に覚える（表がなければ覚えない）

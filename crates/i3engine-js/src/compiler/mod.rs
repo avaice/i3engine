@@ -183,6 +183,10 @@ pub struct Compiler<'s, 'v> {
     jumps: Vec<Jumpable>,
     /// 後ろへの飛び（ループ）があるか
     has_loop: bool,
+    /// acc と同じ値だと分かっているレジスタ
+    acc_reg: Option<u32>,
+    /// 直前の位置の記録は、出力を省いた命令のもの
+    pos_skipped: bool,
     /// 環境の深さ（関数の入口の環境から数えて）
     ctx_depth: u16,
     /// 中の関数から参照される名前（これらは環境に置く）
@@ -235,6 +239,8 @@ impl<'s, 'v> Compiler<'s, 'v> {
             names: BTreeMap::new(),
             jumps: Vec::new(),
             has_loop: false,
+            acc_reg: None,
+            pos_skipped: false,
             ctx_depth: 0,
             captured: BTreeSet::new(),
             captured_all: false,
@@ -259,11 +265,23 @@ impl<'s, 'v> Compiler<'s, 'v> {
 
     // ---- 出力 ----
 
-    fn pc(&self) -> u32 {
+    /// 飛び先や範囲の端になる位置。ここから先は acc の中身を仮定しない
+    fn pc(&mut self) -> u32 {
+        self.acc_reg = None;
         self.code.bytecode.len() as u32
     }
 
     pub(crate) fn emit(&mut self, op: Op, args: &[u32]) {
+        if matches!(op, Op::Ldar | Op::Star) {
+            if self.acc_reg == Some(args[0]) {
+                self.pos_skipped = true;
+                return;
+            }
+            self.acc_reg = Some(args[0]);
+        } else {
+            self.acc_reg = None;
+        }
+        self.pos_skipped = false;
         let b = &mut self.code.bytecode;
         room(b, 1 + 4 * args.len());
         b.push(op as u8);
@@ -371,7 +389,10 @@ impl<'s, 'v> Compiler<'s, 'v> {
     }
 
     fn pos(&mut self, at: u32) {
-        let pc = self.pc();
+        let pc = self.code.bytecode.len() as u32;
+        if core::mem::take(&mut self.pos_skipped) {
+            self.pos_raw.pop_if(|&mut (p, _)| p == pc);
+        }
         if self.pos_raw.last().map(|&(p, _)| p) != Some(pc) {
             room(&mut self.pos_raw, 1);
             self.pos_raw.push((pc, at));
