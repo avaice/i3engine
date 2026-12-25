@@ -97,10 +97,11 @@ fn pongs_and_failure() {
     }
     web::Page::run_script(&mut vm, "console.log(ws.bufferedAmount)", "test");
 
-    // 溜められないものは渡されず、bufferedAmount には数える
-    web::Page::run_script(&mut vm, "ws.send('x'.repeat(1001)); console.log(ws.bufferedAmount)", "test");
+    // 溜められないものを頼まれたら、そのあとの分も close も渡さず、bufferedAmount には数える。相手が閉じても、失敗で終わる
+    web::Page::run_script(&mut vm, "ws.send('x'.repeat(1001)); ws.send('y'); ws.close(); console.log(ws.bufferedAmount)", "test");
+    web::websocket::received(&mut vm, 1, b"\x89\x01a\x88\x00");
     assert!(sent.borrow().is_empty());
 
     web::websocket::failed(&mut vm, 1, "full");
-    assert_eq!(out.borrow().join("\n"), "open undefined\n0\n1001\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
+    assert_eq!(out.borrow().join("\n"), "open undefined\n0\n1002\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
 }

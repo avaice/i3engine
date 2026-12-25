@@ -63,6 +63,8 @@ struct Socket {
     ponging: usize,
     /// その次に送る pong。溜めずに、最後の ping への 1 つだけにする（RFC 6455 の 5.5.3）
     pong: Option<Vec<u8>>,
+    /// 溜めておけないものを頼まれた。もう何も渡さず、error で終わる（仕様の full）
+    full: bool,
 }
 
 /// 届いたものから 1 つ読み取った結果
@@ -305,7 +307,7 @@ fn send_frame(vm: &Vm, id: u32, op: u8, body: &[u8], payload: usize) {
 }
 
 fn send(vm: &Vm, id: u32, data: Vec<u8>, payload: usize) {
-    if let Some(socket) = find(vm, id) {
+    if let Some(socket) = find(vm, id).filter(|socket| !socket.full) {
         socket.unsent += data.len();
         match socket.queue.back_mut() {
             Some(last) if last.0.max(last.1) + data.len() <= MERGE => *last = (last.0 + data.len(), last.1 + payload),
@@ -328,7 +330,7 @@ fn call(vm: &mut Vm, args: &[Value]) {
 fn finish(vm: &mut Vm, id: u32, code: u16, reason: &str, clean: bool, failed: bool) {
     let Some(socket) = remove(vm, id) else { return };
     let reason = vm.new_str(reason);
-    call(vm, &[Value::smi(3), Value::smi(id as i32), Value::smi(i32::from(code)), reason, Value::bool(clean), Value::bool(failed), Value::smi(socket.buffered() as i32)]);
+    call(vm, &[Value::smi(3), Value::smi(id as i32), Value::smi(i32::from(code)), reason, Value::bool(clean), Value::bool(failed || socket.full), Value::smi(socket.buffered() as i32)]);
 }
 
 /// fail the WebSocket connection
@@ -363,7 +365,7 @@ pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
     let Some(socket) = find(vm, id) else { return };
     socket.input.extend_from_slice(data);
     // JS を呼ぶたびに、閉じられているかもしれない
-    while let Some(step) = find(vm, id).and_then(Socket::step) {
+    while let Some(step) = find(vm, id).filter(|socket| !socket.full).and_then(Socket::step) {
         match step {
             Step::Head(cookies, checked) => {
                 if !cookies.is_empty() {
@@ -482,7 +484,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let refused = security::check(&client, Kind::Connect, None, false, &url, false).err();
     let busy = connecting(vm, &url);
     let p = page(vm);
-    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, queue: VecDeque::new(), unsent: 0, ponging: 0, pong: None });
+    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, queue: VecDeque::new(), unsent: 0, ponging: 0, pong: None, full: false });
     let why = match refused {
         None if busy || p.embedder.socket_open(id, &url, &client) => return Ok(Value::TRUE),
         why => why.unwrap_or(UNAVAILABLE),
@@ -497,12 +499,13 @@ fn send_message(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let Some(data) = bytes_of(vm, arg(args, 1)) else { return Ok(Value::FALSE) };
     let op = if vm.to_boolean(arg(args, 2)) { TEXT } else { BINARY };
-    // 溜められるかは、フレームを作る（写しができる）前に調べる
-    let ready = find(vm, id).is_some_and(|socket| socket.open && !socket.closing) && page(vm).embedder.socket_room(id, data.len());
-    if ready {
+    let Some(socket) = find(vm, id).filter(|socket| socket.open && !socket.closing && !socket.full) else { return Ok(Value::FALSE) };
+    // フレームを作る（写しができる）前に調べる
+    socket.full = !page(vm).embedder.socket_room(id, data.len());
+    if !socket.full {
         send_frame(vm, id, op, data, data.len());
     }
-    Ok(Value::bool(ready))
+    Ok(Value::bool(!socket.full))
 }
 
 /// N.socketClose(id, code か undefined, 理由) → 閉じる手順に入ったか。つながる前なら、やめて false。もう閉じていれば何もしない
