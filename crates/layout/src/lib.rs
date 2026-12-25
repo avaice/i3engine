@@ -1161,7 +1161,8 @@ impl<'a> Lay<'a> {
         }
         if let Some((n, s)) = view {
             self.view_ov = n.index() as u32;
-            self.out.locked = matches!(s.boxs.overflow_y, engine::css::Overflow::Hidden | engine::css::Overflow::Clip);
+            let stuck = |o| matches!(o, engine::css::Overflow::Hidden | engine::css::Overflow::Clip);
+            (self.out.locked_across, self.out.locked) = (stuck(s.boxs.overflow_x), stuck(s.boxs.overflow_y));
         }
         // ページ全体の向きは、body の writing-mode（CSS Writing Modes 4 §8）
         self.root = html.index() as u32;

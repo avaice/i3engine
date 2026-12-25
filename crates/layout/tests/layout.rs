@@ -1949,3 +1949,15 @@ fn computed_percentages_use_the_inline_size() {
     let mut get = |name: &str| layout::computed_style(&lay, &doc, &mut styles, &sheets, viewport, p, "", name);
     assert_eq!(["padding-left", "margin-left", "margin-top", "width", "height"].map(&mut get), ["10px", "5px", "5px", "50px", "50px"]);
 }
+
+// overflow: hidden のページは、利用者がその向きに送れない
+#[test]
+fn hidden_overflow_locks_the_page_per_axis() {
+    let locked = |css: &str| {
+        let dl = lay("<body><p></p>", css);
+        (dl.locked_across, dl.locked)
+    };
+    assert_eq!(locked(""), (false, false));
+    assert_eq!(locked("body { overflow-x: hidden }"), (true, false));
+    assert_eq!(locked("html { overflow: hidden }"), (true, true));
+}

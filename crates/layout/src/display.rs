@@ -361,7 +361,8 @@ pub struct DisplayList {
     pub images: Vec<String>, // 画像の場所（src に書かれていたまま。同じものは1つにまとめる）
     pub width: i32,
     pub height: i32,
-    pub locked: bool, // 利用者はページを縦にスクロールできない（overflow: hidden）
+    pub locked: bool,        // 利用者はページを縦にスクロールできない（overflow: hidden）
+    pub locked_across: bool, // 同じく、横に
     pub background: u32, // ページの地の色
     pub canvas: u32,     // 白と混ぜる前の、地の色
 }

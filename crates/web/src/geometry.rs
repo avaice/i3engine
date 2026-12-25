@@ -812,7 +812,7 @@ fn scroll_into_view_if_needed(vm: &mut Vm, this: Value, args: &[Value]) -> R<Val
     let x = sx + delta(b.x, b.width, vw, how, false);
     let y = sy + delta(b.y, b.height, vh, how, false);
     let p = page(vm);
-    p.embedder.scroll_to(&p.doc, None, x.max(0.0), y.max(0.0), false);
+    p.embedder.scroll_to(&p.doc, None, x, y, false);
     Ok(Value::UNDEFINED)
 }
 
