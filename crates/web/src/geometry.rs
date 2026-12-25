@@ -717,7 +717,7 @@ fn align_all(vm: &mut Vm, el: NodeId, block: u8, inline: u8, smooth: bool) {
     align_in(vm, None, el, block, inline, smooth);
 }
 
-/// 文書の URL の # が指すところ
+/// 移動の行き先の # が指すところ
 enum Indicated {
     Top,
     Element(NodeId),
@@ -726,7 +726,7 @@ enum Indicated {
 
 fn indicated(vm: &mut Vm) -> Indicated {
     let p = page(vm);
-    let Some((_, fragment)) = p.url.split_once('#') else { return Indicated::Top };
+    let Some((_, fragment)) = p.indicated_url.as_ref().unwrap_or(&p.url).split_once('#') else { return Indicated::Nothing };
     if fragment.is_empty() {
         return Indicated::Top;
     }
@@ -743,7 +743,21 @@ fn indicated(vm: &mut Vm) -> Indicated {
     if decoded.eq_ignore_ascii_case("top") { Indicated::Top } else { Indicated::Nothing }
 }
 
-/// :target の要素を、今の URL に合わせる
+/// 移動の行き先を今の URL にする（解析中は決めない）
+pub(crate) fn indicate(vm: &mut Vm) {
+    if crate::events::ready_state(vm) > 0 {
+        let p = page(vm);
+        p.indicated_url = Some(p.url.clone());
+    }
+}
+
+/// 移動の行き先が、今の URL か
+pub fn indicates_url(vm: &Vm) -> bool {
+    let p = page(vm);
+    p.indicated_url.as_ref().is_none_or(|url| *url == p.url)
+}
+
+/// :target の要素を、移動の行き先に合わせる
 pub fn update_target(vm: &mut Vm) {
     page(vm).target = match indicated(vm) {
         Indicated::Element(el) => Some(el),
@@ -751,7 +765,7 @@ pub fn update_target(vm: &mut Vm) {
     };
 }
 
-/// URL の # が指すところまでスクロールする。指すものがなければ false。
+/// 移動の行き先の # が指すところまでスクロールする。指すものがなければ false。
 /// 文書が伸びて合わせ直すときは again にして、ウィンドウだけを動かす（中の箱とフォーカスは利用者が動かしているかもしれない）
 pub fn scroll_to_fragment(vm: &mut Vm, again: bool) -> bool {
     match indicated(vm) {

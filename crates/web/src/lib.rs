@@ -257,6 +257,8 @@ pub struct Page {
     pub(crate) url: alloc::string::String,
     /// URL の # が指す要素（:target）
     pub(crate) target: Option<NodeId>,
+    /// 移動の行き先に使う URL。解析が終わったときと # の移動で決まり、履歴の URL だけを変えても変わらない。解析中は None で、今の URL を使う
+    pub(crate) indicated_url: Option<alloc::string::String>,
     /// 文書の文字コード
     pub(crate) charset: fetch::encoding::Encoding,
     /// CSP・sandbox など
@@ -335,6 +337,7 @@ impl Page {
             time_origin,
             url: alloc::string::String::from("about:blank"),
             target: None,
+            indicated_url: None,
             charset: fetch::encoding::Encoding::Utf8,
             security: Default::default(),
             net: net::NetState::new(),
