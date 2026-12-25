@@ -2146,9 +2146,12 @@ impl<'a, N: Names> DeclParser<'a, N> {
         let mut rows = String::new();
         let mut i = skip_ws(toks, parts[0].0, parts[0].1);
         let mut pending_size = false;
+        // 続いている [名前] の数
+        let mut names = 0;
         while i < parts[0].1 {
             let end = next(toks, i, parts[0].1);
             let s = self.src.get(toks[i].start as usize..toks[end - 1].end as usize).unwrap_or("");
+            names = if toks[i].kind == Tk::LBracket { names + 1 } else { 0 };
             match toks[i].kind {
                 Tk::String => {
                     if pending_size {
@@ -2163,7 +2166,16 @@ impl<'a, N: Names> DeclParser<'a, N> {
                         rows.push_str("auto ");
                         pending_size = false;
                     }
-                    rows.push_str(s);
+                    // 前の行の終わりと次の行の始まりの名前は、1 つの組にする
+                    match (names, rows.trim_end().strip_suffix(']').map(str::len)) {
+                        (2, Some(end)) if !areas.is_empty() => {
+                            rows.truncate(end);
+                            rows.push(' ');
+                            rows.push_str(&s[1..]);
+                        }
+                        (1, _) => rows.push_str(s),
+                        _ => return false,
+                    }
                     rows.push(' ');
                 }
                 _ => {
@@ -2176,6 +2188,9 @@ impl<'a, N: Names> DeclParser<'a, N> {
                 }
             }
             i = skip_ws(toks, end, parts[0].1);
+        }
+        if names > 1 {
+            return false;
         }
         if pending_size {
             rows.push_str("auto");

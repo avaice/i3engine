@@ -1,5 +1,6 @@
 //! grid-lanes（CSS Grid 3）。片方の軸だけにトラックがあり、もう片方の軸には箱を詰めて積む
 use alloc::collections::VecDeque;
+use core::cell::Cell;
 
 use super::*;
 
@@ -67,16 +68,20 @@ impl Open {
     }
 }
 
-// 置きうる所へ広げるときの、またぐトラックの延べ数の上限の目安。超えるなら、置く所を間引く
-const MAX_SPREAD: usize = 1 << 21;
+/// 置きうる所へ広げるときの、またぐトラックの延べ数の上限の目安。レイアウト全体で数え、超えるなら置く所を間引く
+pub(crate) const MAX_SPREAD: usize = 1 << 23;
+// 1 回の size_tracks での上限
+const MAX_SPREAD_ONCE: usize = 1 << 21;
 
 /// 置く場所の決まらない寄与を、置きうるすべての所に置いたものにする
-pub(super) fn spread_out(items: &[SzItem], bands: &[Band]) -> Vec<SzItem> {
+pub(super) fn spread_out(items: &[SzItem], bands: &[Band], left: &Cell<usize>) -> Vec<SzItem> {
     if items.iter().all(|it| it.room == 0) {
         return items.to_vec();
     }
     let cost = items.iter().filter(|it| it.room > 0).fold(0usize, |sum, it| sum.saturating_add((it.room + 1).saturating_sub(it.span) * (it.span + 8)));
-    let step = cost / MAX_SPREAD + 1;
+    let most = left.get().min(MAX_SPREAD_ONCE);
+    let step = cost / (most + 1) + 1;
+    left.set(left.get().saturating_sub(cost / step));
     let open = Open::new(bands.iter().map(|b| b.collapsed));
     let mut out = Vec::with_capacity(items.len());
     for it in items {
@@ -122,12 +127,12 @@ struct Pile {
     dense: bool,
     reverse: bool,
     spots: Vec<Spot>,
-    // 途中の空きを探すのに調べてよい、残りの回数
-    looks: usize,
+    // fits で使い回す、トラックごとの調べている空き
+    at: Vec<usize>,
 }
 
-// 途中の空きを探すのに調べる回数の上限。使いきったら、残りの箱は末尾に積む
-const MAX_LOOKS: usize = 1 << 25;
+/// 途中の空きを探すのに調べる回数の上限。レイアウト全体で数え、使いきったら、残りの箱は末尾に積む
+pub(crate) const MAX_LOOKS: usize = 1 << 25;
 
 impl Pile {
     fn new(st: Style<'_>, bands: &[Band], edges: Vec<(i32, i32)>, gap: i32, tie: i32) -> Pile {
@@ -141,7 +146,7 @@ impl Pile {
             dense: st.grid.lanes_dense,
             reverse: st.grid.lanes.track_reverse,
             spots: Vec::new(),
-            looks: MAX_LOOKS,
+            at: Vec::new(),
         }
     }
 
@@ -203,15 +208,18 @@ impl Pile {
     }
 
     // start から span 個のトラックのどれにも、大きさ size の空きがある、いちばん手前の位置。most まで探す
-    fn fits(&mut self, start: usize, span: usize, size: i32, most: i32) -> Option<i32> {
+    fn fits(&mut self, start: usize, span: usize, size: i32, most: i32, looks: &mut usize) -> Option<i32> {
         let tracks = &self.free[start..start + span];
-        let mut at = alloc::vec![0usize; span];
+        *looks = looks.checked_sub(span)?;
+        self.at.clear();
+        self.at.resize(span, 0);
+        let at = &mut self.at;
         let mut pos = 0;
         // 続けて入ったトラックの数。空きは手前から順に並んでいるので、戻らずにたどる
         let (mut good, mut t) = (0, 0);
         while good < span {
             let (from, end) = loop {
-                self.looks = self.looks.checked_sub(1)?;
+                *looks = looks.checked_sub(1)?;
                 match tracks[t].get(at[t]) {
                     Some(f) if f.0.max(pos).saturating_add(size) <= f.1 => break *f,
                     Some(_) => at[t] += 1,
@@ -232,13 +240,18 @@ impl Pile {
     }
 
     // 大きさ size の箱が入る、途中の空き。limit より手前だけを探す
-    fn hole(&mut self, spot: &Spot, auto: bool) -> Option<(usize, i32)> {
+    fn hole(&mut self, spot: &Spot, auto: bool, looks: &mut usize) -> Option<(usize, i32)> {
+        // 始まりの一覧を作る分も数える
+        *looks = looks.saturating_sub(self.free.len());
+        if *looks == 0 {
+            return None;
+        }
         let wide = |p: &Pile, s: usize| p.edges.get(s + spot.span - 1).map(|e| e.1 - p.edges[s].0);
         let starts = if auto { self.starts(spot.span) } else { alloc::vec![spot.start] };
         let own = wide(self, spot.start);
         let mut list: Vec<(usize, i32)> = Vec::new();
         for s in starts {
-            if wide(self, s) == own && let Some(pos) = self.fits(s, spot.span, spot.size.max(0), spot.pos) {
+            if wide(self, s) == own && let Some(pos) = self.fits(s, spot.span, spot.size.max(0), spot.pos, looks) {
                 list.push((s, pos));
             }
         }
@@ -248,9 +261,9 @@ impl Pile {
     }
 
     // 大きさの決まった箱を置く。auto は自動配置。戻り値は置いた所
-    fn put(&mut self, start: usize, span: usize, size: i32, auto: bool) -> Spot {
+    fn put(&mut self, start: usize, span: usize, size: i32, auto: bool, looks: &mut usize) -> Spot {
         let mut spot = Spot { start, span, pos: self.top(start, span), size };
-        let hole = if self.dense { self.hole(&spot, auto) } else { None };
+        let hole = if self.dense { self.hole(&spot, auto, looks) } else { None };
         match hole {
             Some((start, pos)) => (spot.start, spot.pos) = (start, pos),
             None if auto => self.cursor = self.line(start, span) + span,
@@ -417,7 +430,7 @@ impl<'a> Lay<'a> {
         let mut all = sizes.iter().map(|s| SzItem { span: s.span.min(bands.len()), ..*s }).collect::<Vec<_>>();
         everywhere(&mut all, bands.len());
         merge(&mut all);
-        size_tracks(&mut bands, &all, gap, Mode::Max, false);
+        size_tracks(&mut bands, &all, gap, Mode::Max, false, &self.spread);
         Some((0..per).map(|i| bands.iter().skip(i).step_by(per).map(|b| b.base).max().unwrap_or(0)).collect())
     }
 
@@ -477,7 +490,7 @@ impl<'a> Lay<'a> {
                     _ => self.col_size(st, &items[c.item], &plan, &GCell { row: start, ..*c }, rows.as_ref()),
                 };
                 *seen = Some((start, size));
-                pile.put(start, c.rs, pick(&size), c.free);
+                pile.put(start, c.rs, pick(&size), c.free, &mut self.looks);
             }
             pile.extent()
         };
@@ -657,7 +670,8 @@ impl<'a> Lay<'a> {
             let start = if c.free { pile.pick(span) } else { c.col.max(c.row) };
             let before = self.snapshot();
             let (mut out, mut area) = self.lane_put(st, &l, &items, i, start, None);
-            let spot = pile.put(start, span, self.lane_size(it, axis, &out, area), c.free);
+            let size = self.lane_size(it, axis, &out, area);
+            let spot = pile.put(start, span, size, c.free, &mut self.looks);
             // 前の空きに移った subgrid は、そこのトラックで並べ直す
             if spot.start != start && self.may_redo() && (self.wants_sub(it, 0) || self.wants_sub(it, 1)) {
                 self.rewind(&before);

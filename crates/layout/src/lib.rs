@@ -502,6 +502,9 @@ pub(crate) struct Lay<'a> {
     /// 並べた箱の数と、その上限。超えたら並べ直しをやめる（条件の違う測り直しが重なって、終わらなくならないように）
     pub work: u32,
     pub budget: u32,
+    /// grid-lanes の子を置きうる所に広げてよい、残りの量と、途中の空きを探すのに調べてよい、残りの回数
+    pub spread: core::cell::Cell<usize>,
+    pub looks: usize,
     /// 縦横比から決まった高さ。次に並べる flex コンテナが子に決まった高さとして渡す
     pub flex_ratio_h: i32,
     /// 部品の値の字を並べている間（中身の印を置かない）
@@ -1113,6 +1116,8 @@ impl<'a> Lay<'a> {
             grids: BTreeMap::new(),
             work: 0,
             budget: (doc.len() as u32).saturating_mul(24).saturating_add(40_000),
+            spread: core::cell::Cell::new(crate::flex::MAX_SPREAD),
+            looks: crate::flex::MAX_LOOKS,
             flex_ratio_h: UNSET,
             flat: false,
             marks: false,

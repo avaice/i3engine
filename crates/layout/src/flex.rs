@@ -1,6 +1,6 @@
 // flexbox
 mod grid;
-pub(crate) use grid::{SubGrid, SzItem};
+pub(crate) use grid::{MAX_LOOKS, MAX_SPREAD, SubGrid, SzItem};
 use alloc::vec::Vec;
 
 use engine::css::{Align, BoxSizing, Display, FlexDirection, FlexWrap, Overflow, Position, Style, Visibility};

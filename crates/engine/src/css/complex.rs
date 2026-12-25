@@ -621,10 +621,15 @@ impl<'a> Cx<'a> {
         Some(self.arena.contents.intern(&out))
     }
 
+    // 負の値は書けない。calc() は書けて、使うときに 0 になる
+    fn track_length(&mut self, lo: usize, hi: usize) -> Option<Len> {
+        let calc = self.tk.toks[skip_ws(&self.tk.toks, lo, hi)..hi].first().is_some_and(|t| t.kind == Tk::Function);
+        self.length(lo, hi).filter(|l| calc || !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0))
+    }
+
     fn breadth(&mut self, i: usize, hi: usize, flexible: bool) -> Option<Breadth> {
         let t = &self.tk.toks[i];
         let end = next(&self.tk.toks, i, hi);
-        let positive = |l: &Len| !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0);
         Some(match t.kind {
             Tk::Ident => match lower_atom(self.text(i)) {
                 k::AUTO => Breadth::Auto,
@@ -635,9 +640,9 @@ impl<'a> Cx<'a> {
             Tk::Dimension if flexible => match value::dimension(t.val(), self.tk.unit(self.src, t))? {
                 Dim::Fr(v) if v >= 0 => Breadth::Fr(v),
                 Dim::Fr(_) => return None,
-                _ => Breadth::Length(self.length(i, end).filter(positive)?),
+                _ => Breadth::Length(self.track_length(i, end)?),
             },
-            _ => Breadth::Length(self.length(i, end).filter(positive)?),
+            _ => Breadth::Length(self.track_length(i, end)?),
         })
     }
 
@@ -660,7 +665,7 @@ impl<'a> Cx<'a> {
                     return Some(TrackSize { min: self.breadth(a, c, false)?, max: self.breadth(b, close, true)? });
                 }
                 k::FIT_CONTENT => {
-                    let len = self.length(i + 1, close).filter(|l| !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0))?;
+                    let len = self.track_length(i + 1, close)?;
                     return Some(TrackSize { min: Breadth::Auto, max: Breadth::FitContent(len) });
                 }
                 _ => {}

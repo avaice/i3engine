@@ -2270,6 +2270,16 @@ fn grid_lanes_with_many_items_and_tracks() {
     let dense = |i: usize| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 2".into() };
     grid("grid-template-columns: 10px 10px; grid-lanes-pack: dense", items(10_000, &dense));
     grid("grid-template-columns: repeat(200, 1px); grid-lanes-pack: dense", items(10_000, &|i| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 99".into() }));
+    grid("grid-template-columns: repeat(1000, 1px); grid-lanes-pack: dense", items(20_000, &|_| "grid-column: span 501".into()));
+    // たくさんの grid で、調べる量が積み重ならない
+    let many = |css: &str, n: usize, items: String| {
+        let started = std::time::Instant::now();
+        lay(&format!("<div class=g>{items}</div>").repeat(n), &format!(".g {{ display: grid-lanes; {css} }} i {{ height: 4px }}"));
+        eprintln!("{n} * {css}: {:?}", started.elapsed());
+    };
+    many("grid-template-columns: repeat(1000, auto)", 1_000, items(8, &|i| format!("grid-column: span {}", 496 + i)));
+    many("grid-template-columns: repeat(1000, 1px); grid-lanes-pack: dense", 100, items(130, &|_| "grid-column: span 501".into()));
+    many("grid-template-rows: repeat(1000, 1px); width: min-content; grid-lanes-pack: dense", 50, items(130, &|_| "grid-row: span 501".into()));
     let sub = "<div style='display:grid-lanes;grid-row:1 / span 1000;grid-template-rows:subgrid'><i></i></div>".repeat(1000);
     lay(&format!("<div style='display:grid'>{sub}</div>"), "");
 }
@@ -2291,4 +2301,17 @@ fn listbox_size() {
         assert!(place(&format!("display: {display}")).w < 100, "{display}");
     }
     assert_eq!(place("height: 30px").h, 30);
+}
+
+// 領域の間に続けて書いた [名前] は、行の終わりと次の行の始まりの名前になる。calc() の負の大きさは 0 になる
+#[test]
+fn grid_template_names_between_areas() {
+    let place = |template: &str| rect(&lay("<div id=g><p></p></div>", &format!("#g {{ display: grid; width: 100px; grid-template: {template} }} p {{ margin: 0; background: red; grid-row: x; min-height: 3px }}")), RED);
+    assert_eq!(place("[top] 'a' 30px [end] [x] 'b' 20px [bottom] / 50px"), r(0, 30, 50, 20));
+    assert_eq!(place("[top] 'a' 30px [x-start] [q] 'b' 20px [x-end] / 50px"), r(0, 30, 50, 20));
+    // 組が 3 つ続くか、領域に挟まれていなければ、宣言は無効
+    for bad in ["'a' 30px [end] [x] [q] 'b' 20px / 50px", "[q] [x] 'a' 30px / 50px", "'a' 30px [x] [q] / 50px"] {
+        assert_eq!(place(bad).w, 100, "{bad}");
+    }
+    assert_eq!(place("[q] 7px [x] calc(5px - 1em) [end] 9px / minmax(calc(1px - 1em), 40px)").w, 40);
 }

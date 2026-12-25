@@ -1,5 +1,6 @@
 // Grid は flex と子の収集・order・匿名ボックスの処理を共有する。
 mod lanes;
+pub(crate) use lanes::{MAX_LOOKS, MAX_SPREAD};
 
 use super::*;
 use engine::css::{Breadth, GridAutoFlow, GridLine, RepeatCount, Track, TrackSize};
@@ -849,7 +850,7 @@ impl<'a> Lay<'a> {
     fn track_sums(&self, plan: &GridPlan, sz: &[SzItem]) -> (i32, i32) {
         let run = |mode| {
             let mut cols = plan.cols.clone();
-            size_tracks(&mut cols, sz, plan.gx, mode, false);
+            size_tracks(&mut cols, sz, plan.gx, mode, false, &self.spread);
             let live = cols.iter().filter(|b| !b.collapsed).count().saturating_sub(1) as i64;
             (cols.iter().map(|b| i64::from(b.base)).sum::<i64>() + live * i64::from(plan.gx)).min(i64::from(POS)) as i32
         };
@@ -995,7 +996,7 @@ impl<'a> Lay<'a> {
             (_, v) => v,
         };
         let col_items = self.grid_col_items(st, items, plan, rows);
-        size_tracks(&mut plan.cols, &col_items, plan.gx, Mode::Definite(w), stretchy(justify));
+        size_tracks(&mut plan.cols, &col_items, plan.gx, Mode::Definite(w), stretchy(justify), &self.spread);
         let justify = lanes::flow_side(justify, plan.stack == Some(1) && st.grid.lanes.track_reverse);
         self.grid_edges(&plan.cols, gap(f.column_gap), w, justify, f.safe & 1 != 0)
     }
@@ -1009,11 +1010,11 @@ impl<'a> Lay<'a> {
         let stretch = stretchy(f.align_content);
         let target = match height {
             Some(h) => {
-                size_tracks(rows, row_items, gy, Mode::Definite(h.max(min_h)), stretch);
+                size_tracks(rows, row_items, gy, Mode::Definite(h.max(min_h)), stretch, &self.spread);
                 h.max(min_h)
             }
             None => {
-                size_tracks(rows, row_items, gy, Mode::Max, stretch);
+                size_tracks(rows, row_items, gy, Mode::Max, stretch, &self.spread);
                 let live = rows.iter().filter(|b| !b.collapsed).count().saturating_sub(1) as i64;
                 let sum = rows.iter().map(|b| i64::from(b.base)).sum::<i64>() + live * i64::from(gy);
                 let sum = sum.min(i64::from(POS)) as i32;
@@ -1032,7 +1033,7 @@ impl<'a> Lay<'a> {
                     }
                 }
                 if again || sum < min_h || rows.iter().any(|b| b.max_k == Sz::Fr) {
-                    size_tracks(rows, row_items, gy, Mode::Definite(sum.max(min_h)), stretch);
+                    size_tracks(rows, row_items, gy, Mode::Definite(sum.max(min_h)), stretch, &self.spread);
                 }
                 sum.max(min_h)
             }
@@ -1331,7 +1332,7 @@ fn find_fr(tracks: &[(i32, i32)], mut leftover: i64) -> i64 {
 }
 
 // CSS Grid 2 §12.5 トラックサイズ決定アルゴリズム。結果は各トラックの base。
-fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stretch: bool) {
+fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stretch: bool, left: &core::cell::Cell<usize>) {
     let n = bands.len();
     for b in bands.iter_mut() {
         if b.collapsed {
@@ -1348,7 +1349,7 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
     }
     let gaps = |s: usize, k: usize| i64::from(gap) * (live[s + k] - live[s]).saturating_sub(1) as i64;
     // またぐ数の少ない順に並べて、flex トラックをまたぐものを分ける
-    let mut items = lanes::spread_out(items, bands);
+    let mut items = lanes::spread_out(items, bands, left);
     items.sort_by_key(|it| it.span);
     let (flexed, items): (Vec<SzItem>, Vec<SzItem>) = items.into_iter().partition(|it| bands[it.start..it.start + it.span].iter().any(|b| b.max_k == Sz::Fr));
     let intrinsic_max = |b: &Band| matches!(b.max_k, Sz::Min | Sz::Max | Sz::Auto | Sz::Fit);
