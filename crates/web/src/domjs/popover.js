@@ -233,8 +233,9 @@ const buttonActivated = (b, from) => {
     const popover = command.endsWith('-popover') && !command.startsWith('--');
     if (command === '' || (popover && !(target instanceof HTMLElement))) return;
     if (!popover && !command.startsWith('--') && !isH(target, 'dialog')) return;
-    const ev = new CommandEvent('command', { cancelable: true, command, source: b });
-    if (!target.dispatchEvent(trusted(ev)) || !target.isConnected || command.startsWith('--')) return;
+    const ev = N.event(CommandEvent.prototype, 'command', false, true);
+    def(ev, kCE, { source: b, command });
+    if (!N.fire(target, ev) || !target.isConnected || command.startsWith('--')) return;
     const value = b.hasAttribute('value') ? b.value : undefined;
     if (popover) {
       if (typeOf(target) === null) return;

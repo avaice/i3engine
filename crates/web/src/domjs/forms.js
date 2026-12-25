@@ -724,7 +724,9 @@ function entryList(form, submitter) {
   return list;
 }
 // prelude のあとに呼ばれる（FormData が要る）
+const kept = {}; // ページが差し替える前のコンストラクタ
 const lateInstall = () => {
+  kept.File = gl.File;
 const kFD = Symbol('formData');
 class FormDataEvent extends Event {
   constructor(type, init) {
@@ -881,6 +883,7 @@ class DataTransfer {
 }
 Object.defineProperty(DataTransfer.prototype, Symbol.toStringTag, { value: 'DataTransfer', configurable: true });
 defG('DataTransfer', DataTransfer);
+kept.DataTransfer = DataTransfer;
 
 const inputFiles = new WeakMap();
 Object.defineProperty(HI, 'files', {
@@ -922,4 +925,4 @@ const restoreChecked = (el, v) => {
   checkedState.set(el, { v, dirty: true });
 };
 
-return { submitForm, cloneSteps, lateInstall, restoreChecked };
+return { submitForm, cloneSteps, lateInstall, restoreChecked, kept };
