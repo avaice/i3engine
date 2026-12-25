@@ -28,7 +28,7 @@ fn main() {
         common::png(&path, WIDTH, HEIGHT, pixels);
         println!("{path}");
     };
-    painter.draw(&mut pixels, WIDTH, AREA, 0, None);
+    painter.draw(&mut pixels, WIDTH, AREA, (0, 0), None);
     save("top", &pixels);
 
     // 少しずつ下へ送る（ずらし描き）。途中でリンクを選ぶ
@@ -46,9 +46,9 @@ fn main() {
     for (name, to, focus) in stops {
         while scroll != to {
             scroll += (to - scroll).clamp(-37, 37);
-            painter.draw(&mut pixels, WIDTH, AREA, scroll, focus);
+            painter.draw(&mut pixels, WIDTH, AREA, (0, scroll), focus);
         }
-        let dirty = painter.draw(&mut pixels, WIDTH, AREA, scroll, focus);
+        let dirty = painter.draw(&mut pixels, WIDTH, AREA, (0, scroll), focus);
         save(name, &pixels);
 
         // 作り直した Painter で全体を描いたものと比べる
@@ -57,7 +57,7 @@ fn main() {
         fresh.set_page(painter.page().clone());
         common::add_images(&mut fresh);
         common::load(&mut fresh);
-        fresh.draw(&mut whole, WIDTH, AREA, scroll, focus);
+        fresh.draw(&mut whole, WIDTH, AREA, (0, scroll), focus);
         let same = if whole == pixels { "同じ" } else { "違う" };
         println!(
             "  scroll {scroll}: 全体の描き直しと{same}。出し直す範囲 {dirty:?}。画像のメモリ {:?}",

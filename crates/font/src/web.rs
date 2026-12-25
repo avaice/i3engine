@@ -1,6 +1,7 @@
 // アウトラインのフォント（内蔵のフォント、Web フォント、インストール済みフォント）。字ごとに並びを前から引き、
 // どれにもなければ内蔵のフォントに落ちる
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use core::cell::RefCell;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,6 +14,8 @@ use crate::{Font, Fonts, Glyph, Instance, Invalid, Metrics, Missing, Slant, Spac
 
 /// 作って覚えておく字の大きさの合計の上限（バイト）。超えたら全部捨てる
 const CACHE_LIMIT: usize = 4 << 20;
+// 絵がこれより大きい字は、捨てたあとも左右の端を覚えておく（バイト）
+const LARGE: usize = 4096;
 #[cfg(feature = "core-text")]
 mod system;
 const MAX_PX: u32 = 1000;
@@ -91,9 +94,16 @@ struct Cache {
     root: Vec<u16>, // 字の番号 >> 8 → pages の番号 + 1
     pages: Vec<Box<[u32; 256]>>, // 字の番号 & 0xFF → glyphs の番号 + 1
     glyphs: Vec<Cached>,
+    /// 大きな絵の、左の端と幅。絵を捨てても残し、描く範囲の外にあるなら作り直さない
+    spans: BTreeMap<usize, (i32, usize)>,
 }
 
 impl Cache {
+    // 絵だけを捨てる
+    fn evict(&mut self) {
+        *self = Cache { spans: core::mem::take(&mut self.spans), ..Cache::default() };
+    }
+
     #[inline]
     fn get(&self, index: usize) -> Option<&Cached> {
         let page = (*self.root.get(index >> 8)? as usize).checked_sub(1)?;
@@ -574,14 +584,30 @@ impl Fonts {
         {
             for i in first..first + n {
                 let Some((gid, own)) = table.layer(self.outlines[o].data(), i) else { break };
+                if self.outside(clip, font, key(link, gid), pen) {
+                    continue;
+                }
                 self.make_web(font, key(link, gid));
                 let color = own.filter(|_| !self.flat).unwrap_or(0xFF00_0000 | color);
                 self.draw_web(target, clip, font, key(link, gid), pen, y, color, color >> 24);
             }
             return;
         }
+        if self.outside(clip, font, index, pen) {
+            return;
+        }
         self.make_web(font, index);
         self.draw_web(target, clip, font, index, pen, y, color, 255);
+    }
+
+    // 前に作ったことのある大きな字が、左右とも clip の外にあるか
+    fn outside(&self, clip: Rect, font: usize, index: usize, pen: i32) -> bool {
+        let spans = &self.fonts[font].web.cache.spans;
+        !spans.is_empty()
+            && spans.get(&index).is_some_and(|&(left, width)| {
+                let x0 = (pen.saturating_add(32) >> 6).saturating_add(left) as i64;
+                x0 >= clip.x1 as i64 || x0 + width as i64 <= clip.x0 as i64
+            })
     }
 
     pub(crate) fn picture(&self, font: usize, index: usize) -> Option<Glyph<'_>> {
@@ -611,12 +637,16 @@ impl Fonts {
         if *web_bytes > CACHE_LIMIT {
             // 全部捨てる
             for f in fonts.iter_mut() {
-                f.web.cache.clear();
+                f.web.cache.evict();
             }
             *web_bytes = 0;
         }
         *web_bytes += cached.data.len() + 48;
-        fonts[font].web.cache.insert(index, cached);
+        let cache = &mut fonts[font].web.cache;
+        if cached.data.len() >= LARGE {
+            cache.spans.insert(index, (cached.left, cached.width));
+        }
+        cache.insert(index, cached);
     }
 
     // 覚えた字を絵にして描く。clip は target に収まっていること
@@ -685,6 +715,39 @@ impl Fonts {
         for e in self.shapes.iter_mut().filter(|e| e.outline == id) {
             e.shape = Shape::default();
         }
+        if let Some(v) = self.verts.get_mut(id.0 as usize) {
+            *v = None;
+        }
         self.forget_found();
+    }
+
+    /// c の縦書きの字の形があれば、横の真ん中を x（1/64 px）、基線を y（px）に置いて描く。なければ何も描かずに false
+    pub fn draw_vertical(&mut self, target: &mut Target, font: Font, x: i32, y: i32, color: u32, c: char) -> bool {
+        if font.0 as usize >= self.fonts.len() {
+            return false;
+        }
+        let (found, index, _) = self.find(font.0 as usize, c);
+        if index >= BLANK {
+            return false;
+        }
+        let instance = &self.fonts[found];
+        let Some(o) = instance.web.links.get(index >> 16).and_then(|l| l.outline).map(|o| o.0 as usize) else { return false };
+        if self.verts.len() <= o {
+            self.verts.resize_with(o + 1, || None);
+        }
+        let s = &self.outlines[o];
+        let rules = self.verts[o].get_or_insert_with(|| s.vertical());
+        let mut item = [Item { gid: index as u16, changed: false, count: 1, kern: 0, on: None }];
+        rules.run(s.data(), &mut item, false, false);
+        if !item[0].changed {
+            return false;
+        }
+        let gid = item[0].gid;
+        let advance = step_units(s.advance_at(gid, &instance.web.links[index >> 16].coords) as i32, instance.px as u32, s.upem);
+        let clip = target.clip.within(target);
+        if clip.x0 < clip.x1 && clip.y0 < clip.y1 {
+            self.draw_glyph(target, clip, found, key(index >> 16, gid), x.saturating_sub(advance / 2), y, color);
+        }
+        true
     }
 }

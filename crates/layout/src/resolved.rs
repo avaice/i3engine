@@ -48,6 +48,8 @@ pub fn font_dims(measure: &mut dyn Measure, scale: i32) -> impl FnMut(&engine::c
             synth: 3,
             letter: 0,
             word: 0,
+            turn: 0,
+            glyphs: Default::default(),
         };
         // 1/64 画素 → 1/64 CSS px
         let mut css = |c: char| (measure.advance(spec, c) as i64 * 4096 / (scale * 64)).clamp(0, 1 << 24) as i32;
@@ -99,7 +101,7 @@ impl Resolver<'_> {
         let [x, y, w, h] = self.rect(node)?;
         let mut e = style.border.width;
         if pad {
-            let base = self.parent(node)[2];
+            let base = self.parent(node).1;
             for (e, p) in e.iter_mut().zip(style.size.padding) {
                 *e += self.styles.resolve(p, base).unwrap_or(0);
             }
@@ -107,37 +109,57 @@ impl Resolver<'_> {
         Some([x + e[3], y + e[0], (w - e[1] - e[3]).max(0), (h - e[0] - e[2]).max(0)])
     }
 
-    fn screen(&self) -> [i32; 4] {
-        [0, 0, self.css(self.viewport.width), self.css(self.viewport.height)]
+    // 要素 node の箱の中の、行の長さ。ルートの中は、ページ全体の向き（body の writing-mode）で並ぶ
+    fn line(&self, node: NodeId, s: Style<'_>, [_, _, w, h]: [i32; 4]) -> i32 {
+        let root = self.doc.parent(node) == Some(self.doc.root());
+        if if root { self.layouter.sideways() } else { s.text.writing_mode.axes().vertical() } { h } else { w }
     }
 
-    /// 親の中身の箱
-    fn parent(&self, node: NodeId) -> [i32; 4] {
+    // 画面と、行の長さ
+    fn screen(&self) -> ([i32; 4], i32) {
+        let (w, h) = (self.css(self.viewport.width), self.css(self.viewport.height));
+        ([0, 0, w, h], if self.layouter.sideways() { h } else { w })
+    }
+
+    /// 親の中身の箱と、行の長さ（余白の割合の基準）
+    fn parent(&self, node: NodeId) -> ([i32; 4], i32) {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
             if self.doc.kind(a) == NodeKind::Element
-                && let Some(r) = self.styles.used(a).and_then(|s| self.inner(a, s, true))
+                && let Some(s) = self.styles.used(a)
+                && let Some(r) = self.inner(a, s, true)
             {
-                return r;
+                return (r, self.line(a, s, r));
             }
             at = self.doc.flat_parent(a);
         }
         self.screen()
     }
 
-    /// 位置を決めた要素の包含ブロック
-    fn containing(&self, node: NodeId, fixed: bool) -> [i32; 4] {
+    /// 位置を決めた要素の包含ブロックと、行の長さ
+    fn containing(&self, node: NodeId, fixed: bool) -> ([i32; 4], i32) {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
             if let Some(s) = self.styles.used(a)
                 && (s.border.transform != 0 || !fixed && s.boxs.position != Position::Static)
                 && let Some(r) = self.inner(a, s, false)
             {
-                return r;
+                return (r, self.line(a, s, r));
             }
             at = self.doc.flat_parent(a);
         }
         self.screen()
+    }
+
+    // grid の子か
+    fn in_grid(&self, node: NodeId, st: Style) -> bool {
+        let mut at = self.doc.flat_parent(node);
+        while at.and_then(|a| self.styles.used(a)).is_some_and(|p| p.boxs.display == Display::Contents) {
+            at = at.and_then(|a| self.doc.flat_parent(a));
+        }
+        matches!(st.boxs.position, Position::Static | Position::Relative | Position::Sticky)
+            && !crate::Lay::independent(st)
+            && at.and_then(|a| self.styles.used(a)).is_some_and(|p| p.boxs.display.is_grid())
     }
 
     /// 並べた格子のトラック。線の名前も付ける
@@ -145,7 +167,20 @@ impl Resolver<'_> {
         let list = self.styles.tracks(id);
         let sub = list.first() == Some(&Track::Subgrid);
         let mut names: Vec<Vec<&str>> = alloc::vec![Vec::new(); sizes.len() + 1];
-        let count = |list: &[Track]| list.iter().filter(|t| matches!(t, Track::Size(_))).count();
+        // 展開したあとの、トラックか（subgrid なら）線の数
+        let count = |list: &[Track]| {
+            let (mut sum, mut times, mut left) = (0, 1, 0);
+            for t in list {
+                match *t {
+                    Track::Repeat(RepeatCount::Count(n), len) => (times, left) = (n as usize, len + 1),
+                    Track::Size(_) if !sub => sum += if left > 0 { times } else { 1 },
+                    Track::Line if sub => sum += if left > 0 { times } else { 1 },
+                    _ => {}
+                }
+                left = left.saturating_sub(1);
+            }
+            sum
+        };
         let mut line = 0;
         let mut i = 0;
         while i < list.len() {
@@ -155,7 +190,7 @@ impl Resolver<'_> {
                     let rest = count(&list[..i]) + count(&list[i + 1 + body.len()..]);
                     let times = match n {
                         RepeatCount::Count(n) => n as usize,
-                        _ => sizes.len().saturating_sub(rest) / count(body).max(1),
+                        _ => (sizes.len() + usize::from(sub)).saturating_sub(rest) / count(body).max(1),
                     };
                     i += body.len();
                     (times, body)
@@ -210,16 +245,20 @@ impl Resolver<'_> {
                     _ => px(v),
                 }
             }
-            "grid-template-columns" | "grid-template-rows" if matches!(st.boxs.display, Display::Grid | Display::InlineGrid) => {
+            "grid-template-columns" | "grid-template-rows" if st.boxs.display.is_grid() => {
                 let (axis, id) = if name.ends_with('s') && name.contains("col") { (0, st.grid.template_columns) } else { (1, st.grid.template_rows) };
+                // 親が grid でなければ、subgrid は none になる（CSS Grid 2 §9）
+                if self.styles.tracks(id).first() == Some(&Track::Subgrid) && !self.in_grid(node, st) {
+                    return Some("none".into());
+                }
                 let sizes = &self.layouter.grids.get(&(node.index() as u32))?[axis];
                 (!sizes.is_empty()).then(|| self.tracks(id, &sizes.iter().map(|&v| plain(v)).collect::<Vec<_>>()))
             }
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
                 let r = rect?;
-                let p = self.parent(node);
+                let (p, line) = self.parent(node);
                 let i = side()?;
-                match self.styles.resolve(st.size.margin[i], p[2]) {
+                match self.styles.resolve(st.size.margin[i], line) {
                     Some(v) => px(v),
                     None if st.boxs.position != Position::Static => px(0),
                     None if i == 3 => px((r[0] - p[0]).max(0)),
@@ -229,7 +268,7 @@ impl Resolver<'_> {
             }
             "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 rect?;
-                px(self.styles.resolve(st.size.padding[side()?], self.parent(node)[2])?)
+                px(self.styles.resolve(st.size.padding[side()?], self.parent(node).1)?)
             }
             "top" | "right" | "bottom" | "left" => {
                 let r = rect?;
@@ -238,11 +277,11 @@ impl Resolver<'_> {
                 match st.boxs.position {
                     Position::Static => None,
                     p @ (Position::Absolute | Position::Fixed) => {
-                        let cb = self.containing(node, p == Position::Fixed);
+                        let (cb, line) = self.containing(node, p == Position::Fixed);
                         if let Some(v) = self.styles.resolve(st.size.inset[i], if across { cb[2] } else { cb[3] }) {
                             return px(v);
                         }
-                        let m = self.styles.resolve(st.size.margin[i], cb[2]).unwrap_or(0);
+                        let m = self.styles.resolve(st.size.margin[i], line).unwrap_or(0);
                         px(match i {
                             0 => r[1] - cb[1],
                             1 => cb[0] + cb[2] - r[0] - r[2],
@@ -251,7 +290,7 @@ impl Resolver<'_> {
                         } - m)
                     }
                     _ => {
-                        let p = self.parent(node);
+                        let (p, _) = self.parent(node);
                         let at = |i: usize| self.styles.resolve(st.size.inset[i], if across { p[2] } else { p[3] });
                         px(at(i).or_else(|| at((i + 2) % 4).map(|v| -v)).unwrap_or(0))
                     }

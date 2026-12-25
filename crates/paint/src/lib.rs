@@ -10,10 +10,12 @@ mod gradient;
 mod image;
 pub mod vector;
 mod index;
+mod ink;
 mod mask;
 mod raster;
 mod round;
 mod shadow;
+mod vertical;
 mod webfont;
 mod warp;
 mod zoom;
@@ -23,7 +25,7 @@ use alloc::vec::Vec;
 use font::{Font, Fonts, Spacing, Style, Target, UNIT};
 use image::Images;
 use index::Index;
-use layout::{DisplayList, FontMetrics, FontSpec, Item, Measure, Rect, RADIUS_UNIT};
+use layout::{DisplayList, FontMetrics, FontSpec, Glyphs, Item, Measure, Rect, RADIUS_UNIT};
 use round::Round;
 use raster::Bounds;
 
@@ -58,7 +60,7 @@ fn spacing(spec: FontSpec) -> Spacing {
 impl Faces {
     // 字の間を足した幅
     fn width(&mut self, font: Font, spec: FontSpec, text: &str) -> i32 {
-        self.fonts.width_spaced(font, text, spacing(spec))
+        self.length(font, spec, text)
     }
 
     // 字の間はフォントを変えない
@@ -67,7 +69,7 @@ impl Faces {
         if spec.px == 0 {
             return None;
         }
-        let spec = FontSpec { letter: 0, word: 0, ..spec };
+        let spec = FontSpec { letter: 0, word: 0, turn: 0, glyphs: Glyphs::Along, ..spec };
         if let Some(&(known, font)) = self.known.get(self.last)
             && known == spec
         {
@@ -101,7 +103,7 @@ impl Faces {
 
     // spec の字 c が要る Web フォントの読み込みを頼む
     fn touch(&mut self, spec: FontSpec, c: char) {
-        let spec = FontSpec { letter: 0, word: 0, ..spec };
+        let spec = FontSpec { letter: 0, word: 0, turn: 0, glyphs: Glyphs::Along, ..spec };
         if self.web.touch(&self.fonts, spec, c) {
             self.reload_web();
         }
@@ -122,7 +124,7 @@ pub struct Measurer<'a> {
 
 impl Measure for Measurer<'_> {
     fn metrics(&mut self, spec: FontSpec) -> FontMetrics {
-        match self.faces.get(spec) {
+        let m = match self.faces.get(spec) {
             Some(font) => {
                 let metrics = self.faces.fonts.metrics(font);
                 FontMetrics { ascent: metrics.ascent, descent: metrics.descent, line_gap: metrics.line_gap }
@@ -131,7 +133,13 @@ impl Measure for Measurer<'_> {
                 let px = spec.px as i32 * UNIT;
                 FontMetrics { ascent: px * 7 / 8, descent: px / 4, line_gap: 0 }
             }
+        };
+        if spec.glyphs == Glyphs::Along {
+            return m;
         }
+        // 起こす字がある並びの基準線は、字の真ん中
+        let ascent = (m.ascent + m.descent) / 2;
+        FontMetrics { ascent, descent: m.ascent + m.descent - ascent, ..m }
     }
 
     fn heights(&mut self, spec: FontSpec) -> (i32, i32) {
@@ -157,6 +165,7 @@ impl Measure for Measurer<'_> {
     fn advance(&mut self, spec: FontSpec, c: char) -> i32 {
         self.faces.touch(spec, c);
         match self.faces.get(spec) {
+            Some(font) if spec.glyphs != Glyphs::Along => self.faces.length(font, spec, c.encode_utf8(&mut [0; 4])),
             Some(font) => self.faces.fonts.advance(font, c) + spec.spacing(c),
             None => spec.px as i32 * if c.is_ascii() { UNIT / 2 } else { UNIT },
         }
@@ -205,7 +214,7 @@ struct Shown {
     width: usize,
     height: usize,
     area: Bounds,
-    scroll_y: i32,
+    scroll: (i32, i32),
     focus: Option<usize>,
 }
 
@@ -517,7 +526,8 @@ impl Painter {
             let old = self.units.take().unwrap_or_else(|| diff::units(&self.list, &self.index));
             let new = diff::units(&list, &index);
             let area = shown.area;
-            let view = Bounds { x0: 0, y0: shown.scroll_y, x1: area.x1 - area.x0, y1: shown.scroll_y.saturating_add(area.y1 - area.y0) };
+            let (x, y) = shown.scroll;
+            let view = Bounds { x0: x, y0: y, x1: x.saturating_add(area.x1 - area.x0), y1: y.saturating_add(area.y1 - area.y0) };
             self.stale.extend(diff::changed(&old, &new, view));
             new
         });
@@ -641,7 +651,7 @@ impl Painter {
         if region.is_empty() {
             return;
         }
-        let (dx, dy) = (-(shown.area.x0 as i64), shown.scroll_y as i64 - shown.area.y0 as i64);
+        let (dx, dy) = (shown.scroll.0 as i64 - shown.area.x0 as i64, shown.scroll.1 as i64 - shown.area.y0 as i64);
         self.stale.push(region.moved(dx, dy, Bounds::ALL));
         if self.stale.len() > MANY_STALE {
             self.shown = None;
@@ -673,7 +683,7 @@ impl Painter {
             width: shown.width,
             height: shown.height,
             area: shown.area,
-            scroll_y: shown.scroll_y,
+            scroll: shown.scroll,
             focus: shown.focus,
             selection: &self.selection,
             ground: self.ground,
@@ -682,14 +692,14 @@ impl Painter {
         pass.paint(region);
     }
 
-    /// ページの scroll_y から下を、バッファ（0x00RRGGBB、1行が width 個）の area に描く。focus は選んでいるリンクの番号。
+    /// ページの scroll から右下を、バッファ（0x00RRGGBB、1行が width 個）の area に描く。focus は選んでいるリンクの番号。
     /// 前の draw から変わった所だけを描き、画面に出し直す範囲を返す（変わっていなければ None）
     pub fn draw(
         &mut self,
         pixels: &mut [u32],
         width: usize,
         area: Rect,
-        scroll_y: i32,
+        scroll: (i32, i32),
         focus: Option<usize>,
     ) -> Option<Rect> {
         let width = width.min(i32::MAX as usize);
@@ -699,7 +709,7 @@ impl Painter {
             self.shown = None;
             return None;
         }
-        let old = self.shown.replace(Shown { width, height, area, scroll_y, focus });
+        let old = self.shown.replace(Shown { width, height, area, scroll, focus });
         let stale = core::mem::take(&mut self.stale);
         self.images.next_draw();
         let list = &self.list;
@@ -714,15 +724,16 @@ impl Painter {
             width,
             height,
             area,
-            scroll_y,
+            scroll,
             focus,
             selection: &self.selection,
             ground: self.ground,
             persp: None, space: None, apart: false, twin: None,
         };
-        let rows = (area.y1 - area.y0) as i64;
-        let by = scroll_y as i64 - old.map_or(0, |old| old.scroll_y) as i64;
-        let same = |old: &Shown| (old.width, old.height, old.area) == (width, height, area) && by.abs() < rows;
+        let from = old.map_or((0, 0), |old| old.scroll);
+        let by = (scroll.0 as i64 - from.0 as i64, scroll.1 as i64 - from.1 as i64);
+        let near = by.0 == 0 && by.1.abs() < (area.y1 - area.y0) as i64 || by.1 == 0 && by.0.abs() < (area.x1 - area.x0) as i64;
+        let same = |old: &Shown| (old.width, old.height, old.area) == (width, height, area) && near;
         let Some(old) = old.filter(same) else {
             pass.paint(area);
             return Some(area.rect());
@@ -730,11 +741,16 @@ impl Painter {
 
         let mut changed = None;
         let mut regions = Vec::new();
-        if by != 0 {
+        if by != (0, 0) {
             // 中身をずらして、新しく出た帯だけを描く
-            let by = by as i32;
+            let by = (by.0 as i32, by.1 as i32);
             raster::shift(pass.pixels, width, area, by);
-            let band = if by > 0 { Bounds { y0: area.y1 - by, ..area } } else { Bounds { y1: area.y0 - by, ..area } };
+            let band = match by {
+                (x, 0) if x > 0 => Bounds { x0: area.x1 - x, ..area },
+                (x, 0) => Bounds { x1: area.x0 - x, ..area },
+                (_, y) if y > 0 => Bounds { y0: area.y1 - y, ..area },
+                (_, y) => Bounds { y1: area.y0 - y, ..area },
+            };
             let (dx, dy) = pass.offset();
             regions.push(diff::cover(band.moved(-dx, -dy, Bounds::ALL), &self.backdrops).moved(dx, dy, area));
             changed = Some(area);
@@ -781,6 +797,7 @@ fn extent(entry: &layout::Entry) -> Option<Bounds> {
     let (y0, y1) = index::range(entry);
     let (x0, x1) = match entry.item {
         Item::Rect { rect, .. }
+        | Item::Underline { rect, .. }
         | Item::RRect { rect, .. }
         | Item::RBorder { rect, .. }
         | Item::Repeat { rect, .. }
@@ -788,6 +805,10 @@ fn extent(entry: &layout::Entry) -> Option<Bounds> {
         | Item::Image { rect, .. }
         | Item::Mask { rect, .. }
         | Item::Gradient { rect, .. } => (rect.x, rect.x.saturating_add(rect.w.max(0))),
+        Item::Text { x, font, .. } if font.turn != 0 => {
+            let px = font.px.max(12) as i32 * 2;
+            (x - px, x.saturating_add(px))
+        }
         Item::Text { x, font, len, .. } => {
             let px = font.px.max(12) as i32;
             (x - px, x.saturating_add((len as i32).saturating_add(2).saturating_mul(px * 2)))
@@ -843,7 +864,7 @@ struct Pass<'a> {
     width: usize,
     height: usize,
     area: Bounds,
-    scroll_y: i32,
+    scroll: (i32, i32),
     focus: Option<usize>,
     selection: &'a [(u32, u32)],
     ground: u32,
@@ -909,7 +930,7 @@ fn order(pieces: Vec<Piece>) -> Vec<Piece> {
 impl Pass<'_> {
     // ページの座標に足すと、画面の座標になる量
     fn offset(&self) -> (i64, i64) {
-        (self.area.x0 as i64, self.area.y0 as i64 - self.scroll_y as i64)
+        (self.area.x0 as i64 - self.scroll.0 as i64, self.area.y0 as i64 - self.scroll.1 as i64)
     }
 
     // region（画面の座標。area の中）を描き直す
@@ -985,6 +1006,7 @@ impl Pass<'_> {
                 Item::Rect { rect, color } => {
                     raster::paint(self.pixels, self.width, Bounds::of(rect).moved(dx, dy, clip), color)
                 }
+                Item::Underline { rect, color, all } => self.underline(at as usize, rect, color, all, (dx, dy), clip),
                 Item::RRect { rect, color, shape, .. } => match self.list.shapes.get(shape as usize) {
                     Some(shape) => {
                         let round = Round::from_shape(screen(rect, dx, dy), shape);
@@ -1075,7 +1097,7 @@ impl Pass<'_> {
                     let (x, y) = (x as i64 + dx, y as i64 + dy);
                     let picked = selected(self.selection, start, len);
                     for &(a, b) in picked {
-                        self.mark(clip, x, entry, dy, font, text, a.max(start) - start, b.min(start + len) - start);
+                        self.mark(clip, (x, y), entry, dy, font, text, a.max(start) - start, b.min(start + len) - start);
                     }
                     match color >> 24 {
                         0 => {}
@@ -1092,7 +1114,7 @@ impl Pass<'_> {
                     }
                     // 選んだ所の字は、地の上に見える色で描き直す
                     for &(a, b) in picked {
-                        let band = self.mark_area(clip, x, entry, dy, font, text, a.max(start) - start, b.min(start + len) - start);
+                        let band = self.mark_area(clip, (x, y), entry, dy, font, text, a.max(start) - start, b.min(start + len) - start);
                         self.text(band, x, y, font, SELECT_INK, text);
                     }
                 }
@@ -1377,7 +1399,7 @@ impl Pass<'_> {
                 width: w,
                 height: h2,
                 area,
-                scroll_y: 0,
+                scroll: (0, 0),
                 focus: None,
                 selection: match &zoomed { Some((_, z)) => &z.selection, None => self.selection },
                 ground: self.ground,
@@ -1410,15 +1432,31 @@ impl Pass<'_> {
 
     // 字の a から b byte の地の範囲（画面の座標。clip の中）。x は字の左端、高さは行の高さ
     #[allow(clippy::too_many_arguments)]
-    fn mark_area(&mut self, clip: Bounds, x: i64, entry: &layout::Entry, dy: i64, spec: FontSpec, text: &str, a: u32, b: u32) -> Bounds {
+    fn mark_area(&mut self, clip: Bounds, (x, y): (i64, i64), entry: &layout::Entry, dy: i64, spec: FontSpec, text: &str, a: u32, b: u32) -> Bounds {
         let Some(font) = self.faces.get(spec) else { return Bounds { x0: 0, y0: 0, x1: 0, y1: 0 } };
         let at = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
         // 隣の字のかたまりとの間に隙間ができないよう、終わりは切り上げる
         let width = |faces: &mut Faces, s: &str| faces.width(font, spec, s) as i64;
         let (mut from, mut to) = (width(&mut self.faces, text.get(..a as usize).unwrap_or("")), width(&mut self.faces, text.get(..b as usize).unwrap_or("")));
-        if font::rtl(text) {
+        if spec.glyphs == Glyphs::Combined && a < b {
+            // 並びの全体で 1 字なので、一部でも全体を塗る
+            (from, to) = (0, width(&mut self.faces, text));
+        } else if font::rtl(text) {
             let all = width(&mut self.faces, text);
             (from, to) = (all - to, all - from);
+        }
+        if spec.turn != 0 {
+            let (a, b) = (from >> 6, ((to + 63) >> 6).max((from >> 6) + 1));
+            let m = self.faces.fonts.metrics(font);
+            let (mut up, mut down) = ((m.ascent + 63) as i64 >> 6, (m.descent + 63) as i64 >> 6);
+            if spec.glyphs != Glyphs::Along {
+                (up, down) = ((up + down + 1) / 2, (up + down) / 2);
+            }
+            let band = match spec.turn {
+                3 => Bounds { x0: at(x - up), y0: at(y - b), x1: at(x + down), y1: at(y - a) },
+                _ => Bounds { x0: at(x - down), y0: at(y + a), x1: at(x + up), y1: at(y + b) },
+            };
+            return band.and(clip);
         }
         let (x0, x1) = (x + (from >> 6), x + ((to + 63) >> 6));
         Bounds { x0: at(x0), y0: at(entry.top as i64 + dy), x1: at(x1.max(x0 + 1)), y1: at(entry.bottom as i64 + dy) }.and(clip)
@@ -1426,7 +1464,7 @@ impl Pass<'_> {
 
     // 選んだ所の地を塗る
     #[allow(clippy::too_many_arguments)]
-    fn mark(&mut self, clip: Bounds, x: i64, entry: &layout::Entry, dy: i64, spec: FontSpec, text: &str, a: u32, b: u32) {
+    fn mark(&mut self, clip: Bounds, x: (i64, i64), entry: &layout::Entry, dy: i64, spec: FontSpec, text: &str, a: u32, b: u32) {
         let band = self.mark_area(clip, x, entry, dy, spec, text, a, b);
         raster::paint(self.pixels, self.width, band, SELECT_COLOR);
     }
@@ -1434,10 +1472,8 @@ impl Pass<'_> {
     // 画面の (x, y) を左端・基線にして描く字が掛かる範囲（clip の中）
     fn text_area(&mut self, clip: Bounds, x: i64, y: i64, spec: FontSpec, text: &str) -> Bounds {
         let Some(font) = self.faces.get(spec) else { return Bounds { x0: 0, y0: 0, x1: 0, y1: 0 } };
-        let px = spec.px.max(12) as i64;
-        let wide = if x >= clip.x1 as i64 || x.abs() > FAR || y.abs() > FAR { 0 } else { self.faces.width(font, spec, text) as i64 >> 6 };
-        let at = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
-        Bounds { x0: at(x - px), y0: at(y - px * 3 / 2), x1: at(x + wide + px), y1: at(y + px * 3 / 4 + 1) }.and(clip)
+        let wide = if spec.turn == 0 && x >= clip.x1 as i64 || x.abs() > FAR || y.abs() > FAR { 0 } else { self.faces.width(font, spec, text) as i64 >> 6 };
+        vertical::reach(spec, (x, y), wide).and(clip)
     }
 
     // 字の影。字の形をぼかして、色を重ねる
@@ -1453,25 +1489,43 @@ impl Pass<'_> {
         shadow::glyphs(self.pixels, self.width, &mut self.corners.shadow, area, visible, color, blur, |pixels, w, h| {
             let at = Bounds { x0: 0, y0: 0, x1: w as i32, y1: h as i32 };
             self.faces.fonts.set_flat(true);
-            draw_text(self.faces, pixels, (w, h), at, x - area.x0 as i64, y - area.y0 as i64, spec, 0xFF_FFFF, text);
+            draw_line(self.faces, pixels, (w, h), at, (x - area.x0 as i64, y - area.y0 as i64), spec, 0xFF_FFFF, text);
             self.faces.fonts.set_flat(false);
         });
     }
 
+    // 字に掛かる所を空けて線を引く（CSS Text Decoration 4 §2.8）
+    fn underline(&mut self, at: usize, rect: Rect, color: u32, all: bool, (dx, dy): (i64, i64), clip: Bounds) {
+        let seen = Bounds::of(rect).moved(dx, dy, clip);
+        if seen.is_empty() {
+            return;
+        }
+        let view = Bounds { x0: (seen.x0 as i64 - dx) as i32, y0: (seen.y0 as i64 - dy) as i32, x1: (seen.x1 as i64 - dx) as i32, y1: (seen.y1 as i64 - dy) as i32 };
+        for part in ink::pieces(self.faces, &self.list.text, self.list.entries[at + 1..].iter().map(|e| &e.item), rect, all, view) {
+            raster::paint(self.pixels, self.width, Bounds::of(part).moved(dx, dy, clip), color);
+        }
+    }
+
     // 画面の (x, y) を左端・基線にして字を描く
     fn text(&mut self, clip: Bounds, x: i64, y: i64, spec: FontSpec, color: u32, text: &str) {
-        draw_text(self.faces, self.pixels, (self.width, self.height), clip, x, y, spec, color, text);
+        draw_line(self.faces, self.pixels, (self.width, self.height), clip, (x, y), spec, color, text);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text(faces: &mut Faces, pixels: &mut [u32], (width, height): (usize, usize), clip: Bounds, x: i64, y: i64, spec: FontSpec, color: u32, mut text: &str) {
-    if x >= clip.x1 as i64 || x < -FAR || y.abs() > FAR {
-        return;
+fn draw_line(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: Bounds, (x, y): (i64, i64), spec: FontSpec, color: u32, text: &str) {
+    if spec.turn != 0 || spec.glyphs != Glyphs::Along {
+        vertical::draw(faces, pixels, size, clip, (x, y), spec, color, text);
+    } else if x < clip.x1 as i64 && x >= -FAR && y.abs() <= FAR {
+        draw_text(faces, pixels, size, clip, x * UNIT as i64, y, spec, color, text);
     }
+}
+
+// 横に並べた字を描く。pen は左端（1/64 px）
+#[allow(clippy::too_many_arguments)]
+fn draw_text(faces: &mut Faces, pixels: &mut [u32], (width, height): (usize, usize), clip: Bounds, mut pen: i64, y: i64, spec: FontSpec, color: u32, mut text: &str) {
     let Some(font) = faces.get(spec) else { return };
     let fonts = &mut faces.fonts;
-    let mut pen = x * UNIT as i64;
     let spaced = spec.letter != 0 || spec.word != 0;
     if text.len() > LONG_TEXT && !spaced && !font::rtl(text) {
         // 切り抜きの左に隠れる字と、右にはみ出す字を省く

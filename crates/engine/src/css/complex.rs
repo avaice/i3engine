@@ -19,8 +19,21 @@ pub(crate) fn list_style_type(name: crate::atom::Atom) -> super::style::ListStyl
     ListStyleType::TABLE.iter().find(|e| e.0 == name).map_or(ListStyleType::Decimal, |e| ListStyleType::from_u8(e.1))
 }
 
+// auto-fill と auto-fit は 1 つまでで、ほかのトラックは下限か上限が決まった大きさでなければならない（CSS Grid 2 §7.2.3）
+fn auto_repeat_fits(tracks: &[Track]) -> bool {
+    let auto = |t: &Track| matches!(t, Track::Repeat(RepeatCount::AutoFill | RepeatCount::AutoFit, _));
+    let Some(at) = tracks.iter().position(auto) else { return true };
+    let Track::Repeat(_, n) = tracks[at] else { return true };
+    let (head, tail) = (&tracks[..at], &tracks[at + 1 + n as usize..]);
+    let fixed = |t: &Track| match t {
+        Track::Size(s) => matches!(s.min, Breadth::Length(_)) || matches!(s.max, Breadth::Length(_)),
+        t => !auto(t),
+    };
+    head.iter().chain(tail).all(fixed)
+}
+
 // grid-template-areas の 1 行をマスに分ける。名前のマスは名前、空きマス（. の並び）は ""、書式に合わなければ None
-fn area_cells(row: &str) -> impl Iterator<Item = Option<&str>> {
+pub(super) fn area_cells(row: &str) -> impl Iterator<Item = Option<&str>> {
     let b = row.as_bytes();
     let mut i = 0;
     core::iter::from_fn(move || {
@@ -608,6 +621,12 @@ impl<'a> Cx<'a> {
         Some(self.arena.contents.intern(&out))
     }
 
+    // 負の値は書けない。calc() は書けて、使うときに 0 になる
+    fn track_length(&mut self, lo: usize, hi: usize) -> Option<Len> {
+        let calc = self.tk.toks[skip_ws(&self.tk.toks, lo, hi)..hi].first().is_some_and(|t| t.kind == Tk::Function);
+        self.length(lo, hi).filter(|l| calc || !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0))
+    }
+
     fn breadth(&mut self, i: usize, hi: usize, flexible: bool) -> Option<Breadth> {
         let t = &self.tk.toks[i];
         let end = next(&self.tk.toks, i, hi);
@@ -621,9 +640,9 @@ impl<'a> Cx<'a> {
             Tk::Dimension if flexible => match value::dimension(t.val(), self.tk.unit(self.src, t))? {
                 Dim::Fr(v) if v >= 0 => Breadth::Fr(v),
                 Dim::Fr(_) => return None,
-                _ => Breadth::Length(self.length(i, end)?),
+                _ => Breadth::Length(self.track_length(i, end)?),
             },
-            _ => Breadth::Length(self.length(i, end)?),
+            _ => Breadth::Length(self.track_length(i, end)?),
         })
     }
 
@@ -646,7 +665,7 @@ impl<'a> Cx<'a> {
                     return Some(TrackSize { min: self.breadth(a, c, false)?, max: self.breadth(b, close, true)? });
                 }
                 k::FIT_CONTENT => {
-                    let len = self.length(i + 1, close)?;
+                    let len = self.track_length(i + 1, close)?;
                     return Some(TrackSize { min: Breadth::Auto, max: Breadth::FitContent(len) });
                 }
                 _ => {}
@@ -666,6 +685,10 @@ impl<'a> Cx<'a> {
             match toks[j].kind {
                 Tk::Whitespace => {}
                 Tk::Ident => {
+                    // <custom-ident> に使えない語（CSS Grid 2 §7.2.2）
+                    if matches!(lower_atom(self.text(j)), k::AUTO | k::SPAN | k::INHERIT | k::INITIAL | k::UNSET | k::REVERT | k::REVERT_LAYER | k::DEFAULT) {
+                        return None;
+                    }
                     let id = self.arena.strs.intern(self.text(j));
                     out.push(Track::LineName(id));
                 }
@@ -680,8 +703,14 @@ impl<'a> Cx<'a> {
         let toks = &self.tk.toks;
         let mut i = skip_ws(toks, lo, hi);
         let mut sizes = 0;
+        let mut named = false;
         while i < hi {
             let t = &toks[i];
+            // 名前の組は、トラックの間に 1 つまで
+            if named && t.kind == Tk::LBracket {
+                return None;
+            }
+            named = t.kind == Tk::LBracket;
             match t.kind {
                 Tk::LBracket => self.line_names(i, hi, out)?,
                 Tk::Function if repeat && lower_atom(self.text(i)) == k::REPEAT => {
@@ -725,7 +754,7 @@ impl<'a> Cx<'a> {
         (sizes > 0).then_some(())
     }
 
-    // subgrid に続く [名前] と repeat(n, [名前])。auto-fill は 1 回とみなす
+    // subgrid に続く [名前] と repeat(n, [名前])。auto-fill は Repeat のまま持ち、1 つまで
     fn subgrid_lines(&mut self, lo: usize, hi: usize, repeat: bool, out: &mut Vec<Track>) -> Option<()> {
         let toks = &self.tk.toks;
         let mut i = skip_ws(toks, lo, hi);
@@ -740,12 +769,19 @@ impl<'a> Cx<'a> {
                     let comma = (i + 1..close).find(|&j| toks[j].kind == Tk::Comma)?;
                     let (a, b) = trim(toks, i + 1, comma);
                     let times = match toks[a].kind {
-                        Tk::Number if a + 1 == b => self.text(a).parse::<usize>().ok().filter(|&n| n > 0)?,
-                        Tk::Ident if a + 1 == b && lower_atom(self.text(a)) == k::AUTO_FILL => 1,
+                        Tk::Number if a + 1 == b && toks[a].is_int() && toks[a].val() > 0 => (toks[a].val() >> 16) as usize,
+                        Tk::Ident if a + 1 == b && lower_atom(self.text(a)) == k::AUTO_FILL && !out.iter().any(|t| matches!(t, Track::Repeat(..))) => 0,
                         _ => return None,
                     };
                     let mut body = Vec::new();
                     self.subgrid_lines(comma + 1, close, false, &mut body)?;
+                    if body.is_empty() {
+                        return None;
+                    }
+                    if times == 0 {
+                        out.push(Track::Repeat(RepeatCount::AutoFill, body.len() as u32));
+                        out.extend_from_slice(&body);
+                    }
                     for _ in 0..times.min(1024 / body.len().max(1)) {
                         out.extend_from_slice(&body);
                     }
@@ -776,6 +812,9 @@ impl<'a> Cx<'a> {
         }
         let mut out = Vec::new();
         self.tracks_into(lo, hi, true, &mut out)?;
+        if !auto_repeat_fits(&out) {
+            return None;
+        }
         Some(self.arena.tracks.intern(&out))
     }
 

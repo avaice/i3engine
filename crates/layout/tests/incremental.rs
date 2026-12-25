@@ -131,6 +131,19 @@ const DECLS: &[&str] = &[
     "font-weight: bold",
     "word-break: break-all",
     "border-collapse: collapse",
+    "writing-mode: vertical-rl",
+    "justify-self: center",
+    "justify-items: self-end",
+    "writing-mode: vertical-lr; height: 90px",
+    "writing-mode: horizontal-tb",
+    "writing-mode: vertical-rl; text-orientation: upright",
+    "writing-mode: vertical-rl; text-combine-upright: all",
+    "text-combine-upright: all",
+    "writing-mode: sideways-lr",
+    "direction: rtl",
+    "position: absolute; align-self: center",
+    "display: grid; grid-template-rows: 20px auto",
+    "grid-column: span 2; display: grid; grid-template: subgrid / subgrid",
 ];
 
 const CLASSES: &[&str] = &["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"];
@@ -424,12 +437,17 @@ const VP: Viewport = Viewport { width: 400, height: 300, scale: 64 };
 
 // 1 つの文書を steps 回書き換えて比べる。(差分で並べた回, 全体に切り替えた回, 写した箱, 並べた箱)
 fn run(seed: u64, steps: usize) -> (u32, u32, u64, u64) {
+    run_with(seed, steps, "")
+}
+
+// extra は、乱数で作った指定に足す CSS
+fn run_with(seed: u64, steps: usize, extra: &str) -> (u32, u32, u64, u64) {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..4 {
         r.next();
     }
     let html = random_html(&mut r);
-    let css = random_css(&mut r);
+    let css = random_css(&mut r) + extra;
     let mut d = engine::parse(html.as_bytes());
     let mut sheets = StyleSheets::with_ua();
     sheets.add(&css, Origin::Author, None);
@@ -660,4 +678,20 @@ fn overflowing_text_in_grid() {
     let mut lay = Layouter::new();
     let height = lay.layout(&d, &styles, VP, &mut Fixed).height;
     assert!(height > 130, "{height}");
+}
+
+// grid-lanes の指定。乱数の列が変わらないように、ほかの指定とは分ける
+const LANES: &[&str] = &[
+    "display: grid-lanes; grid-template-columns: 60px auto; gap: 4px",
+    "display: grid-lanes; grid-template-rows: auto 30px; grid-lanes-pack: dense; justify-items: stretch",
+    "display: grid-lanes; grid-template-columns: repeat(auto-fill, auto); grid-lanes-direction: column fill-reverse track-reverse",
+    "display: grid-lanes; grid-template: subgrid / subgrid; align-self: end",
+];
+
+#[test]
+fn grid_lanes_matches_full_layout() {
+    for seed in 0..120 {
+        let decl = LANES[seed % LANES.len()];
+        run_with(seed as u64, 8, &format!(".c1 {{ {decl} }} .c2 .c3 {{ {} }}", LANES[(seed / 4) % LANES.len()]));
+    }
 }

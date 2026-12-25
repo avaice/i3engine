@@ -243,12 +243,14 @@ impl Lay {
         // table 要素は表の箱（ラッパー）で、枠線は client に含める
         let b = if matches!(format!("{:?}", style.boxs.display).as_str(), "Table" | "InlineTable") { [0.0; 4] } else { self.borders(node) };
         let (w, h) = (rc.w as f64, rc.h as f64);
-        let (cw, ch) = if inline { (0.0, 0.0) } else { ((w - b[1] - b[3]).max(0.0), (h - b[0] - b[2]).max(0.0)) };
+        // 段に分かれた箱の中の大きさは、つないだもの
+        let whole = self.layouter.unbroken(node).unwrap_or((rc.w, rc.h));
+        let (cw, ch) = if inline { (0.0, 0.0) } else { ((whole.0 as f64 - b[1] - b[3]).max(0.0), (whole.1 as f64 - b[0] - b[2]).max(0.0)) };
         let (sw, sh) = match self.layouter.scroller(node) {
             Some(s) => (cw + (s.max.0 - s.min.0) as f64, ch + (s.max.1 - s.min.1) as f64),
             None => {
-                let (right, bottom) = self.layouter.extent(node).unwrap_or((rc.w, rc.h));
-                (if right > rc.w { right as f64 - b[3] } else { cw }, if bottom > rc.h { bottom as f64 - b[0] } else { ch })
+                let (right, bottom) = self.layouter.extent(node).unwrap_or(whole);
+                (if right > whole.0 { right as f64 - b[3] } else { cw }, if bottom > whole.1 { bottom as f64 - b[0] } else { ch })
             }
         };
         let place = self.layouter.placement(doc, self.styles.as_ref()?, node).map(|p| p.seen_from(self.scroll.0, self.scroll.1).0);
@@ -287,8 +289,8 @@ impl Lay {
         self.refresh(doc);
         let Some(n) = node else {
             let height = self.layouter.list().map_or(0, |l| l.height);
-            let width = self.layouter.width();
-            self.scroll = (x.clamp(0.0, (width - W).max(0) as f64).round(), y.clamp(0.0, (height - H).max(0) as f64).round());
+            let (left, right) = self.layouter.sides();
+            self.scroll = (x.clamp(left as f64, (right - W).max(0) as f64).round(), y.clamp(0.0, (height - H).max(0) as f64).round());
             self.layouter.set_scroll((self.scroll.0 as i32, self.scroll.1 as i32));
             return;
         };

@@ -49,11 +49,17 @@ struct Ts {
     flags: u16,
     transform: engine::css::TextTransform,
     tab: u32,
+    /// 縦中横なら 1em の幅、しないなら 0
+    em: i32,
 }
 
 impl<'a> Lay<'a> {
     /// 箱の幅の（最小, 最大）。枠まで含み、外の余白は含まない
     pub(crate) fn intrinsic(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
+        let axes = self.axes_of(node, st);
+        if axes != self.styles.1 {
+            return self.turned_width(node, axes, false);
+        }
         let i = node.index();
         if self.memo.is_empty() {
             self.memo.resize(self.doc.len(), (UNSET, 0));
@@ -67,7 +73,7 @@ impl<'a> Lay<'a> {
             return (0, 0);
         }
         self.depth += 1;
-        let r = self.intrinsic_inner(node, st, false);
+        let r = self.intrinsic_inner(node, st, false, UNSET);
         self.depth -= 1;
         if let Some(m) = self.memo.get_mut(i) {
             *m = r;
@@ -75,7 +81,19 @@ impl<'a> Lay<'a> {
         r
     }
 
-    fn intrinsic_inner(&mut self, node: NodeId, st: Style<'a>, ignore_w: bool) -> (i32, i32) {
+    /// 自分の内容の高さ h（決まらなければ UNSET）と、auto repeat の数を決める幅 room（fill と同じ）を使って測る。キャッシュしない
+    pub(crate) fn intrinsic_known(&mut self, node: NodeId, st: Style<'a>, h: i32, room: i32) -> (i32, i32) {
+        if self.depth >= MAX_DEPTH {
+            return (0, 0);
+        }
+        self.depth += 1;
+        self.fill = room;
+        let r = self.intrinsic_inner(node, st, false, h);
+        self.depth -= 1;
+        r
+    }
+
+    fn intrinsic_inner(&mut self, node: NodeId, st: Style<'a>, ignore_w: bool, known_h: i32) -> (i32, i32) {
         let sz = st.size;
         let outer = (matches!(st.boxs.display, Display::Table | Display::InlineTable) && st.text.border_collapse == BorderCollapse::Collapse)
             .then(|| self.table_outer(node, st));
@@ -87,7 +105,9 @@ impl<'a> Lay<'a> {
             let (w, _) = self.replaced_size(node, st, k, (0, self.intr_h), LIM, true, ignore_w);
             // 幅が割合の画像は、いくらでも縮む
             let ratio_only = (ignore_w || matches!(sz.width, Len::Auto)) && self.ratio_only(node, st, k);
-            let mn = if ratio_only || matches!(sz.width, Len::Percent(_)) || matches!(sz.max_width, Len::Percent(_)) { self.abs_len(sz.min_width).map_or(0, fix).min(w) } else { w };
+            // 割合で縮むのは、その要素の行の向きだけ
+            let along = st.text.writing_mode.axes().vertical() == self.styles.1.vertical();
+            let mn = if ratio_only || along && (matches!(sz.width, Len::Percent(_)) || matches!(sz.max_width, Len::Percent(_))) { self.abs_len(sz.min_width).map_or(0, fix).min(w) } else { w };
             return (mn + hx, w + hx);
         }
         let d = st.boxs.display;
@@ -100,8 +120,8 @@ impl<'a> Lay<'a> {
             _ => {
                 // 高さが決まっている箱の中の、割合の高さの置換要素は、その高さで幅を決める
                 let vx = p(self, 0) + p(self, 2);
-                let own_h = self.abs_len(sz.height).map(|v| if bb { (v - vx).max(0) } else { v.max(0) });
-                let outer_h = core::mem::replace(&mut self.intr_h, own_h.unwrap_or(UNSET));
+                let own_h = self.abs_len(sz.height).map(|v| if bb { (v - vx).max(0) } else { v.max(0) }).unwrap_or(known_h);
+                let outer_h = core::mem::replace(&mut self.intr_h, own_h);
                 let (a, b) = match d {
                     Display::Table | Display::InlineTable => self.table_intrinsic(node, st),
                     _ if Self::size_contained(st).0 => {
@@ -109,7 +129,14 @@ impl<'a> Lay<'a> {
                         (w, w)
                     }
                     Display::Flex | Display::InlineFlex => self.flex_intrinsic(node, st),
-                    Display::Grid | Display::InlineGrid => self.grid_intrinsic(node, st),
+                    _ if d.is_grid() => {
+                        if let Some(v) = self.abs_len(sz.max_width) {
+                            self.fill = fix(v);
+                        } else if let Some(v) = self.abs_len(sz.min_width).filter(|_| sz.max_width == Len::None) {
+                            self.fill = -fix(v);
+                        }
+                        self.grid_intrinsic(node, st)
+                    }
                     _ => self.flow_intrinsic(st, self.doc.flat_first_child(node), None),
                 };
                 self.intr_h = outer_h;
@@ -142,11 +169,15 @@ impl<'a> Lay<'a> {
 
     /// width の指定を無視した、中身だけの幅（枠まで含む）。キャッシュしない
     pub(crate) fn intrinsic_content(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
+        let axes = self.axes_of(node, st);
+        if axes != self.styles.1 {
+            return self.turned_width(node, axes, true);
+        }
         if self.depth >= MAX_DEPTH {
             return (0, 0);
         }
         self.depth += 1;
-        let r = self.intrinsic_inner(node, st, true);
+        let r = self.intrinsic_inner(node, st, true, UNSET);
         self.depth -= 1;
         r
     }
@@ -160,7 +191,7 @@ impl<'a> Lay<'a> {
 
     fn ts(&mut self, st: Style<'a>) -> Ts {
         let t = self.tst(st, 0);
-        Ts { font: t.font, flags: t.flags, transform: t.transform, tab: t.tab }
+        Ts { font: t.font, flags: t.flags, transform: t.transform, tab: t.tab, em: if t.combine != 0 { t.size } else { 0 } }
     }
 
     /// parent の子（first から stop の手前まで）を流し込んだときの、中身の幅
@@ -188,7 +219,11 @@ impl<'a> Lay<'a> {
             }
             match doc.kind(node) {
                 NodeKind::Text => {
-                    self.measure_text(&mut acc, doc.text(node), cur);
+                    if cur.em == 0 {
+                        self.measure_text(&mut acc, doc.text(node), cur);
+                    } else if let Some(run) = self.text_run(node) {
+                        measure_combined(&mut acc, run.iter().map(|r| r.1), cur);
+                    }
                     continue;
                 }
                 NodeKind::Element => {}
@@ -243,7 +278,7 @@ impl<'a> Lay<'a> {
             }
             let (a, b) = self.intrinsic_outer(node, st);
             if floated
-                || d.is_inline() || matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+                || d.is_inline() || d.is_inline_level_box()
             {
                 acc.atom(a, b);
             } else {
@@ -260,6 +295,9 @@ impl<'a> Lay<'a> {
         let collapse = t.flags & F_COLLAPSE != 0;
         let wrap = t.flags & F_WRAP != 0;
         let nl = t.flags & F_NL != 0;
+        if t.em != 0 {
+            return measure_combined(acc, core::iter::once(s), t);
+        }
         let shaped = self.shaped(t.font) || s.chars().any(text::complex);
         // 切れ目からここまでの字の並び（合字とカーニングを入れるとき）
         let mut run = String::new();
@@ -359,4 +397,23 @@ impl<'a> Lay<'a> {
         }
         run.clear();
     }
+}
+
+// 縦中横の並びは、1em の 1 字として数える
+fn measure_combined<'s>(acc: &mut Acc, run: impl Iterator<Item = &'s str> + Clone, t: Ts) {
+    let collapse = t.flags & F_COLLAPSE != 0;
+    let list = text::combined(run.clone(), collapse, t.flags & F_NL != 0, t.transform);
+    if list.is_empty() && (run.clone().all(str::is_empty) || collapse && acc.last_space) {
+        return;
+    }
+    let of = |c: Option<&text::Combined>| c.map_or('\u{3000}', |c| if c.ch == ' ' { '\u{3000}' } else { c.ch });
+    let (first, last) = (of(list.first()), of(list.last()));
+    if t.flags & F_WRAP != 0 && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 && !text::glued(acc.prev, first) || acc.prev != '\0' && can_break(acc.prev, first, t.flags)) {
+        acc.end_word();
+    }
+    acc.line = acc.line.saturating_add(acc.sp).saturating_add(t.em);
+    acc.sp = 0;
+    acc.word = acc.word.saturating_add(t.em);
+    acc.prev = last;
+    acc.last_space = false;
 }

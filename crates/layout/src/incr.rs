@@ -10,10 +10,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
-use engine::css::{Overflow, Position, Pseudo, Style, Styles, Update};
+use engine::css::{Axes, Float, Overflow, Position, Pseudo, Style, Styles, Update};
 use engine::{Changes, Document, NodeId, NodeKind, names};
 
 use crate::scroll::{Mover, Spec};
+use crate::turn::Turn;
 use crate::*;
 
 /// いちばん外の文脈（ルートの箱と position: fixed の箱の親）
@@ -27,6 +28,8 @@ const MOVER: u8 = 2;
 const FIXED: u8 = 4;
 /// 中に、親の高さが決まらないと解けない割合の高さがある（表のセルが、並べ直すかを決めるのに使う）
 const PCT: u8 = 8;
+/// 回り込みの箱
+const FLOAT: u8 = 16;
 
 /// 箱 1 つの記録
 #[derive(Clone, Copy)]
@@ -74,6 +77,10 @@ pub(crate) struct Rec {
     dy: i32,
     /// はみ出した中身まで含めた範囲（箱の左上から。x0, y0, x1, y1）
     over: [i32; 4],
+    /// over を、この箱の変換で写したもの
+    reach: [i32; 4],
+    /// 中の向きが違う箱の、子の座標からこの箱の外の座標への写し方（Turn::code, 横, 縦。縦は箱の上端から）。同じなら 0
+    turn: (u8, i32, i32),
 }
 
 const BLANK: Rec = Rec {
@@ -110,6 +117,8 @@ const BLANK: Rec = Rec {
     dx: 0,
     dy: 0,
     over: [0; 4],
+    reach: [0; 4],
+    turn: (0, 0, 0),
 };
 
 fn cover(a: Rect, b: Rect) -> Rect {
@@ -128,9 +137,9 @@ pub(crate) fn around(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
 /// 並べ直している箱。前回の記録での絶対の位置（o..）と、今回の始まり（n..）
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
-    node: u32,
+    pub node: u32,
     /// 前回の記録がある（子の記録を使える）
-    ok: bool,
+    pub ok: bool,
     kpass: u32,
     oy: i32,
     otx: i32,
@@ -140,7 +149,7 @@ pub(crate) struct Frame {
     ol: u32,
     on: u32,
     oc: u32,
-    ny: i32,
+    pub ny: i32,
     ne: u32,
     nt: u32,
     nl: u32,
@@ -151,9 +160,13 @@ pub(crate) struct Frame {
     /// この箱に入る前の `Lay::pct_miss`（中の分だけを記録するため）
     pct: bool,
     /// position: relative でずらした量（画素）
-    rel: (i32, i32),
+    pub rel: (i32, i32),
     /// 中の行の範囲（画素）
     over: [i32; 4],
+    /// 箱の変換（並べている向きの、ページの座標での射影）
+    moved: Option<[f32; 9]>,
+    /// Rec::turn に入れるもの
+    pub turn: (u8, i32, i32),
 }
 
 /// 前回の結果
@@ -212,7 +225,9 @@ pub(crate) struct Inc<'a> {
     free: Vec<u32>,
     /// 並べ終えた子の箱の recs の番号（並べている箱ごとに積む）
     pub kids: Vec<u32>,
-    frames: Vec<Frame>,
+    pub frames: Vec<Frame>,
+    /// ルートの箱の座標から、ページの座標への写し方
+    pub page: Turn,
     /// 巻き戻しのための、書き換える前の記録
     pub undo: Vec<(u32, Rec)>,
     pub snaps: u32,
@@ -303,6 +318,25 @@ impl Inc<'_> {
         }
     }
 
+    /// 子の箱 kids[a..] のうち回り込みの箱を、end（画素）より下では見えないものとする
+    pub fn cut_floats(&mut self, a: usize, end: i32) {
+        let ny = self.frames.last().map_or(0, |f| f.ny);
+        for &s in &self.kids[a.min(self.kids.len())..] {
+            let r = &mut self.recs[s as usize];
+            if r.flags & FLOAT != 0 {
+                let y = px_of(ny.saturating_add(r.y).saturating_add(r.oy)) + r.dy + r.ry;
+                r.reach[3] = r.reach[3].min((end - y).max(0));
+            }
+        }
+    }
+
+    /// 並べている箱の変換を覚える
+    pub fn transformed(&mut self, m: &crate::xform::M4) {
+        if let Some(f) = self.frames.last_mut() {
+            f.moved = Some(crate::xform::project(m));
+        }
+    }
+
     /// 行を置いた
     pub fn line(&mut self, r: [i32; 4]) {
         self.set_over(around(self.over(), r));
@@ -318,7 +352,7 @@ impl Inc<'_> {
 
     /// 並べている箱の、子の箱 kids[a..] と行の範囲（画素）
     pub fn extent(&self, a: usize) -> [i32; 4] {
-        around(self.over(), self.kids_extent(a))
+        around(self.over(), self.kids_extent(a, |_| true))
     }
 
     /// 流れの中の子の箱 kids[a..]（外側の余白を含む）と行の、左端と右端
@@ -342,7 +376,8 @@ impl Inc<'_> {
         bottoms.max().unwrap_or(i32::MIN)
     }
 
-    pub fn kids_extent(&self, a: usize) -> [i32; 4] {
+    /// 子の箱 kids[a..] のうち、範囲が counts に合うものを囲む範囲
+    pub fn kids_extent(&self, a: usize, counts: impl Fn(&[i32; 4]) -> bool) -> [i32; 4] {
         let ny = self.frames.last().map_or(0, |f| f.ny);
         let mut all = NO_OVER;
         for &s in &self.kids[a.min(self.kids.len())..] {
@@ -352,8 +387,11 @@ impl Inc<'_> {
             }
             let x = px_of(r.ox) + r.dx + r.rx;
             let y = px_of(ny.saturating_add(r.y).saturating_add(r.oy)) + r.dy + r.ry;
-            let o = r.over;
-            all = around(all, [x + o[0], y + o[1], x + o[2], y + o[3]]);
+            let o = r.reach;
+            let o = [x + o[0], y + o[1], x + o[2], y + o[3]];
+            if counts(&o) {
+                all = around(all, o);
+            }
         }
         all
     }
@@ -427,6 +465,7 @@ pub(crate) fn move_entry(e: &mut Entry, dx: i32, dy: i32) {
     e.bottom = e.bottom.saturating_add(dy);
     match &mut e.item {
         Item::Rect { rect, .. }
+        | Item::Underline { rect, .. }
                 | Item::RRect { rect, .. }
                 | Item::RBorder { rect, .. }
                 | Item::PushRound { rect, .. }
@@ -497,6 +536,13 @@ impl<'a> Lay<'a> {
         for v in [cx.x, cx.w, cx.h, cx.pending.pos, cx.pending.neg, cx.top_escape as i32] {
             h.add(v as i64);
         }
+        // 幅の決まった箱を寄せる側は、囲む箱の向きで決まる
+        h.add(self.in_rtl_flow(node, st) as i64);
+        if self.vertical {
+            h.add(self.styles.1 as i64);
+            h.add(self.cross_key(node));
+            h.add(self.intr_h as i64);
+        }
         if self.quirks && cx.h == UNSET {
             // quirks では、割合の高さが祖先の高さまで届く
             h.add(self.quirk_height(node) as i64);
@@ -506,7 +552,7 @@ impl<'a> Lay<'a> {
             WMode::Shrink => (1, 0),
             WMode::Fixed(w) => (2, w),
         };
-        for v in [wt, wv, opt.bfc as i32, opt.auto_margin as i32, opt.skip as i32, opt.ordinal, opt.force_h, opt.min_h, opt.center as i32, opt.no_h as i32] {
+        for v in [wt, wv, opt.bfc as i32, opt.auto_margin as i32, opt.skip as i32, opt.ordinal, opt.force_h, opt.min_h, opt.center as i32, opt.no_h as i32, opt.room.0, opt.room.1] {
             h.add(v as i64);
         }
         for v in opt.bw.unwrap_or([UNSET; 4]) {
@@ -537,8 +583,10 @@ impl<'a> Lay<'a> {
                     h.add(a as i64);
                     h.add(b as i64);
                 }
-                for name in axis.lines.iter().flatten() {
-                    h.add(name.bytes().fold(7, |h, b| h * 31 + b as i64));
+                h.add(axis.gap as i64);
+                for (i, name) in axis.lines.iter().enumerate().flat_map(|(i, names)| names.iter().map(move |n| (i, n))) {
+                    h.add(i as i64);
+                    h.add(name.bytes().fold(7, |h, b| i64::wrapping_add(i64::wrapping_mul(h, 31), b as i64)));
                 }
             }
         }
@@ -795,11 +843,14 @@ impl<'a> Lay<'a> {
             pct,
             rel: (0, 0),
             over: NO_OVER,
+            moved: None,
+            turn: (0, 0, 0),
         };
         let s = inc.slots.get(node.index()).copied().unwrap_or(NONE);
         if pf.ok && s != NONE {
             let r = inc.recs[s as usize];
-            if r.parent == pf.node && r.pass == pf.kpass {
+            // 中の向きが違った箱の子は、座標が別なので使えない
+            if r.parent == pf.node && r.pass == pf.kpass && r.turn.0 == 0 {
                 f.ok = true;
                 f.kpass = r.kpass;
                 f.oy = pf.oy.saturating_add(r.y);
@@ -824,6 +875,7 @@ impl<'a> Lay<'a> {
         let in_clamp = self.clamp.is_some() || self.in_mc > 0;
         let (ox, oy) = self.styles.get(node).map_or((Overflow::Visible, Overflow::Visible), |st| self.overflow(node, st));
         let fixed = self.styles.get(node).is_some_and(|st| st.boxs.position == Position::Fixed);
+        let float = self.styles.get(node).is_some_and(|st| st.boxs.float != Float::None);
         let Some(inc) = self.inc.as_deref_mut() else { return };
         // はみ出した中身まで含めた範囲。切り抜く向きは箱まで
         let (x0, y0) = (px_of(out.x), px_of(out.y));
@@ -842,9 +894,18 @@ impl<'a> Lay<'a> {
             }
         }
         let Some(f) = inc.frames.pop() else { return };
+        let mut reach = over;
+        if let Some(m) = f.moved {
+            let at = |x: i32, y: i32| crate::xform::map(&m, (x0 + x) as f32, (y0 + y) as f32);
+            if let [Some(a), Some(b), Some(c), Some(d)] = [at(over[0], over[1]), at(over[2], over[1]), at(over[0], over[3]), at(over[2], over[3])] {
+                let (xs, ys) = ([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1]);
+                let (lo, hi) = (|v: [f32; 4]| crate::xform::round(v.into_iter().fold(f32::MAX, f32::min)), |v: [f32; 4]| crate::xform::round(v.into_iter().fold(f32::MIN, f32::max)));
+                reach = [lo(xs) - x0, lo(ys) - y0, hi(xs) - x0, hi(ys) - y0];
+            }
+        }
         let Some(&pf) = inc.frames.last() else { return };
         let (from, key, rel) = (out.from, f.key, f.rel);
-        let mut flags = if fixed { FIXED } else { 0 };
+        let mut flags = if fixed { FIXED } else { 0 } | if float { FLOAT } else { 0 };
         // 流れの外へ出る子（親が置く）・外へ出る回り込みがあると、写すだけでは足りない
         if key.is_none() || to.a > from.a || to.f > from.f || in_clamp {
             flags |= NOREUSE;
@@ -891,6 +952,8 @@ impl<'a> Lay<'a> {
             dx: 0,
             dy: 0,
             over,
+            reach,
+            turn: f.turn,
         };
         inc.write(slot, r);
         inc.kids.truncate(from.r as usize);
@@ -951,8 +1014,10 @@ pub struct Layouter {
     mover_nodes: Vec<(u32, u32)>,
     moving: Vec<(u32, u32, u32)>,
     moving_links: Vec<(u32, u32)>,
+    /// ルートの箱の座標から、ページの座標への写し方
+    page: Turn,
     /// はみ出した中身まで含めたページの幅（画素）
-    width: i32,
+    sides: (i32, i32),
     /// ページのスクロール（画素）
     scroll: (i32, i32),
     /// スクロールする箱に、つまみを描く
@@ -1003,7 +1068,8 @@ impl Layouter {
             mover_nodes: Vec::new(),
             moving: Vec::new(),
             moving_links: Vec::new(),
-            width: 0,
+            page: Turn::of(Axes::Down),
+            sides: (0, 0),
             scroll: (0, 0),
             bars: false,
             spare: None,
@@ -1136,6 +1202,12 @@ impl Layouter {
         Some(Rect { x: r.x + at.0, y: r.y + at.1, ..r })
     }
 
+    /// 段に分かれた箱の、分ける前の大きさ（画素）。分かれていなければ None
+    pub fn unbroken(&self, node: NodeId) -> Option<(i32, i32)> {
+        let r = self.place_of(node)?.0;
+        (self.frag_rects(node).len() > 1).then_some((r.w, r.h))
+    }
+
     /// multicol の中の箱が、段ごとに分かれた場所（ページの左上からの画素）。分かれていなければ空
     pub fn frag_rects(&self, node: NodeId) -> Vec<Rect> {
         let Some(store) = &self.store else { return Vec::new() };
@@ -1232,9 +1304,14 @@ impl Layouter {
         true
     }
 
-    /// はみ出した中身まで含めたページの幅（画素）
-    pub fn width(&self) -> i32 {
-        self.width
+    /// ページの左端と右端（画素）。行が右から左へ進むか積まれるページは、左（0 より小さい側）へはみ出す
+    pub fn sides(&self) -> (i32, i32) {
+        self.sides
+    }
+
+    /// ページ全体が縦書きか
+    pub fn sideways(&self) -> bool {
+        self.page.crosses()
     }
 
     /// 枠の外側の左上から、はみ出した中身の右端と下端まで（画素）。はみ出していなければ枠の外側の大きさ
@@ -1371,6 +1448,19 @@ impl Layouter {
         let (mut y, mut tx, mut ty) = (me.y as i64, me.dx as i64 + me.rx as i64, me.dy as i64 + me.ry as i64);
         let mut r = me;
         let (mut at, mut mover) = (node.index() as u32, None);
+        // 向きの違う箱から出たら、その箱と、そこでの長方形（縦は、その箱の上端から）
+        let mut out: Option<(Rec, Rect)> = None;
+        let place = |y: i64, (tx, ty): (i64, i64), out: Option<(Rec, Rect)>| {
+            let top = |r: &Rec| (y + r.oy as i64).clamp(-(POS as i64), POS as i64) as i32;
+            if let Some((b, r)) = out {
+                return Rect { x: r.x + tx as i32, y: r.y + px_of(top(&b)) + ty as i32, ..r };
+            }
+            let h = if me.sh != UNSET { me.sh } else { me.oh };
+            let (x0, x1) = (px_of(me.ox), px_of(me.ox.saturating_add(me.ow)));
+            let top = top(&me);
+            let (y0, y1) = (px_of(top), px_of(top.saturating_add(h)));
+            Rect { x: x0 + tx as i32, y: y0 + ty as i32, w: (x1 - x0).max(0), h: (y1 - y0).max(0) }
+        };
         for _ in 0..=MAX_DEPTH * 4 {
             if mover.is_none() && r.flags & MOVER != 0 {
                 mover = self.mover_index(at);
@@ -1379,11 +1469,7 @@ impl Layouter {
                 if r.pass != self.store_gen {
                     return None;
                 }
-                let h = if me.sh != UNSET { me.sh } else { me.oh };
-                let (x0, x1) = (px_of(me.ox), px_of(me.ox.saturating_add(me.ow)));
-                let top = (y + me.oy as i64).clamp(-(POS as i64), POS as i64) as i32;
-                let (y0, y1) = (px_of(top), px_of(top.saturating_add(h)));
-                return Some((Rect { x: x0 + tx as i32, y: y0 + ty as i32, w: (x1 - x0).max(0), h: (y1 - y0).max(0) }, mover));
+                return Some((self.page.rect(place(y, (tx, ty), out)), mover));
             }
             let ps = *self.slots.get(r.parent as usize)?;
             if ps == NONE {
@@ -1393,9 +1479,15 @@ impl Layouter {
             if r.pass != p.kpass {
                 return None;
             }
-            y += p.y as i64;
-            tx += p.dx as i64;
-            ty += p.dy as i64;
+            if p.turn.0 != 0 {
+                let inside = place(y, (tx, ty), out);
+                out = Some((p, Turn::from_code(p.turn.0, p.turn.1, p.turn.2).rect(inside)));
+                (y, tx, ty) = (p.y as i64, p.dx as i64, p.dy as i64);
+            } else {
+                y += p.y as i64;
+                tx += p.dx as i64;
+                ty += p.dy as i64;
+            }
             at = r.parent;
             r = p;
         }
@@ -1450,13 +1542,19 @@ impl Layouter {
         l.grids = core::mem::take(&mut self.grids);
         l.fonts = core::mem::take(&mut self.fonts);
         l.memo = core::mem::take(&mut self.memo);
+        if l.vertical {
+            // 直交する箱の幅は、祖先の指定でも変わる
+            l.memo.fill((UNSET, 0));
+            self.kept.clear();
+        }
         l.waiting = core::mem::take(&mut self.waiting);
         l.kept = core::mem::take(&mut self.kept);
         let mut frames = core::mem::take(&mut self.frames);
         frames.clear();
         frames.push(Frame {
             node: ROOT_CTX,
-            ok: old.is_some(),
+            // 縦書きのページは、並べた後に向きを変えているので使えない
+            ok: old.is_some() && self.page == Turn::of(Axes::Down),
             kpass: self.store_gen,
             oy: 0,
             otx: 0,
@@ -1476,6 +1574,8 @@ impl Layouter {
             pct: false,
             rel: (0, 0),
             over: NO_OVER,
+            moved: None,
+            turn: (0, 0, 0),
         });
         let mut kids = core::mem::take(&mut self.kids);
         kids.clear();
@@ -1501,6 +1601,7 @@ impl Layouter {
             free: core::mem::take(&mut self.free),
             kids,
             frames,
+            page: Turn::of(Axes::Down),
             undo,
             snaps: 0,
             dirty: core::mem::take(&mut self.dirty),
@@ -1516,9 +1617,8 @@ impl Layouter {
         self.offsets = core::mem::take(&mut l.offsets);
         self.grids = core::mem::take(&mut l.grids);
         let Some(inc) = l.inc.take() else { unreachable!() };
-        let over = inc.kids_extent(0);
-        self.width = over[2].clamp(0, POS / 64);
-        l.out.height = l.out.height.max(over[3].min(POS / 64));
+        self.page = inc.page;
+        self.sides = l.sides;
         let inc = *inc;
         self.recs = inc.recs;
         self.slots = inc.slots;

@@ -26,6 +26,7 @@ mod svg_inline;
 mod table;
 mod text;
 mod tree;
+mod turn;
 
 use tree::{Tree, TreeStyles};
 mod xform;
@@ -45,12 +46,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::css::{Color, Family, FontSynthesis, FontStyle, Len, LineHeight, Style, Styles, TextStyle, VerticalAlign, Visibility, TextWrapMode, WhiteSpaceCollapse};
-use engine::css::{OverflowWrap, TextTransform, WordBreak};
+use engine::css::{Axes, OverflowWrap, TextTransform, WordBreak};
 use engine::{Document, NodeId, NodeKind, names};
 
 use counter::Counters;
 use image::BgBoxes;
 use inline::Line;
+use turn::Turn;
 
 pub(crate) const NONE: u32 = u32::MAX;
 /// link_rects の番号につける印。リンクではなく、行内の要素の箱
@@ -223,19 +225,27 @@ pub(crate) struct BoxOpt {
     pub force_h: i32,
     /// 枠まで含めた高さの下限
     pub min_h: i32,
-    /// 余った幅の中央に置く（<center> の子）
+    /// 余った幅での寄せ方。<center> の中央 1、右 2。justify-self は左 3、中央 4、右 5（safe なら +3）
     pub center: u8,
     /// height・min-height・max-height を無視して、中身の高さを測る
     pub no_h: bool,
     /// 枠線の幅（上・右・下・左）を決め打つ（border-collapse: collapse のセル）
     pub bw: Option<[i32; 4]>,
+    /// 包含ブロックのうち使える幅と高さ（inset を除いた分。全部なら UNSET）
+    pub room: (i32, i32),
+}
+
+impl BoxOut {
+    pub fn blank(from: Mark) -> BoxOut {
+        BoxOut { x: 0, y: 0, w: 0, h: 0, mt: Margin::ZERO, mb: Margin::ZERO, ml: 0, mr: 0, empty: true, baseline: UNSET, from, deco: 0, bw: [0; 4], lines: incr::NO_OVER }
+    }
 }
 
 impl BoxOpt {
     pub const BLOCK: BoxOpt =
-        BoxOpt { wmode: WMode::Fill, bfc: false, auto_margin: true, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None };
+        BoxOpt { wmode: WMode::Fill, bfc: false, auto_margin: true, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None, room: (UNSET, UNSET) };
     pub const SHRINK: BoxOpt =
-        BoxOpt { wmode: WMode::Shrink, bfc: true, auto_margin: false, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None };
+        BoxOpt { wmode: WMode::Shrink, bfc: true, auto_margin: false, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None, room: (UNSET, UNSET) };
 
     pub fn fixed(w: i32) -> BoxOpt {
         BoxOpt { wmode: WMode::Fixed(w), ..BoxOpt::SHRINK }
@@ -288,6 +298,8 @@ pub(crate) struct AbsItem {
     pub grid_size: Option<GridCb>,
     /// flex の子のとき、親の内容領域の幅と高さ
     pub flex_size: Option<(i32, i32)>,
+    /// 向きの違う箱から移したときの、親の内容領域（または置かれた領域）の大きさと揃え方
+    pub lean: Option<Lean>,
     pub fixed: bool,
     /// opacity: 0 の箱の中か
     pub mute: bool,
@@ -295,13 +307,27 @@ pub(crate) struct AbsItem {
     pub top: u32,
     /// x が右端の位置か（右から左の行）
     pub rtl: bool,
+    /// y が下端の位置か（向きの違う箱の中にあったもの）
+    pub up: bool,
     /// これを包含ブロックとする、位置指定した行内の要素（Lay::inline_cbs の番号。なければ u32::MAX）
     pub icb: u32,
+}
+
+/// 絶対配置の静的位置の揃え方。余りの何分の 2 だけ動かすかを、余りが正のときと負のときに分けて持つ
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Lean {
+    pub size: (i32, i32),
+    pub x: [i32; 2],
+    pub y: [i32; 2],
 }
 
 /// 位置指定した行内の要素（CSS Position 3 §2.1）。最初と最後の断片の内側の余白の端から、包含ブロックを作る
 pub(crate) struct InlineCb {
     pub node: NodeId,
+    /// fixed の箱の包含ブロックにもなるか
+    pub fixed: bool,
+    /// 要素が始まったときの、表示リストの長さ
+    pub at: u32,
     /// 中にある絶対配置の箱
     pub items: Vec<AbsItem>,
     /// 最初と最後の断片の、内側の余白の端（x0, y0, x1, y1）。まだなければ first[0] が UNSET
@@ -344,6 +370,8 @@ pub(crate) const F_STRICT: u16 = 8192; // line-break: strict（小さい仮名�
 pub(crate) const F_BSP: u16 = 4096; // white-space: break-spaces（行末の空白もぶら下げない）
 pub(crate) const F_SMCP: u16 = 1024; // font-variant-caps: small-caps（字を小さい大文字で作る）
 pub(crate) const F_SMCP_ALL: u16 = 2048; // all-small-caps（大文字も小さくする）
+pub(crate) const F_INK: u16 = 16384; // text-decoration-skip-ink が none でない
+pub(crate) const F_INK_ALL: u16 = 32768; // text-decoration-skip-ink: all（CJK の字も避ける）
 pub(crate) const F_NOHY: u16 = 512; // hyphens: none（&shy; で折らない）
 pub(crate) const F_ANYWHERE: u16 = 256; // F_OVERFLOW の折り目を、最小の幅にも数える
 
@@ -381,6 +409,8 @@ pub(crate) struct TextSt {
     pub shadow: u32,
     /// タブの幅（字の数）
     pub tab: u32,
+    /// 縦中横にする字の設定（Lay::combine の番号。0 はしない）
+    pub combine: u16,
 }
 
 /// line-clamp で行を数えている間の状態（同じブロック整形文脈の行だけを数える）
@@ -430,6 +460,8 @@ pub(crate) struct Lay<'a> {
     /// 0 でなければ描かない（opacity: 0 の中）
     pub mute: u32,
     pub(crate) fonts: Vec<Box<FontInfo>>,
+    /// 縦中横にするフォント（もとの番号、字の数ごとの指定）
+    combined: Vec<(u16, [FontSpec; 4])>,
     /// font-family の番号 → Measure::family が返した番号
     pub(crate) families: Vec<(u32, u16)>,
     /// 中身から決まる幅（最小, 最大）の覚え。枠まで含む
@@ -470,6 +502,9 @@ pub(crate) struct Lay<'a> {
     /// 並べた箱の数と、その上限。超えたら並べ直しをやめる（条件の違う測り直しが重なって、終わらなくならないように）
     pub work: u32,
     pub budget: u32,
+    /// grid-lanes の子を置きうる所に広げてよい、残りの量と、途中の空きを探すのに調べてよい、残りの回数
+    pub spread: core::cell::Cell<usize>,
+    pub looks: usize,
     /// 縦横比から決まった高さ。次に並べる flex コンテナが子に決まった高さとして渡す
     pub flex_ratio_h: i32,
     /// 部品の値の字を並べている間（中身の印を置かない）
@@ -498,6 +533,24 @@ pub(crate) struct Lay<'a> {
     pub(crate) pct_miss: core::cell::Cell<bool>,
     /// カウンタの値
     pub(crate) counters: &'a Counters,
+    /// 縦書きの要素がある文書か
+    pub(crate) vertical: bool,
+    /// ページの始まりが右端で、左へはみ出すか
+    pub(crate) leftward: bool,
+    /// ページの左端と右端（画素）
+    pub(crate) sides: (i32, i32),
+    /// ルートの要素（向きは、ページ全体の向き）
+    pub(crate) root: u32,
+    /// 次に並べる箱の、余白の割合の基準（包含ブロックと向きが違うとき。なければ UNSET）
+    pub(crate) edge_base: i32,
+    /// 次に並べる箱の幅の割合を、決まらないものとして扱う（直交する箱で、行の長さの基準が決まっていないとき）
+    pub(crate) loose: bool,
+    /// 幅を測る grid が、auto-fill と auto-fit の列で埋める幅
+    pub(crate) fill: i32,
+    /// 字の上側が行の終わりにある行（vertical-lr）を描いている間、行の上端と下端の和。なければ UNSET
+    pub(crate) mirror: i32,
+    /// 直交する箱の幅。(要素, 行の長さ) ごと
+    pub(crate) crossed: BTreeMap<(u32, i32, bool), i32>,
 }
 
 /// 結果のうち、DisplayList に入れないもの（差分レイアウトで次に使う）
@@ -720,7 +773,7 @@ impl Settle<'_> {
                 kids.clear();
                 kids.extend(doc.flat_children(c));
                 let boxy = styles.get(c).is_some_and(|s| {
-                    matches!(s.boxs.display, engine::css::Display::Flex | engine::css::Display::InlineFlex | engine::css::Display::Grid | engine::css::Display::InlineGrid)
+                    s.boxs.display.is_flex() || s.boxs.display.is_grid()
                 });
                 if boxy {
                     // absolute / fixed の子は flex item ではないので、order は効かない
@@ -1024,7 +1077,7 @@ impl<'a> Lay<'a> {
         let width = viewport.width.clamp(1, 1 << 16);
         Lay {
             doc: Tree { doc, styles, counters },
-            styles: TreeStyles(styles),
+            styles: TreeStyles(styles, Axes::Down),
             m: measure,
             scale,
             vw: width * 64,
@@ -1041,6 +1094,7 @@ impl<'a> Lay<'a> {
             depth: 0,
             mute: 0,
             fonts: Vec::new(),
+            combined: Vec::new(),
             families: Vec::new(),
             memo: Vec::new(),
             waiting: BTreeSet::new(),
@@ -1062,6 +1116,8 @@ impl<'a> Lay<'a> {
             grids: BTreeMap::new(),
             work: 0,
             budget: (doc.len() as u32).saturating_mul(24).saturating_add(40_000),
+            spread: core::cell::Cell::new(crate::flex::MAX_SPREAD),
+            looks: crate::flex::MAX_LOOKS,
             flex_ratio_h: UNSET,
             flat: false,
             marks: false,
@@ -1077,6 +1133,15 @@ impl<'a> Lay<'a> {
             pct_miss: core::cell::Cell::new(false),
             inline_cbs: Vec::new(),
             counters,
+            vertical: styles.has_vertical(),
+            leftward: false,
+            sides: (0, 0),
+            root: NONE,
+            edge_base: UNSET,
+            loose: false,
+            fill: 0,
+            mirror: UNSET,
+            crossed: BTreeMap::new(),
         }
     }
 
@@ -1113,14 +1178,40 @@ impl<'a> Lay<'a> {
         }
         if let Some((n, s)) = view {
             self.view_ov = n.index() as u32;
-            self.out.locked = matches!(s.boxs.overflow_y, engine::css::Overflow::Hidden | engine::css::Overflow::Clip);
+            let stuck = |o| matches!(o, engine::css::Overflow::Hidden | engine::css::Overflow::Clip);
+            (self.out.locked_across, self.out.locked) = (stuck(s.boxs.overflow_x), stuck(s.boxs.overflow_y));
         }
-        let cx = Ctx { x: 0, w: self.vw, y: 0, pending: Margin::ZERO, top_escape: false, h: self.vh };
-        let out = self.layout_box(html, st, &cx, &BoxOpt { bfc: true, ..BoxOpt::BLOCK });
-        let bottom = out.y + out.h + out.mb.value();
-        let view = [0, 0, self.vw, self.vh.max(64)];
+        // ページ全体の向きは、body の writing-mode（CSS Writing Modes 4 §8）
+        self.root = html.index() as u32;
+        let whole = st.boxs.contained() == 0 && body.is_none_or(|b| b.1.boxs.contained() == 0);
+        let main = &body.filter(|_| whole).map_or(st, |b| b.1).text;
+        let axes = main.writing_mode.axes();
+        self.leftward = axes == Axes::Left || axes == Axes::Down && turn::rtl(main);
+        let turn = Turn::of(axes);
+        self.styles.1 = axes;
+        let (w, h) = turn.size((self.vw, self.vh));
+        let cx = Ctx { x: 0, w, y: 0, pending: Margin::ZERO, top_escape: false, h };
+        let mut out = self.layout_box(html, self.styles.get(html).unwrap_or(st), &cx, &BoxOpt { bfc: true, ..BoxOpt::BLOCK });
+        let view = [0, 0, w, h.max(64)];
         self.abs_flush(0, view, true, html);
         self.top_flush(view, html);
+        self.styles.1 = Axes::Down;
+        let mut bottom = out.y + out.h + out.mb.value();
+        if axes != Axes::Down {
+            // 行の並びと字の進む向きの始まりを、画面の端に合わせる
+            let [x, y, w, h] = turn.quad([0, 0, w, h]);
+            let turn = Turn { dx: px_of(self.vw).min(-px_of(x)).max(0), dy: -px_of(y), ..turn };
+            debug_assert!(w >= 0 && h >= 0);
+            let from = Mark { e: 0, l: 0, a: 0, f: 0, r: 0, c: 0, u: 0 };
+            self.bake(from, &turn);
+            let own = Turn { dx: turn.dx * 64, dy: turn.dy * 64, ..turn };
+            [out.x, out.y, out.w, out.h] = own.quad([out.x, out.y, out.w, out.h]);
+            out.bw = turn::sides(axes, Axes::Down, out.bw);
+            bottom = out.y + out.h + self.len(st.size.margin[2], self.vw).unwrap_or(0);
+            if let Some(i) = self.inc.as_deref_mut() {
+                i.page = turn;
+            }
+        }
         // ページの高さ。ルートの箱からはみ出したもの（切り抜かれていないもの）も含める
         let mut height = px_of(bottom).max(0);
         let mut clips = 0;
@@ -1153,11 +1244,17 @@ impl<'a> Lay<'a> {
             }
         }
         self.out.height = height.min(POS / 64);
+        if let Some(i) = self.inc.as_deref() {
+            let over = i.page.span(i.kids_extent(0, |_| true));
+            self.out.height = self.out.height.max(over[3].min(POS / 64));
+            self.sides = if self.leftward { (over[0].clamp(-POS / 64, 0), over[2].clamp(0, px_of(self.vw).max(0))) } else { (0, over[2].clamp(0, POS / 64)) };
+        }
         // 背景画像は、ルートの箱を基準に、キャンバス全体へ
         if self.no_bg[0] != NONE && canvas.border.background_image != 0 && self.mute == 0 {
             let sz = st.size;
             let pad = [0, 1, 2, 3].map(|i| self.len(sz.padding[i], self.vw).unwrap_or(0).max(0));
-            let rect = [0, 0, self.vw, (self.out.height as i32).saturating_mul(64).max(self.vh)];
+            let (left, right) = (self.sides.0 * 64, (self.sides.1 * 64).max(self.vw));
+            let rect = [left, 0, right - left, (self.out.height as i32).saturating_mul(64).max(self.vh)];
             self.canvas_at = self.out.entries.len() as u32;
             let boxes = BgBoxes::new([out.x, out.y, out.w, out.h], out.bw, pad);
             self.background_images(canvas, &boxes, false, Some(rect));
@@ -1392,9 +1489,9 @@ impl<'a> Lay<'a> {
     }
 
     // font-kerning・font-variant・font-feature-settings を、機能の並びにする（後ろのものが勝つ）
-    fn features(&mut self, t: &TextStyle) -> u16 {
+    fn features(&mut self, t: &TextStyle, extra: Option<&[u8; 4]>) -> u16 {
         use engine::css::{FontCaps, FontKerning};
-        if t.font_features == 0 && t.font_kerning != FontKerning::None && t.font_ligatures == 0 && t.font_numeric == 0 && t.font_caps == FontCaps::Normal {
+        if extra.is_none() && t.font_features == 0 && t.font_kerning != FontKerning::None && t.font_ligatures == 0 && t.font_numeric == 0 && t.font_caps == FontCaps::Normal {
             return 0;
         }
         let mut list: Vec<(u32, i32)> = Vec::new();
@@ -1426,7 +1523,7 @@ impl<'a> Lay<'a> {
             FontCaps::Unicase => &[b"unic"],
             FontCaps::TitlingCaps => &[b"titl"],
         };
-        caps.iter().for_each(|tag| set(tag, 1));
+        caps.iter().copied().chain(extra).for_each(|tag| set(tag, 1));
         list.extend_from_slice(self.styles.font_variations(t.font_features));
         self.m.variation(&list)
     }
@@ -1436,11 +1533,16 @@ impl<'a> Lay<'a> {
         let Some(f) = self.fonts.get(font as usize) else { return font };
         let mut spec = f.spec;
         spec.px = ((spec.px as u32 * num + den / 2) / den).max(1) as u16;
+        self.font_of(spec).unwrap_or(font)
+    }
+
+    // spec の番号。種類が多すぎれば None
+    fn font_of(&mut self, spec: FontSpec) -> Option<u16> {
         if let Some(i) = self.fonts.iter().position(|f| f.spec == spec) {
-            return i as u16;
+            return Some(i as u16);
         }
         if self.fonts.len() >= 4096 {
-            return font;
+            return None;
         }
         let m = self.m.metrics(spec);
         self.fonts.push(Box::new(FontInfo {
@@ -1451,10 +1553,48 @@ impl<'a> Lay<'a> {
             ascii: [UNSET; 128],
             shaped: self.m.shapes(spec),
         }));
-        (self.fonts.len() - 1) as u16
+        Some((self.fonts.len() - 1) as u16)
+    }
+
+    /// 縦中横にする字の設定の番号（しないなら 0）。font は字のフォント
+    fn combine(&mut self, t: &TextStyle, font: u16) -> u16 {
+        use engine::css::{TextCombine, WritingMode};
+        let vertical = matches!(t.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && self.styles.1 != Axes::Down;
+        if t.text_combine == TextCombine::None || !vertical {
+            return 0;
+        }
+        if let Some(i) = self.combined.iter().position(|c| c.0 == font) {
+            return i as u16 + 1;
+        }
+        let Some(f) = self.fonts.get(font as usize) else { return 0 };
+        let spec = FontSpec { letter: 0, word: 0, glyphs: Glyphs::Combined, ..f.spec };
+        // 2〜4 字のときに使う、幅の狭い字の形（組み込みのフォントは持たない）
+        let mut tags = [spec.features; 4];
+        if spec.family != 0 {
+            for (i, tag) in [b"hwid", b"twid", b"qwid"].into_iter().enumerate() {
+                tags[i + 1] = self.features(t, Some(tag));
+            }
+        }
+        self.combined.push((font, tags.map(|features| FontSpec { features, ..spec })));
+        self.combined.len() as u16
+    }
+
+    /// 縦中横の並び s を描くフォント。combine は TextSt::combine
+    pub(crate) fn combined_font(&mut self, combine: u16, s: &str) -> u16 {
+        let Some(&(font, specs)) = self.combined.get((combine as usize).wrapping_sub(1)) else { return 0 };
+        let em = specs[0].px as i32 * 64;
+        let n = s.chars().count();
+        let mut wide = |spec: FontSpec| self.m.run(FontSpec { glyphs: Glyphs::Along, turn: 0, ..spec }, s);
+        // 入りきらない並びは、入りきる狭い字の形があれば使う。なければ描くときに縮める
+        let spec = match specs.get(n.wrapping_sub(1)) {
+            Some(&narrow) if n > 1 && narrow != specs[0] && wide(specs[0]) > em && wide(narrow) <= em => narrow,
+            _ => specs[0],
+        };
+        self.font_of(spec).unwrap_or(font)
     }
 
     pub(crate) fn font(&mut self, t: &TextStyle) -> u16 {
+        let (glyphs, turn) = self.glyphs(t);
         let px = ((t.font_size.clamp(0, 1 << 20) as i64 * self.scale as i64 + 2048) >> 12).min(1000) as u16;
         let spec = FontSpec {
             mono: t.font_family != 0 && self.is_mono(t.font_family),
@@ -1464,27 +1604,14 @@ impl<'a> Lay<'a> {
             weight: t.font_weight.clamp(1, 1000),
             family: self.family(t.font_family),
             vary: if t.font_variations == 0 { 0 } else { self.m.variation(self.styles.font_variations(t.font_variations)) },
-            features: self.features(t),
+            features: self.features(t, None),
             synth: (t.font_synthesis_weight == FontSynthesis::Auto) as u8 | ((t.font_synthesis_style == FontSynthesis::Auto) as u8) << 1,
+            glyphs,
+            turn,
             letter: self.px(t.letter_spacing).clamp(-0x7000, 0x7000) as i16,
             word: self.px(t.word_spacing).clamp(-0x7000, 0x7000) as i16,
         };
-        if let Some(i) = self.fonts.iter().position(|f| f.spec == spec) {
-            return i as u16;
-        }
-        if self.fonts.len() >= 4096 {
-            return 0;
-        }
-        let m = self.m.metrics(spec);
-        self.fonts.push(Box::new(FontInfo {
-            spec,
-            asc: m.ascent.clamp(0, LIM),
-            desc: m.descent.clamp(0, LIM),
-            gap: m.line_gap.clamp(0, LIM),
-            ascii: [UNSET; 128],
-            shaped: self.m.shapes(spec),
-        }));
-        (self.fonts.len() - 1) as u16
+        self.font_of(spec).unwrap_or(0)
     }
 
     #[inline]
@@ -1516,7 +1643,7 @@ impl<'a> Lay<'a> {
     }
 
     pub(crate) fn str_width(&mut self, font: u16, s: &str) -> i32 {
-        if let Some(f) = self.fonts.get(font as usize).filter(|f| f.shaped) {
+        if let Some(f) = self.fonts.get(font as usize).filter(|f| f.shaped || f.spec.glyphs == Glyphs::Combined) {
             return self.m.width(f.spec, s).clamp(0, LIM);
         }
         if s.len() > 1
@@ -1586,6 +1713,11 @@ impl<'a> Lay<'a> {
             engine::css::LineBreak::Anywhere => flags |= F_ANY | F_ANYWHERE,
             _ => {}
         }
+        match t.text_decoration_skip_ink {
+            engine::css::SkipInk::None => {}
+            engine::css::SkipInk::Auto => flags |= F_INK,
+            engine::css::SkipInk::All => flags |= F_INK | F_INK_ALL,
+        }
         if t.hyphens == engine::css::Hyphens::None {
             flags |= F_NOHY;
         }
@@ -1613,7 +1745,7 @@ impl<'a> Lay<'a> {
             deco_color: self.cur_deco.1,
             deco_th: self.cur_deco.2[0],
             deco_off: self.cur_deco.2[1],
-            trim: t.text_spacing_trim != engine::css::TextSpacingTrim::SpaceAll,
+            trim: t.text_spacing_trim != engine::css::TextSpacingTrim::SpaceAll && !self.styles.1.vertical(),
             cut: false,
             dx: 0,
             orig: 0,
@@ -1623,6 +1755,7 @@ impl<'a> Lay<'a> {
             shift,
             size,
             link: self.cur_link,
+            combine: self.combine(t, font),
         }
     }
 
@@ -1708,6 +1841,7 @@ impl<'a> Lay<'a> {
             e.bottom = e.bottom.saturating_add(dy);
             match &mut e.item {
                 Item::Rect { rect, .. }
+                | Item::Underline { rect, .. }
                 | Item::RRect { rect, .. }
                 | Item::RBorder { rect, .. }
                 | Item::PushRound { rect, .. }
@@ -1821,7 +1955,9 @@ impl<'a> Lay<'a> {
                 continue;
             }
             let at = |l: Len| self.len(l, 0).unwrap_or(0);
-            let (x, y) = (px_of(x + at(s.offset[0])), px_of(base + at(s.offset[1])));
+            // ずれは画面の向き
+            let (dx, dy) = Turn::between(Axes::Down, self.styles.1).way((at(s.offset[0]), at(s.offset[1])));
+            let (x, y) = (px_of(x + dx), px_of(base + dy));
             let blur = (at(s.blur).max(0) * RADIUS_UNIT / 64) as u32;
             let m = (blur as i32 * 3 / 2 + RADIUS_UNIT - 1) / RADIUS_UNIT + 1;
             let px = font.px.max(12) as i32;

@@ -1,6 +1,7 @@
 // 角丸（border-radius）: 半径を箱の大きさで決めて、表示リストの形（Shape）にする
 use engine::css::{LineStyle, Style};
 
+use crate::turn::{screen_radii, screen_shape};
 use crate::*;
 
 /// 1/64 px を、半径の単位（1/16 px）にして u16 に収める
@@ -22,6 +23,11 @@ fn line_kind(s: LineStyle) -> LineKind {
 }
 
 impl<'a> Lay<'a> {
+    // 形を、画面の向きにして表に入れる
+    fn add_shape(&mut self, s: Shape) -> u32 {
+        push_shape(&mut self.out.shapes, screen_shape(self.styles.1, s))
+    }
+
     /// border-radius が 0 でないか
     pub(crate) fn rounded(st: Style<'a>) -> bool {
         st.border.radius != [[Len::ZERO; 2]; 4]
@@ -108,7 +114,7 @@ impl<'a> Lay<'a> {
         if s.radii.iter().all(|&x| x == 0) {
             return None;
         }
-        Some(push_shape(&mut self.out.shapes, s))
+        Some(self.add_shape(s))
     }
 
     /// 枠線を 4 辺まとめて 1 つの形で描くなら、その形（角丸、実線でない線、色の違う辺の継ぎ目）。
@@ -137,7 +143,7 @@ impl<'a> Lay<'a> {
         s.color = colors;
         s.style = style;
         s.gap = self.gap;
-        Some(push_shape(&mut self.out.shapes, s))
+        Some(self.add_shape(s))
     }
 
     /// outline の項目。r は枠の外側の箱
@@ -167,7 +173,7 @@ impl<'a> Lay<'a> {
             O::Inset => LineKind::Inset,
             O::Outset => LineKind::Outset,
         }; 4];
-        let shape = push_shape(&mut self.out.shapes, s);
+        let shape = self.add_shape(s);
         // はみ出す分は、ページの大きさに数えない
         let inner = Self::px_rect(r[0], r[1], r[2], r[3]);
         Entry { top: inner.y, bottom: inner.y + inner.h, item: Item::RBorder { rect, shape, over: true } }
@@ -204,7 +210,7 @@ impl<'a> Lay<'a> {
         let rect = Self::px_rect(b[0], b[1], b[2].max(0), b[3].max(0));
         let u = |l: Len, s: &Self| s.len(l, 0).unwrap_or(0) * RADIUS_UNIT / 64;
         if st.border.backdrop_filter != 0 && !inset {
-            let shape = crate::push_shape(&mut self.out.shapes, Shape { radii, ..Shape::default() });
+            let shape = self.add_shape(Shape { radii, ..Shape::default() });
             let mut list = core::mem::take(&mut self.out.filters);
             let scale = self.scale as f32 / 64.0;
             let len = |l: Len| self.len(l, 0).unwrap_or(0);
@@ -216,7 +222,7 @@ impl<'a> Lay<'a> {
         for sh in list {
             let color = argb(if sh.current { st.text.color } else { sh.color });
             let s = BoxShadow {
-                radii,
+                radii: screen_radii(self.styles.1, radii),
                 color,
                 dx: u(sh.offset[0], self),
                 dy: u(sh.offset[1], self),

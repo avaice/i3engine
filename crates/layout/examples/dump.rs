@@ -177,7 +177,7 @@ pub fn render(dl: &DisplayList, y0: i32, h: i32, show_links: bool) -> Vec<u8> {
     for e in &dl.entries {
         match e.item {
             Item::ImageSize { .. } | Item::Masked { .. } | Item::MaskLayer { .. } | Item::Field { .. } | Item::Layer { .. } | Item::Pos { .. } | Item::Part { .. } | Item::Body | Item::Repeat { .. } | Item::Backdrop { .. } => {}
-            Item::Rect { rect, color } => {
+            Item::Rect { rect, color } | Item::Underline { rect, color, .. } => {
                 if e.bottom > y0 && e.top < y0 + h {
                     cv.fill(rect, color);
                 }

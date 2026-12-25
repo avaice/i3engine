@@ -29,7 +29,7 @@ fn images() {
     blank.set_page(common::Page::default().list);
     let fill = time(50, |_| {
         blank.invalidate();
-        blank.draw(&mut pixels, WIDTH, AREA, 0, None);
+        blank.draw(&mut pixels, WIDTH, AREA, (0, 0), None);
     });
     let cases = [
         ("等倍", (1200, 800), (1200, 800)),
@@ -58,15 +58,15 @@ fn images() {
                 let mut page = common::Page::default();
                 page.image("photo", 10, 10, size.0 + if same { 0 } else { i as i32 + 1 }, size.1);
                 painter.set_page(page.list);
-                painter.draw(&mut pixels, WIDTH, AREA, 0, None);
+                painter.draw(&mut pixels, WIDTH, AREA, (0, 0), None);
             });
             let mut page = common::Page::default();
             page.image("photo", 10, 10, size.0, size.1);
             painter.set_page(page.list);
-            painter.draw(&mut pixels, WIDTH, AREA, 0, None);
+            painter.draw(&mut pixels, WIDTH, AREA, (0, 0), None);
             let kept = time(50, |_| {
                 painter.invalidate();
-                painter.draw(&mut pixels, WIDTH, AREA, 0, None);
+                painter.draw(&mut pixels, WIDTH, AREA, (0, 0), None);
             });
             let kind = if opaque { "不透明" } else { "透ける" };
             let (from, to) = (format!("{}x{}", source.0, source.1), format!("{}x{}", size.0, size.1));
@@ -99,13 +99,13 @@ fn main() {
         let middle = height / 2;
         let whole = time(50, |i| {
             painter.invalidate();
-            painter.draw(&mut pixels, WIDTH, AREA, middle + i as i32 * 7, None);
+            painter.draw(&mut pixels, WIDTH, AREA, (0, middle + i as i32 * 7), None);
         });
         let mut steps = [0; 3];
         for (step, by) in steps.iter_mut().zip([8, 40, 200]) {
-            painter.draw(&mut pixels, WIDTH, AREA, middle, None);
+            painter.draw(&mut pixels, WIDTH, AREA, (0, middle), None);
             *step = time(200, |i| {
-                painter.draw(&mut pixels, WIDTH, AREA, middle + (i as i32 + 1) * by, None);
+                painter.draw(&mut pixels, WIDTH, AREA, (0, middle + (i as i32 + 1) * by), None);
             });
         }
         println!("{count:>8} {height:>10} {index:>9} {whole:>9} {:>9} {:>9} {:>9}", steps[0], steps[1], steps[2]);

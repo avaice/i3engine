@@ -87,7 +87,7 @@ fn main() {
         let start = Instant::now();
         for _ in 0..times {
             painter.invalidate();
-            painter.draw(&mut pixels, WIDTH, area, 0, None);
+            painter.draw(&mut pixels, WIDTH, area, (0, 0), None);
         }
         println!("{name}: {} µs / 画面", start.elapsed().as_micros() / times);
     }

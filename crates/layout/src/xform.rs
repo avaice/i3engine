@@ -203,6 +203,10 @@ pub(crate) fn finish(m: M4, persp: [f32; 3], flags: Flags, rect: (i32, i32, i32,
     Transform { m, persp, preserve: flags.deep, hidden_back: flags.hidden, in_persp: flags.in_persp, in_space: flags.in_space, filter: (0, 0), blend: engine::css::Blend::Normal, isolate: false, bounds }
 }
 
+pub(crate) fn round(v: f32) -> i32 {
+    floor(v + 0.5)
+}
+
 fn floor(v: f32) -> i32 {
     let v = v.clamp(-1.0e9, 1.0e9);
     let i = v as i32;

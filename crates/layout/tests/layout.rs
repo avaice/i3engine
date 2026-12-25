@@ -44,7 +44,7 @@ fn check(dl: &DisplayList) {
             Item::Text { start, len, .. } | Item::TextShadow { start, len, .. } => {
                 assert!(dl.text.get(start as usize..(start + len) as usize).is_some(), "{e:?}");
             }
-            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Mask { rect, .. } => {
+            Item::Rect { rect, .. } | Item::Underline { rect, .. } | Item::Image { rect, .. } | Item::Mask { rect, .. } => {
                 assert!(rect.w >= 0 && rect.h >= 0)
             }
             Item::RRect { shape, .. } | Item::RBorder { shape, .. } => assert!((shape as usize) < dl.shapes.len()),
@@ -288,7 +288,7 @@ fn inline_background_and_decoration() {
     assert_eq!(rect(&dl, RED), r(24, 0, 24, 16));
     assert_eq!(text(&dl, "cd"), (28, 12));
     // 下線
-    let under: Vec<Rect> = rects(&dl, 0xFF00_0000);
+    let under: Vec<Rect> = dl.entries.iter().filter_map(|e| if let Item::Underline { rect, .. } = e.item { Some(rect) } else { None }).collect();
     assert_eq!(under.len(), 1);
     assert_eq!((under[0].x, under[0].w), (56, 16));
 }
@@ -387,6 +387,14 @@ fn table_columns_from_content() {
 }
 
 #[test]
+fn tables_without_cells_ignore_rows_and_columns() {
+    let css = "div { display: table; min-width: 50px; height: 50px; background: red } p { margin: 0; display: table-row; height: 100px } i { display: table-column; width: 100px }";
+    assert_eq!(rect(&lay("<div><p></p></div>", css), RED), r(0, 0, 50, 50));
+    assert_eq!(rect(&lay("<div><i></i><i></i></div>", css), RED), r(0, 0, 50, 50));
+    assert_eq!(rect(&lay("<div><i></i><i></i><p></p></div>", css), RED), r(0, 0, 200, 100));
+}
+
+#[test]
 fn table_rows_and_spans() {
     let dl = lay(
         "<table><tr><td id=a rowspan=2>a</td><td id=b>b<br>b</td></tr><tr><td id=c>c</td></tr></table>",
@@ -402,6 +410,25 @@ fn table_rows_and_spans() {
     );
     assert_eq!(rect(&dl, GREEN).x + rect(&dl, GREEN).w, 80);
     assert_eq!(rect(&dl, RED).h, 48);
+}
+
+// slot に割り当てた文字列は、間に割り当てのない要素があっても 1 回だけ並べる
+#[test]
+fn combined_text_joins_slotted_text_nodes() {
+    let mut doc = engine::parse(format!("<!doctype html><x-a id=h>{}</x-a>", "1<i slot=none></i>".repeat(4)).as_bytes());
+    let host = doc.element_by_id(doc.root(), "h").unwrap();
+    let root = doc.attach_shadow(host).unwrap();
+    let inner = doc.parse_fragment(host, "<slot></slot>");
+    doc.append_child(root, inner);
+    let slot = doc.first_child(root).unwrap();
+    let texts: Vec<_> = doc.children(host).filter(|&n| doc.kind(n) == engine::NodeKind::Text).collect();
+    doc.set_assigned(slot, &texts);
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(BASE, Origin::Author, None);
+    sheets.add("x-a { display: block; writing-mode: vertical-rl; text-combine-upright: all }", Origin::Author, None);
+    let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let dl = layout::layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+    assert_eq!(dl.text, "1111");
 }
 
 #[test]
@@ -849,7 +876,7 @@ fn items(dl: &DisplayList) -> Vec<String> {
         .iter()
         .filter_map(|e| Some(match e.item {
             Item::ImageSize { .. } | Item::Field { .. } | Item::TextShadow { .. } => return None,
-            Item::Rect { rect, color } => format!("rect {:06x} {},{} {}x{}", color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h),
+            Item::Rect { rect, color } | Item::Underline { rect, color, .. } => format!("rect {:06x} {},{} {}x{}", color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h),
             Item::Image { rect, image, .. } => format!("image {} {},{} {}x{}", dl.images[image as usize], rect.x, rect.y, rect.w, rect.h),
             Item::Mask { rect, image, color } => {
                 format!("mask {} {:06x} {},{} {}x{}", dl.images[image as usize], color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h)
@@ -1586,6 +1613,132 @@ fn columns_balance_lines() {
     assert!((32..=64).contains(&n.y), "{n:?}");
 }
 
+// 中身のない高い箱は、段の高さで切れて、次の段に続く
+#[test]
+fn columns_split_tall_boxes() {
+    let place = |html: &str, css: &str| {
+        let dl = lay(html, &format!("#m {{ columns: 3; column-gap: 0; width: 300px; height: 100px; column-fill: auto }} p {{ margin: 0; background: red }} {css}"));
+        let mut depth = Vec::new();
+        let mut out = Vec::new();
+        for e in &dl.entries {
+            match e.item {
+                Item::PushClip { rect } => depth.push(rect),
+                Item::PopClip => _ = depth.pop(),
+                Item::Rect { rect, color } if color == RED => {
+                    let (y0, y1) = depth.iter().fold((rect.y, rect.y + rect.h), |v, c| (v.0.max(c.y), v.1.min(c.y + c.h)));
+                    out.push((rect.x, y0, y1 - y0));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let all = [(0, 0, 100), (100, 0, 100), (200, 0, 50)];
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 250px }"), all);
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 250px; float: left; width: 100px }"), all);
+    // 高さの指定がなければ、同じ高さに分ける
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 240px } #m { height: auto; column-fill: balance }"), [(0, 0, 80), (100, 0, 80), (200, 0, 80)]);
+    // 分けない箱は、次の段へ送る
+    assert_eq!(place("<div id=m><i></i><p></p></div>", "i { display: block; height: 50px } p { height: 80px; break-inside: avoid }"), [(100, 0, 80)]);
+    assert_eq!(place("<div id=m><i></i><p></p></div>", "i { display: block; height: 50px } p { height: 80px; contain: size }"), [(100, 0, 80)]);
+}
+
+// 高さを決めた箱は、中の回り込みの行を避けて段に分ける
+#[test]
+fn columns_split_boxes_between_the_lines_of_a_float() {
+    for float in ["<b>aa bb cc dd ee ff</b>", "<b><u>aa bb cc dd ee ff</u></b>", "<b class=s>aa bb cc dd ee ff</b>"] {
+        let dl = lay(
+            &format!("<div id=m><p>{float}</p></div>"),
+            "#m { columns: 3; column-gap: 0; width: 300px; height: 40px; column-fill: auto } p { margin: 0; height: 100px } b { float: left; width: 16px } u { display: block; height: 96px } .s { contain: size; width: 80px; height: 32px; margin-top: 20px }",
+        );
+        for word in ["aa", "bb", "cc", "dd", "ee", "ff"] {
+            let shown = dl.entries.iter().filter(|e| matches!(e.item, Item::Text { start, len, .. } if dl.text[start as usize..(start + len) as usize].contains(word))).count();
+            assert_eq!(shown, 1, "{float} {word}");
+        }
+    }
+}
+
+// 行の位置がずれた回り込みが並ぶと、分けられる所がない。そのまま 1 つの段に置く
+#[test]
+fn columns_do_not_repeat_the_lines_of_two_floats() {
+    let dl = lay(
+        "<div id=m><p><b>aa bb cc dd ee ff</b><b id=n>gg hh ii jj kk ll</b></p></div>",
+        "#m { columns: 3; column-gap: 0; width: 300px; height: 40px; column-fill: auto } p { margin: 0; height: 150px } b { float: left; width: 16px } #n { padding-top: 8px }",
+    );
+    for word in ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj", "kk", "ll"] {
+        let shown = dl.entries.iter().filter(|e| matches!(e.item, Item::Text { start, len, .. } if dl.text[start as usize..(start + len) as usize].contains(word))).count();
+        assert_eq!(shown, 1, "{word}");
+    }
+}
+
+// 段に分かれた箱の大きさは、つないだもの
+#[test]
+fn unbroken_size_of_a_split_box() {
+    let doc = engine::parse(b"<!doctype html><div id=m><p></p></div>");
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { margin: 0 } #m { columns: 3; column-gap: 0; width: 300px } p { margin: 0; height: 240px }", Origin::Author, None);
+    let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let mut l = Layouter::new();
+    l.layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+    let p = doc.descendants(doc.root()).find(|&n| doc.is_html(n, engine::names::P)).unwrap();
+    assert_eq!((l.frag_rects(p).len(), l.unbroken(p)), (3, Some((100, 240))));
+    assert_eq!(l.unbroken(doc.parent(p).unwrap()), None);
+}
+
+// スクロールできる範囲と、スクロールしたあとの場所
+#[test]
+fn scrolled_boxes() {
+    let run = |html: &str, css: &str| {
+        let doc = engine::parse(html.as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add("body, p { margin: 0 } #s { overflow: auto; width: 100px; height: 100px } i { display: block }", Origin::Author, None);
+        sheets.add(css, Origin::Author, None);
+        let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+        let view = Viewport { width: 800, height: 600, scale: 64 };
+        let mut l = Layouter::new();
+        l.layout(&doc, &styles, view, &mut Fixed);
+        let find = |tag| doc.descendants(doc.root()).find(|&n| doc.is_html(n, tag)).unwrap();
+        let (s, p) = (find(engine::names::DIV), find(engine::names::P));
+        l.scroll_node(s, (1000, 1000));
+        l.layout(&doc, &styles, view, &mut Fixed);
+        let r = l.rect(p).unwrap();
+        (l.scroller(s).unwrap().max, (r.x, r.y))
+    };
+    // 外を基準に置く絶対配置の箱は動かない
+    assert_eq!(run("<div id=s><p>a</p><i></i></div>", "p { position: absolute } i { height: 300px }"), ((0, 200), (0, 0)));
+    assert_eq!(run("<div id=s><p>a</p><i></i></div>", "#s { position: relative } p { position: absolute } i { height: 300px }"), ((0, 200), (0, -200)));
+    // 変換した箱は、変換したあとの場所まで
+    let css = "#s { position: relative } p { position: absolute; left: 100px; width: 100px; height: 10px; transform: translateX(-100px) }";
+    assert_eq!(run("<div id=s><p></p></div>", css).0, (0, 0));
+    assert_eq!(run("<div id=s><p></p></div>", "p { height: 10px; transform: translate(30px, 200px) }").0, (30, 110));
+    assert_eq!(run("<div id=s><p></p></div>", "p { height: 10px; transform: translate(30px, -200px) }").0, (0, 0));
+    // Grid は、トラックの端まで
+    let css = "#s { display: grid; grid-template: 110px 10px / 120px 20px; padding: 10px; box-sizing: border-box } p { height: 5px }";
+    assert_eq!(run("<div id=s><p></p></div>", css).0, (60, 40));
+    // 高さ 0 でも中身のある箱の、下の余白
+    assert_eq!(run("<div id=s><p><i></i></p></div>", "p { height: 0; margin: 90px 0 } i { height: 10px }").0, (0, 80));
+}
+
+// filter を掛けた行内の要素は、中の fixed と absolute の基準になる
+#[test]
+fn filtered_inlines_contain_fixed_boxes() {
+    let css = "i { display: block; height: 50px } span { filter: blur(0) } b { position: fixed; left: 20px; top: 5px; width: 10px; height: 10px; background: red }";
+    let dl = lay("<i></i><div><span>a<b></b></span></div>", css);
+    assert_eq!(rect(&dl, RED), r(20, 55, 10, 10));
+    let group = dl.entries.iter().find_map(|e| if let Item::PushOpacity { rect, .. } = e.item { Some(rect) } else { None }).unwrap();
+    assert!(group.x + group.w >= 30 && group.y + group.h >= 65, "{group:?}");
+}
+
+// 位置指定した箱を持つ、filter を掛けた行内の要素が多くても、すぐに並べ終わる
+#[test]
+fn many_filtered_inline_elements_hold_fixed_boxes() {
+    let css = "span { filter: blur(0) } b { position: fixed; left: 20px; top: 5px; width: 10px; height: 10px; background: red }";
+    let dl = lay(&"<span>x<b></b></span> ".repeat(20_000), css);
+    let groups: Vec<Rect> = dl.entries.iter().filter_map(|e| if let Item::PushOpacity { rect, .. } = e.item { Some(rect) } else { None }).collect();
+    assert_eq!(groups.len(), 20_000);
+    assert!(groups.iter().all(|r| r.w >= 30));
+}
+
 // multicol の中の箱は、段に分けたあとの場所で当たる
 #[test]
 fn columns_hit_test() {
@@ -1794,4 +1947,376 @@ fn empty_editing_host_has_a_line() {
     assert_eq!(below("<div contenteditable>a</div>"), none + 16);
     assert_eq!(below("<div contenteditable=false></div>"), none);
     assert_eq!(below("<div contenteditable><div></div></div>"), none);
+}
+
+/// s だけの項目の（左, 基線, 向き）
+fn turned(dl: &DisplayList, s: &str) -> (i32, i32, u8) {
+    let found: Vec<_> = dl
+        .entries
+        .iter()
+        .filter_map(|e| match e.item {
+            Item::Text { x, y, font, start, len, .. } if &dl.text[start as usize..(start + len) as usize] == s => Some((x, y, font.turn)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{s}: {found:?}");
+    found[0]
+}
+
+#[test]
+fn vertical_blocks_stack_from_the_block_start() {
+    let css = "div { height: 100px } p { margin: 0; width: 30px; height: 20px } .a { background: red } .b { background: blue; margin-top: 7px }";
+    let place = |mode: &str| {
+        let dl = lay(&format!("<div style='writing-mode: {mode}; width: 200px'><p class=a></p><p class=b></p></div>"), css);
+        (rect(&dl, RED), rect(&dl, BLUE))
+    };
+    assert_eq!(place("vertical-rl"), (r(170, 0, 30, 20), r(140, 7, 30, 20)));
+    assert_eq!(place("vertical-lr"), (r(0, 0, 30, 20), r(30, 7, 30, 20)));
+    // sideways-lr の行は下から上へ進む
+    assert_eq!(place("sideways-lr"), (r(0, 80, 30, 20), r(30, 80, 30, 20)));
+}
+
+#[test]
+fn vertical_lines_wrap_at_the_height() {
+    let dl = lay("<div>漢字仮名</div>", "div { writing-mode: vertical-rl; width: 100px; height: 32px }");
+    let (first, second) = (turned(&dl, "漢字"), turned(&dl, "仮名"));
+    assert_eq!((first.0 - second.0, first.1), (16, second.1));
+    // 自動の幅は、行の数で決まる
+    let dl = lay("<div>漢字仮名</div>", "div { writing-mode: vertical-rl; float: left; height: 32px; background: red }");
+    assert_eq!(rect(&dl, RED), r(0, 0, 32, 32));
+}
+
+#[test]
+fn combined_text_is_one_upright_glyph() {
+    let place = |css: &str| {
+        let dl = lay("<div>漢<span> 12 </span>字<span>３４</span></div>", &format!("div {{ writing-mode: vertical-rl; width: 100px }} span {{ text-combine-upright: all }} {css}"));
+        (turned(&dl, "12"), turned(&dl, "字"), turned(&dl, "34"))
+    };
+    let (a, b, c) = place("");
+    assert_eq!((a.1, b.1, c.1), (16, 32, 48));
+    assert!(a.0 == b.0 && a.2 == 1);
+    // 中では折り返さず、前後では折り返す
+    let (a, b, c) = place("div { height: 20px; overflow-wrap: anywhere }");
+    assert_eq!((a.1, b.1, c.1), (0, 0, 0));
+    assert_eq!((a.0 - b.0, b.0 - c.0), (16, 16));
+}
+
+// コメントなどで分かれた文字列は、1 つの枠にまとまる
+#[test]
+fn combined_text_joins_adjacent_text_nodes() {
+    let css = "div { writing-mode: vertical-rl; float: left; background: red } span { text-combine-upright: all }";
+    let dl = lay("<div><span>1<!----><!---->２</span>字</div>", css);
+    assert_eq!((turned(&dl, "12").1, turned(&dl, "字").1), (0, 16));
+    assert_eq!(rect(&dl, RED), r(0, 0, 16, 32));
+    let from: Vec<_> = dl.sources.iter().map(|s| (s.src, s.len)).collect();
+    assert_eq!(from, [(0, 1), (0, 1), (0, 3)]);
+    // 間に要素があれば、まとめない
+    let dl = lay("<div><span>12<b>34</b>56</span></div>", css);
+    assert_eq!(rect(&dl, RED).h, 48);
+}
+
+#[test]
+fn vertical_percentages_and_margins_use_the_inline_size() {
+    let css = "div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 0; padding-left: 10%; width: 50px; height: 50%; background: red }";
+    assert_eq!(rect(&lay("<div><p id=p></p></div>", css), RED), r(0, 0, 60, 50));
+}
+
+#[test]
+fn absolute_boxes_shrink_to_the_room_left_by_their_insets() {
+    let css = "body { width: 200px; position: relative } p { position: absolute; margin: 0; left: 120px; background: red }";
+    assert_eq!(rect(&lay("<p>aaaaa aaaaa</p>", css), RED), r(120, 0, 80, 32));
+    let css = "body { width: 200px; position: relative; padding: 0 50px } p { position: absolute; margin: 0; left: 0; width: 50%; height: 5px; background: red }";
+    assert_eq!(rect(&lay("<p></p>", css), RED), r(0, 0, 150, 5));
+}
+
+#[test]
+fn underlines_know_whether_they_skip_ink() {
+    let inks = |css: &str| -> Vec<Option<bool>> {
+        lay("<p>ab</p>", css)
+            .entries
+            .iter()
+            .filter_map(|e| match e.item {
+                Item::Underline { all, .. } => Some(Some(all)),
+                Item::Rect { .. } => Some(None),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(inks("p { text-decoration: underline }"), [Some(false)]);
+    assert_eq!(inks("p { text-decoration: underline; text-decoration-skip-ink: all }"), [Some(true)]);
+    assert_eq!(inks("p { text-decoration: underline; text-decoration-skip-ink: none }"), [None]);
+    assert_eq!(inks("p { text-decoration: line-through }"), [None]);
+}
+
+// 期待値は Chromium 159 で測ったもの
+#[test]
+fn justify_self_moves_blocks_in_their_container() {
+    let at = |outer: &str, own: &str| {
+        let css = format!("body {{ width: 40px; margin: 0 100px; {outer} }} p {{ background: red; height: 20px; margin: 0; {own} }} b {{ display: block; width: 20px }}");
+        let r = rect(&lay("<p><b></b></p>", &css), RED);
+        (r.x - 100, r.w)
+    };
+    for (outer, own, want) in [
+        ("", "justify-self: center", (10, 20)),
+        ("", "justify-self: flex-end", (20, 20)),
+        ("", "justify-self: last baseline", (0, 20)),
+        ("", "justify-self: end; margin-right: 5px", (15, 20)),
+        ("", "justify-self: end; margin: 0 auto; width: 10px", (15, 10)),
+        ("", "justify-self: stretch", (0, 40)),
+        ("", "justify-self: center; width: 60px", (-10, 60)),
+        ("", "justify-self: safe end; width: 60px", (0, 60)),
+        ("", "justify-self: self-end; direction: rtl", (0, 20)),
+        ("direction: rtl", "justify-self: center; width: 60px", (-10, 60)),
+        ("justify-items: center", "", (10, 20)),
+        ("justify-items: center", "justify-self: normal", (0, 40)),
+    ] {
+        assert_eq!(at(outer, own), want, "{outer} / {own}");
+    }
+    let css = "body { width: 40px; margin: 0; justify-items: right } span { justify-items: center } p { background: red; height: 20px; margin: 0 }";
+    assert_eq!(rect(&lay("<span><p></p></span>", css), RED).w, 40);
+}
+
+#[test]
+fn absolute_boxes_that_overflow_stay_in_the_containing_block() {
+    let at = |own: &str| {
+        let css = format!("body {{ width: 100px; height: 100px; margin: 0; position: relative }} p {{ position: absolute; background: red; width: 60px; height: 60px; margin: 10px 0 0; inset: 40px 20px 20px 40px; {own} }}");
+        let r = rect(&lay("<p></p>", &css), RED);
+        (r.x, r.y)
+    };
+    assert_eq!(at("place-self: unsafe end"), (20, 20));
+    assert_eq!(at("place-self: safe end"), (40, 50));
+    assert_eq!(at("place-self: start"), (40, 40));
+    assert_eq!(at("place-self: end; inset: 0 60px 60px 0"), (0, 10));
+}
+
+// 行が左へ進むか積まれるページは、左へはみ出した分を送って見られる
+#[test]
+fn pages_reach_the_side_where_their_content_overflows() {
+    let sides = |css: &str| {
+        let d = engine::parse("<!doctype html><body><p></p>".as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(&format!("body, p {{ margin: 0 }} p {{ width: 900px; height: 10px }} {css}"), Origin::Author, None);
+        let styles = sheets.compute(&d, &Env { width: 400, height: 300, ..Env::default() }, &States::default());
+        let mut lay = Layouter::new();
+        lay.layout(&d, &styles, Viewport { width: 400, height: 300, scale: 64 }, &mut Fixed);
+        lay.sides()
+    };
+    assert_eq!(sides(""), (0, 900));
+    assert_eq!(sides("body { writing-mode: vertical-lr }"), (0, 900));
+    assert_eq!(sides("body { writing-mode: vertical-rl }"), (-500, 400));
+    assert_eq!(sides("html { direction: rtl }"), (-500, 400));
+    assert_eq!(sides("html { contain: layout } body { writing-mode: vertical-rl }"), (0, 900));
+}
+
+// 空白だけの並びに引いた線は、字を探さずに引く
+#[test]
+fn underlines_of_spaces_are_plain() {
+    let dl = lay("<p>a<span> </span>b</p>", "p { text-decoration: underline } span { color: red }");
+    let lines = |f: fn(&Item) -> bool| dl.entries.iter().filter(|e| f(&e.item)).count();
+    assert_eq!(lines(|i| matches!(i, Item::Underline { .. })), 2);
+    assert_eq!(lines(|i| matches!(i, Item::Rect { .. })), 1);
+}
+
+// 割合は、囲む箱の行の長さ（縦書きでは高さ）に対して解く
+#[test]
+fn computed_percentages_use_the_inline_size() {
+    let doc = engine::parse("<!doctype html><body><div><p id=p></p></div>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 5%; padding-left: 10%; width: 50px; height: 50% }", Origin::Author, None);
+    let mut styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let viewport = Viewport { width: 800, height: 600, scale: 64 };
+    let mut lay = Layouter::new();
+    lay.layout(&doc, &styles, viewport, &mut Fixed);
+    let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, engine::names::ID) == Some("p")).unwrap();
+    let mut get = |name: &str| layout::computed_style(&lay, &doc, &mut styles, &sheets, viewport, p, "", name);
+    assert_eq!(["padding-left", "margin-left", "margin-top", "width", "height"].map(&mut get), ["10px", "5px", "5px", "50px", "50px"]);
+}
+
+// overflow: hidden のページは、利用者がその向きに送れない
+#[test]
+fn hidden_overflow_locks_the_page_per_axis() {
+    let locked = |css: &str| {
+        let dl = lay("<body><p></p>", css);
+        (dl.locked_across, dl.locked)
+    };
+    assert_eq!(locked(""), (false, false));
+    assert_eq!(locked("body { overflow-x: hidden }"), (true, false));
+    assert_eq!(locked("html { overflow: hidden }"), (true, true));
+}
+
+#[test]
+fn computed_percentages_in_the_body_follow_the_principal_writing_mode() {
+    let doc = engine::parse("<!doctype html><body><div></div>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { writing-mode: vertical-rl; padding-top: 5%; margin: 10% } ", Origin::Author, None);
+    let mut styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let viewport = Viewport { width: 800, height: 600, scale: 64 };
+    let mut lay = Layouter::new();
+    lay.layout(&doc, &styles, viewport, &mut Fixed);
+    let html = doc.children(doc.root()).last().unwrap();
+    let body = doc.children(html).last().unwrap();
+    let mut get = |name: &str| layout::computed_style(&lay, &doc, &mut styles, &sheets, viewport, body, "", name);
+    assert_eq!(["padding-top", "margin-top", "margin-right"].map(&mut get), ["30px", "60px", "60px"]);
+}
+
+// ルートの背景は、横にはみ出した所まで敷く
+#[test]
+fn canvas_backgrounds_reach_the_sides_of_the_page() {
+    let covered = |css: &str| {
+        let dl = lay("<body><p></p>", &format!("body {{ background: linear-gradient(red, blue) }} p {{ width: 900px; height: 10px; margin: 0 }} {css}"));
+        dl.entries.iter().find_map(|e| if let Item::Gradient { rect, .. } | Item::Repeat { rect, .. } = e.item { Some((rect.x, rect.x + rect.w)) } else { None })
+    };
+    assert_eq!(covered(""), Some((0, 900)));
+    assert_eq!(covered("body { writing-mode: vertical-rl }"), Some((-100, 800)));
+}
+
+#[test]
+fn grid_lanes_stacks_each_item_in_the_shortest_column() {
+    // a は 30px、b は 10px。c は低い方の列の、間隔を空けた下に積む
+    let dl = lay(
+        "<div id=g><div id=a></div><div id=b></div><div id=c></div></div>",
+        "#g { display: grid-lanes; grid-template-columns: 100px 100px; gap: 5px; fit-tolerance: 0 }
+         #a { height: 30px; background: red } #b { height: 10px; background: green } #c { height: 20px; background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 100, 30));
+    assert_eq!(rect(&dl, GREEN), r(105, 0, 100, 10));
+    assert_eq!(rect(&dl, BLUE), r(105, 15, 100, 20));
+}
+
+#[test]
+fn grid_lanes_treats_nearly_equal_columns_as_equal() {
+    // 差が fit-tolerance までなら、順番どおりの列に置く
+    let at = |tolerance: &str| {
+        let css = format!(
+            "#g {{ display: grid-lanes; grid-template-columns: 100px 100px; fit-tolerance: {tolerance} }}
+             #a {{ height: 30px }} #b {{ height: 20px }} #c {{ height: 20px; background: blue }}"
+        );
+        rect(&lay("<div id=g><div id=a></div><div id=b></div><div id=c></div></div>", &css), BLUE)
+    };
+    assert_eq!(at("5px"), r(100, 20, 100, 20));
+    assert_eq!(at("10px"), r(0, 30, 100, 20));
+    assert_eq!(at("infinite"), r(0, 30, 100, 20));
+}
+
+#[test]
+fn grid_lanes_fills_from_the_end_when_reversed() {
+    let dl = lay(
+        "<div id=g><div id=a></div><div id=b></div></div>",
+        "#g { display: grid-lanes; grid-lanes-direction: column fill-reverse track-reverse; grid-template-columns: 50px 50px; height: 100px; width: 100px }
+         #a { height: 30px; background: red } #b { height: 10px; background: green }",
+    );
+    assert_eq!(rect(&dl, RED), r(50, 70, 50, 30));
+    assert_eq!(rect(&dl, GREEN), r(0, 90, 50, 10));
+}
+
+#[test]
+fn grid_lanes_packs_later_items_into_holes() {
+    // 2 列をまたぐ b の上に空いた所へ、c が入る
+    let at = |pack: &str| {
+        let css = format!(
+            "#g {{ display: grid-lanes; grid-template-columns: 50px 50px; fit-tolerance: 0; grid-lanes-pack: {pack} }}
+             #a {{ height: 30px }} #b {{ grid-column: span 2; height: 10px }} #c {{ height: 20px; background: blue }}"
+        );
+        rect(&lay("<div id=g><div id=a></div><div id=b></div><div id=c></div></div>", &css), BLUE)
+    };
+    assert_eq!(at("normal"), r(0, 40, 50, 20));
+    assert_eq!(at("dense"), r(50, 0, 50, 20));
+}
+
+#[test]
+fn grid_lanes_rows_shrink_to_what_they_stack() {
+    let dl = lay(
+        "<span id=g><span id=a></span><span id=b></span><span id=c></span></span>",
+        "#g { display: inline-grid-lanes; grid-template-rows: 20px 20px; fit-tolerance: 0; background: red } #g span { height: 20px }
+         #a { width: 40px } #b { width: 10px } #c { width: 15px; background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 40, 40));
+    assert_eq!(rect(&dl, BLUE), r(10, 20, 15, 20));
+}
+
+#[test]
+fn grid_column_grows_to_the_ratio_of_a_fixed_row() {
+    // 行の高さが先に決まるので、縦横比から幅が決まる
+    let dl = lay(
+        "<span id=g><span id=a></span><span id=b></span></span>",
+        "#g { display: inline-grid; grid-template: 80px / auto 10px } #a { aspect-ratio: 1; background: red } #b { background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 80, 80));
+    assert_eq!(rect(&dl, BLUE), r(80, 0, 10, 80));
+}
+
+// 行の数を決め直しても、全部の行にまたがる子は新しい行に収まる
+#[test]
+fn grid_lanes_resolves_auto_repeat_rows_under_a_spanning_item() {
+    let css = "#g { display: grid-lanes; grid-template-rows: repeat(auto-fill, auto); height: 600px; width: 100px } #g div { height: 100px; width: 10px } #a { grid-row: 1 / -1; background: red } #b { background: blue }";
+    let dl = lay("<div id=g><div id=a></div><div id=b></div></div>", css);
+    assert_eq!((rect(&dl, RED), rect(&dl, BLUE)), (r(0, 0, 10, 100), r(10, 0, 10, 100)));
+    lay("<div id=g><div id=a style='display:grid-lanes;grid-template-rows:subgrid'><i style='grid-row:300'>x</i><i>y</i></div><div id=b></div></div>", css);
+}
+
+// 子やトラックが多くても、すぐに並べ終わる
+#[test]
+fn grid_lanes_with_many_items_and_tracks() {
+    let items = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(|i| format!("<i style='{}'></i>", f(i))).collect::<String>();
+    let grid = |css: &str, items: String| {
+        let started = std::time::Instant::now();
+        let dl = lay(&format!("<div id=g>{items}</div>"), &format!("#g {{ display: grid-lanes; {css} }} i {{ height: 4px }}"));
+        eprintln!("{css}: {:?}", started.elapsed());
+        dl
+    };
+    grid("grid-template-columns: repeat(auto-fill, auto)", items(10_000, &|i| if i == 0 { "grid-column: span 1000".into() } else { String::new() }));
+    grid("grid-template-columns: repeat(1000, auto)", items(2_000, &|i| format!("grid-column: span {}", i % 1000 + 1)));
+    grid("grid-template-columns: repeat(1000, 1px)", items(10_000, &|_| "grid-column: span 500".into()));
+    let dense = |i: usize| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 2".into() };
+    grid("grid-template-columns: 10px 10px; grid-lanes-pack: dense", items(10_000, &dense));
+    grid("grid-template-columns: repeat(200, 1px); grid-lanes-pack: dense", items(10_000, &|i| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 99".into() }));
+    grid("grid-template-columns: repeat(1000, 1px); grid-lanes-pack: dense", items(20_000, &|_| "grid-column: span 501".into()));
+    // たくさんの grid で、調べる量が積み重ならない
+    let many = |css: &str, n: usize, items: String| {
+        let started = std::time::Instant::now();
+        lay(&format!("<div class=g>{items}</div>").repeat(n), &format!(".g {{ display: grid-lanes; {css} }} i {{ height: 4px }}"));
+        eprintln!("{n} * {css}: {:?}", started.elapsed());
+    };
+    many("grid-template-columns: repeat(1000, auto)", 1_000, items(8, &|i| format!("grid-column: span {}", 496 + i)));
+    many("grid-template-columns: repeat(1000, 1px); grid-lanes-pack: dense", 100, items(130, &|_| "grid-column: span 501".into()));
+    many("grid-template-rows: repeat(1000, 1px); width: min-content; grid-lanes-pack: dense", 50, items(130, &|_| "grid-row: span 501".into()));
+    // 使いきったあとに、延べ数の大きい親の行を決める
+    let subs = format!("<div class=s>{}</div>", items(1000, &|i| format!("grid-row: span {}", i + 1))).repeat(40);
+    let started = std::time::Instant::now();
+    lay(&format!("<div id=g>{subs}</div>"), "#g { display: grid; grid-template-rows: repeat(1000, auto) } .s { display: grid-lanes; grid-row: 1 / span 1000; grid-template-rows: subgrid } i { height: 4px }");
+    eprintln!("40 * subgrid: {:?}", started.elapsed());
+    let sub = "<div style='display:grid-lanes;grid-row:1 / span 1000;grid-template-rows:subgrid'><i></i></div>".repeat(1000);
+    lay(&format!("<div style='display:grid'>{sub}</div>"), "");
+}
+
+#[test]
+fn many_vertical_boxes_beside_many_subgrids() {
+    let html = "<p><b>x</b></p>".repeat(5_000) + &"<div class=g><div class=s><u>x</u></div></div>".repeat(5_000);
+    lay(&html, "p { float: left } b { display: block; writing-mode: vertical-rl } .g { display: grid } .s { display: grid; grid-template-rows: subgrid }");
+}
+
+// 一覧で出す select は、見せる行の数で高さが決まる。size containment では contain-intrinsic-size が代わりになる
+#[test]
+fn listbox_size() {
+    let place = |css: &str| rect(&lay("<select multiple><option>aa</select>", &format!("select {{ padding: 0; border: 0; font-size: 20px; background: red; {css} }}")), RED);
+    assert_eq!(place("").h, 102);
+    for display in ["block", "grid", "flex", "grid-lanes"] {
+        assert_eq!(place(&format!("display: {display}; contain: size; contain-intrinsic-size: 55px 66px")), r(0, 0, 55, 66), "{display}");
+        assert_eq!(place(&format!("display: {display}; contain: size; contain-intrinsic-size: 55px none")), r(0, 0, 55, 102), "{display}");
+        assert!(place(&format!("display: {display}")).w < 100, "{display}");
+    }
+    assert_eq!(place("height: 30px").h, 30);
+}
+
+// 領域の間に続けて書いた [名前] は、行の終わりと次の行の始まりの名前になる。calc() の負の大きさは 0 になる
+#[test]
+fn grid_template_names_between_areas() {
+    let place = |template: &str| rect(&lay("<div id=g><p></p></div>", &format!("#g {{ display: grid; width: 100px; grid-template: {template} }} p {{ margin: 0; background: red; grid-row: x; min-height: 3px }}")), RED);
+    assert_eq!(place("[top] 'a' 30px [end] [x] 'b' 20px [bottom] / 50px"), r(0, 30, 50, 20));
+    assert_eq!(place("[top] 'a' 30px [x-start] [q] 'b' 20px [x-end] / 50px"), r(0, 30, 50, 20));
+    // 組が 3 つ続くか、領域に挟まれていなければ、宣言は無効
+    for bad in ["'a' 30px [end] [x] [q] 'b' 20px / 50px", "[q] [x] 'a' 30px / 50px", "'a' 30px [x] [q] / 50px"] {
+        assert_eq!(place(bad).w, 100, "{bad}");
+    }
+    assert_eq!(place("[q] 7px [x] calc(5px - 1em) [end] 9px / minmax(calc(1px - 1em), 40px)").w, 40);
 }

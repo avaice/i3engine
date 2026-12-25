@@ -87,7 +87,7 @@ impl Pass<'_> {
                 width: w,
                 height: h,
                 area: Bounds { x0, y0, x1: x0.saturating_add(w as i32), y1: y0.saturating_add(h as i32) },
-                scroll_y: 0,
+                scroll: (0, 0),
                 focus: None,
                 selection: &[],
                 ground: 0xFF_FFFF,

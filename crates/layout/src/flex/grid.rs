@@ -1,6 +1,9 @@
 // Grid は flex と子の収集・order・匿名ボックスの処理を共有する。
+mod lanes;
+pub(crate) use lanes::{MAX_LOOKS, MAX_SPREAD};
+
 use super::*;
-use engine::css::{Breadth, Direction, GridAutoFlow, GridLine, RepeatCount, Track, TrackSize};
+use engine::css::{Breadth, GridAutoFlow, GridLine, RepeatCount, Track, TrackSize};
 
 const MAX_GRID_COLS: usize = 64;
 
@@ -46,6 +49,31 @@ pub(crate) struct SzItem {
     smin: i32,
     minc: i32,
     maxc: i32,
+    // 0 でなければ、置く場所が並べるまで決まらない。start からこの数のトラックの、どこにでも置かれうる
+    room: usize,
+}
+
+impl SzItem {
+    const ZERO: Self = Self { start: 0, span: 1, min: 0, smin: 0, minc: 0, maxc: 0, room: 0 };
+
+    // 大きい方の寄与
+    fn max(self, o: &SzItem) -> SzItem {
+        SzItem { min: self.min.max(o.min), smin: self.smin.max(o.smin), minc: self.minc.max(o.minc), maxc: self.maxc.max(o.maxc), ..self }
+    }
+
+
+    // n 個のトラックの subgrid の中の子に、subgrid の余白と枠線（始まり head、終わり tail）と、間隔の差 gap を足す
+    fn pad(&mut self, n: usize, [head, tail, gap]: [i32; 3]) {
+        let add = if self.room > 0 {
+            // どこに置かれても足りるように、両方の端の分を足す
+            head.max(gap) + tail.max(gap)
+        } else {
+            (if self.start == 0 { head } else { gap }) + if self.start + self.span == n { tail } else { gap }
+        };
+        for v in [&mut self.min, &mut self.smin, &mut self.minc, &mut self.maxc] {
+            *v = (*v + add).max(0);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,9 +92,9 @@ fn extend_tracks(bands: &mut Vec<Band>, count: usize, implicit: &[Band]) {
 }
 
 /// subgrid に渡す、親のトラック（1 つの軸）
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct SubAxis {
-    /// 線の名前。トラックの数 + 1
+    /// 線の名前。トラックの数 + 1。空なら、親が箱を積む軸（grid-lanes）
     pub lines: Vec<Vec<alloc::string::String>>,
     /// トラックの端（中身の箱の始まりから）。大きさが決まる前は空
     pub edges: Vec<(i32, i32)>,
@@ -75,7 +103,7 @@ pub(crate) struct SubAxis {
 }
 
 /// 列と行。subgrid でない軸は None
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct SubGrid(pub [Option<SubAxis>; 2]);
 
 #[derive(Clone, Copy)]
@@ -85,6 +113,8 @@ struct GCell {
     col: usize,
     cs: usize,
     rs: usize,
+    /// 置く場所が、並べるまで決まらない（grid-lanes の自動配置）
+    free: bool,
 }
 
 struct GridPlan {
@@ -96,16 +126,29 @@ struct GridPlan {
     col_lines: Vec<Vec<alloc::string::String>>,
     row_lines: Vec<Vec<alloc::string::String>>,
     explicit: (usize, usize),
+    /// 箱を積む軸（grid-lanes）
+    stack: Option<usize>,
 }
 
-// auto repeat の数を決めるときのトラックの大きさ（固定の上限、なければ下限。0 は 1px）
-fn rep_size(b: Band) -> i32 {
-    (if b.max_k == Sz::Fixed { b.max_len } else { b.min_len }).max(64)
+// 固定の上限か下限
+fn band_size(b: &Band) -> i32 {
+    if b.max_k == Sz::Fixed { b.max_len.max(b.min_len) } else { b.min_len }
+}
+
+// auto repeat の数を決めるときのトラックの大きさ（固定の上限、固定の下限、中身から見積もった大きさの順。0 は 1px）
+fn rep_size(b: Band, guess: Option<i32>) -> i32 {
+    match guess {
+        _ if b.max_k == Sz::Fixed => b.max_len,
+        Some(v) if b.min_k != Sz::Fixed => v,
+        _ => b.min_len,
+    }
+    .max(64)
 }
 
 impl<'a> Lay<'a> {
-    // 並びを展開して（トラック, 各線の名前）にする。auto-fill / auto-fit は 1 つだけ展開する。
-    fn grid_tracks(&self, id: u32, base: Option<i32>, gap: i32) -> (Vec<Band>, Vec<Vec<u32>>) {
+    // 並びを most 個まで展開して（トラック, 各線の名前）にする。auto-fill / auto-fit は 1 つだけ展開する。
+    // guess は、その中のトラックの見積もり。fill は base が決まらないときの広さで、正なら超えない数、負なら満たす数にする
+    fn grid_tracks(&self, id: u32, base: Option<i32>, gap: i32, fill: i32, guess: &[i32], most: usize) -> (Vec<Band>, Vec<Vec<u32>>) {
         let length = |l| {
             match base {
                 Some(v) => self.len(l, v),
@@ -167,10 +210,10 @@ impl<'a> Lay<'a> {
                     }
                     match count {
                         RepeatCount::Count(n) => {
-                            for _ in 0..n.min(MAX_GRID_COLS as u32) {
+                            for _ in 0..n.min(most as u32) {
                                 seq.extend_from_slice(&body);
                                 sizes += per;
-                                if sizes >= MAX_GRID_COLS {
+                                if sizes >= most {
                                     break;
                                 }
                             }
@@ -179,18 +222,22 @@ impl<'a> Lay<'a> {
                     }
                 }
             }
-            if sizes >= MAX_GRID_COLS {
+            if sizes >= most {
                 break;
             }
         }
         let mut fit_from = usize::MAX;
         let mut fit_len = 0;
         if let Some((at, body, fit)) = auto {
-            let fixed: i64 = seq.iter().filter_map(|t| if let Track::Size(t) = t { Some(i64::from(rep_size(band(*t)) + gap)) } else { None }).sum();
-            let room = base.unwrap_or(0) as i64 + gap as i64 - fixed;
-            let one: i64 = body.iter().filter_map(|t| if let Track::Size(t) = t { Some(i64::from(rep_size(band(*t)) + gap)) } else { None }).sum();
+            let fixed: i64 = seq.iter().filter_map(|t| if let Track::Size(t) = t { Some(i64::from(band_size(&band(*t)) + gap)) } else { None }).sum();
+            let mut room = base.unwrap_or(fill.abs()) as i64 + gap as i64 - fixed;
+            let sizes = body.iter().filter_map(|t| if let Track::Size(t) = t { Some(band(*t)) } else { None });
+            let one: i64 = sizes.enumerate().map(|(i, b)| i64::from(rep_size(b, guess.get(i).copied()) + gap)).sum();
             let per = body.iter().filter(|t| matches!(t, Track::Size(_))).count();
-            let times = (room / one.max(1)).clamp(1, (MAX_GRID_COLS / per.max(1)).max(1) as i64) as usize;
+            if base.is_none() && fill < 0 {
+                room += one - 1;
+            }
+            let times = (room / one.max(1)).clamp(1, (most / per.max(1)).max(1) as i64) as usize;
             let mut ins = Vec::with_capacity(body.len() * times);
             for _ in 0..times {
                 ins.extend_from_slice(&body);
@@ -215,7 +262,7 @@ impl<'a> Lay<'a> {
                 Track::LineName(n) => pending.push(n),
                 _ => {}
             }
-            if bands.len() >= MAX_GRID_COLS {
+            if bands.len() >= most {
                 break;
             }
         }
@@ -223,41 +270,78 @@ impl<'a> Lay<'a> {
         (bands, names)
     }
     // subgrid が自分で付けた線の名前
-    fn sub_names(&self, id: u32) -> Vec<Vec<u32>> {
+    fn sub_names(&self, id: u32, count: usize) -> Vec<Vec<u32>> {
         let name = |t: &Track| if let Track::LineName(n) = *t { Some(n) } else { None };
-        self.styles.tracks(id).split(|t| *t == Track::Line).skip(1).map(|line| line.iter().filter_map(name).collect()).collect()
+        let lines = |part: &[Track]| part.split(|t| *t == Track::Line).skip(1).map(|line| line.iter().filter_map(name).collect()).collect::<Vec<Vec<u32>>>();
+        let (head, body, tail) = engine::css::subgrid_parts(self.styles.tracks(id).get(1..).unwrap_or_default());
+        let (mut out, body, tail) = (lines(head), lines(body), lines(tail));
+        let times = count.saturating_sub(out.len() + tail.len()) / body.len().max(1);
+        for _ in 0..times {
+            out.extend_from_slice(&body);
+        }
+        out.extend(tail);
+        out.truncate(count);
+        out
     }
 
-    // 子 it が、この軸で親のトラックを使うか
-    fn is_sub(&self, it: &FItem<'a>, axis: usize) -> bool {
+    // 子 it の、この軸が subgrid か
+    fn wants_sub(&self, it: &FItem<'a>, axis: usize) -> bool {
         let id = [it.st.grid.template_columns, it.st.grid.template_rows][axis];
-        it.el && matches!(it.st.boxs.display, Display::Grid | Display::InlineGrid) && self.styles.tracks(id).first() == Some(&Track::Subgrid)
+        let display = it.st.boxs.display;
+        it.el && display.is_grid() && !Self::independent(it.st) && (!display.is_lanes() || lanes::axis_of(it.st) == axis) && self.styles.tracks(id).first() == Some(&Track::Subgrid)
+    }
+
+    // 子 it が、この軸で親の同じ軸のトラックを使うか
+    fn is_sub(&self, it: &FItem<'a>, axis: usize) -> bool {
+        self.wants_sub(it, axis) && self.axes_of(it.node, it.st) == self.styles.1
+    }
+
+    // 子の軸に重なる親の軸と、向きが逆か
+    fn sub_axis(&self, st: Style<'a>, it: &FItem<'a>, axis: usize) -> (usize, bool) {
+        let axes = self.axes_of(it.node, it.st);
+        if axes == self.styles.1 {
+            return (axis, false);
+        }
+        let sign = |s: Style<'a>| if crate::turn::rtl(&s.text) { -1 } else { 1 };
+        let (x, y) = crate::turn::Turn::between(axes, self.styles.1).way(if axis == 0 { (sign(it.st), 0) } else { (0, 1) });
+        if x != 0 { (0, x * sign(st) < 0) } else { (1, y < 0) }
     }
 
     // 余白と枠線（軸の始まりと終わり）。w は包含ブロックの幅
     fn sub_inset(&self, st: Style<'a>, axis: usize, w: i32) -> (i32, i32) {
-        let rtl = axis == 0 && st.text.direction == Direction::Rtl;
+        let rtl = axis == 0 && crate::turn::rtl(&st.text);
         let side = |i: usize| self.len(st.size.margin[i], w).unwrap_or(0) + self.len(st.size.padding[i], w).unwrap_or(0).max(0) + self.px(st.border.width[i]);
         let (a, b) = (side([3, 0][axis]), side([1, 2][axis]));
         if rtl { (b, a) } else { (a, b) }
     }
 
     // subgrid の子に渡すトラック。w は領域の幅、ends は親のトラックの端
-    fn sub_grid(&self, it: &FItem<'a>, plan: &GridPlan, c: &GCell, w: i32, ends: [Option<&Axis>; 2]) -> SubGrid {
+    #[inline(never)]
+    fn sub_grid(&self, st: Style<'a>, it: &FItem<'a>, plan: &GridPlan, c: &GCell, w: i32, ends: [Option<&Axis>; 2]) -> SubGrid {
         let mut out = SubGrid::default();
-        for axis in 0..2 {
-            if !self.is_sub(it, axis) {
+        for own_axis in 0..2 {
+            if !self.wants_sub(it, own_axis) {
+                continue;
+            }
+            // 直交する子の列は、親の行が決まるまで決まらない
+            let (axis, back) = self.sub_axis(st, it, own_axis);
+            if plan.stack == Some(axis) {
+                out.0[own_axis] = Some(SubAxis { lines: Vec::new(), edges: Vec::new(), gap: [plan.gx, plan.gy][axis] });
+                continue;
+            }
+            if axis != own_axis && ends[axis].is_none() {
                 continue;
             }
             let (from, n) = [(c.col, c.cs), (c.row, c.rs)][axis];
             let lines = [&plan.col_lines, &plan.row_lines][axis];
-            let lines = (from..=from + n).map(|i| lines.get(i).cloned().unwrap_or_default()).collect();
+            // 置く場所の決まらない子は、線の名前を受け継がない
+            let mut lines: Vec<_> = (from..=from + n).map(|i| lines.get(i).filter(|_| !c.free).cloned().unwrap_or_default()).collect();
             let mut edges = Vec::new();
             if let Some(ends) = ends[axis] {
                 let (start, size) = ends.span(from, n);
                 let (head, tail) = self.sub_inset(it.st, axis, w);
-                let own = [it.st.flex.column_gap, it.st.flex.row_gap][axis];
-                let own = if own == Len::Normal { None } else { self.len(own, [size, 0][axis]) };
+                let own = [it.st.flex.column_gap, it.st.flex.row_gap][own_axis];
+                let own = if own == Len::Normal { None } else { self.len(own, [size, 0][own_axis]) };
                 for i in from..from + n {
                     edges.push((ends.edges[i].0 - start - head, ends.edges[i].1 - start - head));
                 }
@@ -275,13 +359,24 @@ impl<'a> Lay<'a> {
                 for e in &mut edges {
                     e.1 = e.1.max(e.0);
                 }
+                if back {
+                    let end = edges[n - 1].1;
+                    edges.reverse();
+                    for e in &mut edges {
+                        *e = (end - e.1, end - e.0);
+                    }
+                }
             }
-            out.0[axis] = Some(SubAxis { lines, edges, gap: [plan.gx, plan.gy][axis] });
+            if back {
+                lines.reverse();
+            }
+            out.0[own_axis] = Some(SubAxis { lines, edges, gap: [plan.gx, plan.gy][axis] });
         }
         out
     }
 
     // 線の名前の表。明示された格子の線ごとに、名前と領域から決まる名前を持つ。
+    #[inline(never)]
     fn grid_line_names(&self, mut ids: Vec<Vec<u32>>, explicit: usize, areas: &[engine::css::GridArea], col: bool) -> Vec<Vec<alloc::string::String>> {
         use alloc::string::String;
         ids.resize(explicit + 1, Vec::new());
@@ -292,8 +387,9 @@ impl<'a> Lay<'a> {
             if (a as usize) <= explicit {
                 out[a as usize].push(alloc::format!("{name}-start"));
             }
-            if (b as usize) <= explicit {
-                out[b as usize].push(alloc::format!("{name}-end"));
+            // subgrid からはみ出す領域は、端の線で終わる
+            if (a as usize) < explicit {
+                out[(b as usize).min(explicit)].push(alloc::format!("{name}-end"));
             }
         }
         out
@@ -383,9 +479,11 @@ impl<'a> Lay<'a> {
             (None, None) => (None, None, span(a).or(span(b)).map_or(1, |(n, _)| n as usize)),
         }
     }
-    // 線の指定から（始まりの番号, またぐ数）。始まりが決まらなければ None
-    fn grid_span(&self, a: GridLine, b: GridLine, explicit: usize, lines: &[Vec<alloc::string::String>]) -> (Option<usize>, usize) {
+    // 線の指定から（始まりの番号, またぐ数）。始まりが決まらなければ None。fenced（subgrid）なら、範囲の外の線は端の線にする
+    fn grid_span(&self, a: GridLine, b: GridLine, explicit: usize, lines: &[Vec<alloc::string::String>], fenced: bool) -> (Option<usize>, usize) {
+        let end = |v: i32| v.clamp(0, explicit as i32);
         match self.grid_lines(a, b, explicit, lines) {
+            (Some(s), Some(e), _) if fenced => (Some(end(s.min(e)) as usize), (end(s.max(e)) - end(s.min(e))).max(1) as usize),
             (Some(s), Some(e), n) => (Some(s.min(e).max(0) as usize), n),
             (Some(s), None, n) => (Some(s.max(0) as usize), n),
             (None, Some(e), n) => (Some((e - 1).max(0) as usize), n),
@@ -393,6 +491,7 @@ impl<'a> Lay<'a> {
         }
     }
 
+    #[inline(never)]
     fn grid_plan(&self, st: Style<'a>, items: &[FItem<'a>], w: Option<i32>, height: Option<i32>, sub: &SubGrid) -> GridPlan {
         let gx = match w {
             Some(w) => self.len(gap(st.flex.column_gap), w),
@@ -401,8 +500,8 @@ impl<'a> Lay<'a> {
         .unwrap_or(0)
         .max(0);
         let gy = self.len(gap(st.flex.row_gap), height.unwrap_or(0)).unwrap_or(0).max(0);
-        let (mut cols, col_names) = self.grid_tracks(st.grid.template_columns, w, gx);
-        let (mut rows, row_names) = self.grid_tracks(st.grid.template_rows, height, gy);
+        let (mut cols, col_names) = self.grid_tracks(st.grid.template_columns, w, gx, self.fill, &[], MAX_GRID_COLS);
+        let (mut rows, row_names) = self.grid_tracks(st.grid.template_rows, height, gy, 0, &[], MAX_GRID_COLS);
         let areas = self.styles.areas(st.grid.template_areas);
         let mut explicit_cols = cols.len().max(areas.first().map_or(0, |a| a.columns.1 as usize)).min(MAX_GRID_COLS);
         let mut explicit_rows = rows.len().max(areas.first().map_or(0, |a| a.rows.1 as usize)).min(10000);
@@ -410,7 +509,7 @@ impl<'a> Lay<'a> {
         for (axis, bands, count, names, id) in [(0, &mut cols, &mut explicit_cols, &mut col_names, st.grid.template_columns), (1, &mut rows, &mut explicit_rows, &mut row_names, st.grid.template_rows)] {
             let Some(from) = &sub.0[axis] else { continue };
             *count = from.lines.len() - 1;
-            *names = self.sub_names(id);
+            *names = self.sub_names(id, from.lines.len());
             *bands = from.edges.iter().map(|e| Band { min_k: Sz::Fixed, max_k: Sz::Fixed, min_len: e.1 - e.0, max_len: e.1 - e.0, ..Band::AUTO }).collect();
         }
         let mut col_lines = self.grid_line_names(col_names.clone(), explicit_cols, areas, true);
@@ -431,7 +530,7 @@ impl<'a> Lay<'a> {
         for it in items {
             let (c, r) = if it.el {
                 let g = it.st.grid;
-                (self.grid_span(g.column_start, g.column_end, explicit_cols, &col_lines), self.grid_span(g.row_start, g.row_end, explicit_rows, &row_lines))
+                (self.grid_span(g.column_start, g.column_end, explicit_cols, &col_lines, sub.0[0].is_some()), self.grid_span(g.row_start, g.row_end, explicit_rows, &row_lines, sub.0[1].is_some()))
             } else {
                 ((None, 1), (None, 1))
             };
@@ -510,7 +609,7 @@ impl<'a> Lay<'a> {
                         for v in &mut occ[row..row + rs] {
                             *v |= mask;
                         }
-                        cells.push(GCell { item, row, col, rs, cs });
+                        cells.push(GCell { item, row, col, rs, cs, free: false });
                         if pass == 1 {
                             limit = limit.max(fast + sa);
                             next[slow] = fast + sa;
@@ -530,8 +629,8 @@ impl<'a> Lay<'a> {
             }
         }
         cells.sort_by_key(|c| c.item);
-        extend_tracks(&mut cols, ncols, &self.grid_tracks(st.grid.auto_columns, w, gx).0);
-        extend_tracks(&mut rows, nrows, &self.grid_tracks(st.grid.auto_rows, height, gy).0);
+        extend_tracks(&mut cols, ncols, &self.grid_tracks(st.grid.auto_columns, w, gx, 0, &[], MAX_GRID_COLS).0);
+        extend_tracks(&mut rows, nrows, &self.grid_tracks(st.grid.auto_rows, height, gy, 0, &[], MAX_GRID_COLS).0);
         for c in &cells {
             for t in &mut cols[c.col..c.col + c.cs] {
                 t.collapsed = false;
@@ -540,67 +639,127 @@ impl<'a> Lay<'a> {
                 t.collapsed = false;
             }
         }
-        GridPlan { cells, cols, rows, gx, gy, col_lines, row_lines, explicit: (explicit_cols, explicit_rows) }
+        GridPlan { cells, cols, rows, gx, gy, col_lines, row_lines, explicit: (explicit_cols, explicit_rows), stack: None }
     }
 
     // 列の子の寄与（余白まで含む）
-    fn grid_col_items(&mut self, items: &[FItem<'a>], plan: &GridPlan) -> Vec<SzItem> {
+    // rows は、先に決まっている行
+    #[inline(never)]
+    fn grid_col_items(&mut self, st: Style<'a>, items: &[FItem<'a>], plan: &GridPlan, rows: Option<&Axis>) -> Vec<SzItem> {
         let mut out = Vec::with_capacity(plan.cells.len());
         for c in &plan.cells {
             let it = &items[c.item];
-            if self.is_sub(it, 0) {
+            let at = out.len();
+            if self.is_sub(it, 0) && self.depth < MAX_DEPTH {
+                self.depth += 1;
                 // 中の子が、親のトラックに直に寄与する
-                let sub = self.sub_grid(it, plan, c, 0, [None; 2]);
+                let sub = self.sub_grid(it.st, it, plan, c, 0, [None, rows]);
                 let inner = self.flex_items(it.node, it.st);
-                let own = self.grid_plan(it.st, &inner, None, None, &sub);
+                let lanes = it.st.boxs.display.is_lanes() || sub.0[1].as_ref().is_some_and(|s| s.lines.is_empty());
+                let own = if lanes { self.lanes_plan(it.st, &inner, 0, (None, None), &sub, &[]) } else { self.grid_plan(it.st, &inner, None, None, &sub) };
                 let (head, tail) = self.sub_inset(it.st, 0, 0);
                 let edge = if it.st.flex.column_gap == Len::Normal { 0 } else { (own.gx - plan.gx) / 2 };
-                let mut sizes = self.grid_col_items(&inner, &own);
-                sizes.push(SzItem { start: 0, span: c.cs, min: 0, smin: 0, minc: 0, maxc: 0 });
+                let inner_rows = known_rows(&sub, &own);
+                let mut sizes = self.grid_col_items(it.st, &inner, &own, inner_rows.as_ref());
+                self.depth -= 1;
+                sizes.push(SzItem { span: c.cs, ..SzItem::ZERO });
                 for mut s in sizes {
-                    let add = if s.start == 0 { head } else { edge } + if s.start + s.span == c.cs { tail } else { edge };
-                    for v in [&mut s.min, &mut s.smin, &mut s.minc, &mut s.maxc] {
-                        *v = (*v + add).max(0);
-                    }
+                    s.pad(c.cs, [head, tail, edge]);
                     s.start += c.col;
                     out.push(s);
                 }
+                if c.free {
+                    lanes::everywhere(&mut out[at..], plan.cols.len());
+                }
                 continue;
             }
-            let (mut mn, mut mx) = self.item_intrinsic(it);
-            // width: min-content / max-content の子は、どちらの寄与もその大きさ
-            match it.el.then_some(it.st.size.width) {
-                Some(Len::MaxContent) => mn = mx,
-                Some(Len::MinContent) => mx = mn,
-                _ => {}
+            out.push(self.col_size(st, it, plan, c, rows));
+            if c.free {
+                lanes::everywhere(&mut out[at..], plan.cols.len());
             }
-            let (mut m, mut spec_min, mut scroll, mut pb) = (0, 0, false, 0);
-            // width が auto の子の最小寄与は、min-width（auto なら中身）で決まる
-            let (mut auto_w, mut auto_min) = (true, true);
-            if it.el {
-                m = self.abs_len(it.st.size.margin[1]).unwrap_or(0) + self.abs_len(it.st.size.margin[3]).unwrap_or(0);
-                spec_min = self.abs_len(it.st.size.min_width).unwrap_or(0).max(0);
-                // 中身が 0 でも、内側の余白と枠線より小さくはならない
-                pb = [1, 3].iter().map(|&i| self.abs_len(it.st.size.padding[i]).unwrap_or(0).max(0) + self.px(it.st.border.width[i])).sum::<i32>();
-                scroll = it.st.boxs.overflow_x != engine::css::Overflow::Visible && self.replaced_kind(it.node).is_none();
-                auto_w = behaves_auto(it.st.size.width);
-                auto_min = it.st.size.min_width == Len::Auto;
-                // 中身の大きさで決まる min-width は、中身のまま
-                if matches!(it.st.size.min_width, Len::MinContent | Len::MaxContent | Len::FitContent | Len::FitPx(_) | Len::FitPct(_)) {
-                    spec_min = mn;
-                }
-            }
-            let floor = spec_min.max(pb) + m;
-            out.push(SzItem {
-                start: c.col,
-                span: c.cs,
-                min: if auto_w && (scroll || !auto_min) { floor } else { mn + m },
-                smin: if auto_w { floor } else { mn + m },
-                minc: mn + m,
-                maxc: mx + m,
-            });
         }
+        lanes::merge(&mut out);
         out
+    }
+
+    // 高さ area の領域に置く子の幅（最小, 最大）
+    #[inline(never)]
+    fn item_across(&mut self, st: Style<'a>, it: &FItem<'a>, area: i32) -> (i32, i32) {
+        self.work = self.work.saturating_add(1);
+        let (s, sz) = (it.st, it.st.size);
+        let side = |i: usize| self.abs_len(sz.padding[i]).unwrap_or(0).max(0) + self.px(s.border.width[i]);
+        let (hx, vx) = (side(1) + side(3), side(0) + side(2));
+        let my = self.abs_len(sz.margin[0]).unwrap_or(0) + self.abs_len(sz.margin[2]).unwrap_or(0);
+        // 縦横比があっても、揃えの指定がなければ領域の高さから幅を見積もる
+        let fills = self.is_sub(it, 1) || stretch_y(st, s) || s.boxs.aspect_ratio.ratio.is_some() && fills_y(st, s);
+        let h = if fills { Some((area - my - vx).max(0)) } else { self.height_of(sz.height, area, vx, s.boxs.box_sizing == engine::css::BoxSizing::BorderBox, my) };
+        let replaced = self.replaced_kind(it.node).is_some();
+        let turned = self.axes_of(it.node, s) != self.styles.1;
+        let outer = core::mem::replace(&mut self.intr_h, if replaced { area } else { (area - my).max(0) });
+        let r = match (s.boxs.aspect_ratio.ratio.filter(|r| r.0 > 0 && r.1 > 0), h) {
+            _ if turned => self.item_intrinsic(it),
+            (Some((rw, rh)), Some(h)) if !replaced && sz.width == Len::Auto => {
+                let (ex, ey) = if s.boxs.box_sizing == engine::css::BoxSizing::BorderBox { (hx, vx) } else { (0, 0) };
+                let w = (i64::from(h + ey) * i64::from(rw) / i64::from(rh) - i64::from(ex)).clamp(0, i64::from(LIM)) as i32 + hx;
+                // 自動の最小の幅（中身の最小）より小さくならない
+                let w = if self.overflow(it.node, s).0 == engine::css::Overflow::Visible && sz.min_width == Len::Auto { w.max(self.intrinsic_content(it.node, s).0) } else { w };
+                (w, w)
+            }
+            (_, None) if !replaced => self.item_intrinsic(it),
+            (_, h) => self.intrinsic_known(it.node, s, h.unwrap_or(UNSET), 0),
+        };
+        self.intr_h = outer;
+        r
+    }
+
+    // 子 1 つの、列への寄与
+    #[inline(never)]
+    fn col_size(&mut self, st: Style<'a>, it: &FItem<'a>, plan: &GridPlan, c: &GCell, rows: Option<&Axis>) -> SzItem {
+        let (mut mn, mut mx) = match rows {
+            Some(rows) if it.el => {
+                self.pass_tracks(st, it, plan, c, 0, [None, Some(rows)]);
+                self.item_across(st, it, rows.span(c.row, c.rs).1)
+            }
+            _ => {
+                // 行を受け取る子は、行の数と線の名前で幅が変わる
+                if self.wants_sub(it, 1) {
+                    self.pass_tracks(st, it, plan, c, 0, [None; 2]);
+                }
+                self.item_intrinsic(it)
+            }
+        };
+        // width: min-content / max-content の子は、どちらの寄与もその大きさ
+        match it.el.then_some(it.st.size.width) {
+            Some(Len::MaxContent) => mn = mx,
+            Some(Len::MinContent) => mx = mn,
+            _ => {}
+        }
+        let (mut m, mut spec_min, mut scroll, mut pb) = (0, 0, false, 0);
+        // width が auto の子の最小寄与は、min-width（auto なら中身）で決まる
+        let (mut auto_w, mut auto_min) = (true, true);
+        if it.el {
+            m = self.abs_len(it.st.size.margin[1]).unwrap_or(0) + self.abs_len(it.st.size.margin[3]).unwrap_or(0);
+            spec_min = self.abs_len(it.st.size.min_width).unwrap_or(0).max(0);
+            // 中身が 0 でも、内側の余白と枠線より小さくはならない
+            pb = [1, 3].iter().map(|&i| self.abs_len(it.st.size.padding[i]).unwrap_or(0).max(0) + self.px(it.st.border.width[i])).sum::<i32>();
+            scroll = it.st.boxs.overflow_x != engine::css::Overflow::Visible && self.replaced_kind(it.node).is_none();
+            auto_w = behaves_auto(it.st.size.width);
+            auto_min = it.st.size.min_width == Len::Auto;
+            // 中身の大きさで決まる min-width は、中身のまま
+            if matches!(it.st.size.min_width, Len::MinContent | Len::MaxContent | Len::FitContent | Len::FitPx(_) | Len::FitPct(_)) {
+                spec_min = mn;
+            }
+        }
+        let floor = spec_min.max(pb) + m;
+        SzItem {
+            start: c.col,
+            span: c.cs,
+            min: if auto_w && (scroll || !auto_min) { floor } else { mn + m },
+            smin: if auto_w { floor } else { mn + m },
+            minc: mn + m,
+            maxc: mx + m,
+            room: 0,
+        }
     }
 
     // height が auto の子で、中身に関わらず決まる最小の高さ（余白まで含む）。min-height が auto なら、スクロールする箱だけ
@@ -621,13 +780,77 @@ impl<'a> Lay<'a> {
         Some(min.max(pb) + sum([z.margin[0], z.margin[2]]))
     }
 
+    // 上下の余白と枠線
+    fn row_edges(&self, it: &FItem<'a>) -> i32 {
+        let z = &it.st.size;
+        let sum = |v: [Len; 2]| v.iter().map(|&l| self.abs_len(l).unwrap_or(0)).sum::<i32>();
+        sum([z.padding[0], z.padding[2]]).max(0) + self.px(it.st.border.width[0]) + self.px(it.st.border.width[2]) + sum([z.margin[0], z.margin[2]])
+    }
+
+    // 高さ h（余白まで含む）の子 1 つの、行への寄与
+    #[inline(never)]
+    fn row_sizes(&mut self, it: &FItem<'a>, c: &GCell, h: i32, out: &mut Vec<SzItem>) {
+        if let Some(rows) = self.sub_rows.remove(&(it.node.index() as u32)) {
+            out.extend(rows.into_iter().map(|s| SzItem { start: s.start + c.row, ..s }));
+            return;
+        }
+        // 高さが割合の画像は、いくらでも縮む
+        let pct = |l: Len| matches!(l, Len::Percent(_) | Len::Calc(_));
+        let floor = matches!(it.st.size.min_height, Len::MinContent | Len::MaxContent | Len::FitContent);
+        let shrinks = it.el && !floor && (pct(it.st.size.height) || pct(it.st.size.max_height)) && self.replaced_kind(it.node).is_some();
+        let min = if shrinks { 0 } else { self.row_floor(it).map_or(h, |v| v.min(h)) };
+        // flex の行をまたぐ子の自動の最小は 0 で、余白と枠線だけが残る（CSS Grid 2 §6.6）
+        let smin = if it.el && it.st.size.min_height == Len::Auto && behaves_auto(it.st.size.height) { self.row_edges(it).min(min) } else { min };
+        out.push(SzItem { start: c.row, span: c.rs, min, smin, minc: min, maxc: h, room: 0 });
+    }
+
+    // 行の端の位置。sub は、親から受け取ったトラック
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn row_axis(&mut self, node: NodeId, st: Style<'a>, sub: Option<&SubAxis>, plan: &mut GridPlan, row_items: &[SzItem], height: Option<i32>, min_h: i32, w: i32) -> Axis {
+        match sub {
+            Some(from) if !from.edges.is_empty() => Axis { edges: from.edges.clone(), target: height.unwrap_or(0).max(from.edges.last().map_or(0, |e| e.1)).max(min_h) },
+            Some(from) => {
+                // 測っているだけ。行の大きさは親が決める
+                let (head, tail) = self.sub_inset(st, 1, w);
+                let own = if st.flex.row_gap == Len::Normal { 0 } else { (plan.gy - from.gap) / 2 };
+                let mut sizes = row_items.to_vec();
+                lanes::merge(&mut sizes);
+                sizes.push(SzItem { span: plan.rows.len(), ..SzItem::ZERO });
+                for s in &mut sizes {
+                    s.pad(plan.rows.len(), [head, tail, own]);
+                }
+                self.sub_rows.insert(node.index() as u32, sizes);
+                self.grid_rows(st, plan, row_items, height, min_h)
+            }
+            None => self.grid_rows(st, plan, row_items, height, min_h),
+        }
+    }
+
+    #[inline(never)]
     pub(crate) fn grid_intrinsic(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
+        if let Some(axis) = self.lanes_axis(node, st) {
+            self.depth += 1;
+            let r = self.lanes_intrinsic(node, st, axis);
+            self.depth -= 1;
+            return r;
+        }
         let items = self.flex_items(node, st);
-        let plan = self.grid_plan(st, &items, None, None, &SubGrid::default());
-        let sz = self.grid_col_items(&items, &plan);
+        // 行が親のトラックを使うなら、線の名前と数で、置かれる列が変わる
+        let sub = SubGrid([None, self.subs.get(&(node.index() as u32)).and_then(|s| s.0[1].clone())]);
+        let plan = self.grid_plan(st, &items, None, None, &sub);
+        self.fill = 0;
+        let rows = known_rows(&sub, &plan);
+        let sz = self.grid_col_items(st, &items, &plan, rows.as_ref());
+        self.track_sums(&plan, &sz)
+    }
+
+    // 列の合計の幅（最小, 最大）
+    #[inline(never)]
+    fn track_sums(&self, plan: &GridPlan, sz: &[SzItem]) -> (i32, i32) {
         let run = |mode| {
             let mut cols = plan.cols.clone();
-            size_tracks(&mut cols, &sz, plan.gx, mode, false);
+            size_tracks(&mut cols, sz, plan.gx, mode, false, &self.spread);
             let live = cols.iter().filter(|b| !b.collapsed).count().saturating_sub(1) as i64;
             (cols.iter().map(|b| i64::from(b.base)).sum::<i64>() + live * i64::from(plan.gx)).min(i64::from(POS)) as i32
         };
@@ -636,6 +859,7 @@ impl<'a> Lay<'a> {
     }
 
     // トラックの端の位置。余白の分配は justify-content / align-content による。
+    #[inline(never)]
     fn grid_edges(&self, bands: &[Band], gutter: Len, target: i32, align: Align, safe: bool) -> Axis {
         let count = bands.iter().filter(|b| !b.collapsed).count();
         let gap = self.len(gutter, target).unwrap_or(0).max(0);
@@ -656,15 +880,24 @@ impl<'a> Lay<'a> {
         Axis { edges, target }
     }
 
-    pub(crate) fn grid_offset(st: Style<'a>, s: Style<'a>, free: i32, horizontal: bool) -> i32 {
+    // lone は、ほかの子と揃えない（絶対配置の箱の静的位置）
+    pub(crate) fn grid_offset(st: Style<'a>, s: Style<'a>, free: i32, horizontal: bool, lone: bool) -> i32 {
         let align =
-            if horizontal { if s.flex.justify_self == Align::Auto { st.flex.justify_items } else { s.flex.justify_self } } else { Self::align_of(st, s, true) };
-        let safe = if horizontal {
-            if s.flex.justify_self != Align::Auto { s.flex.safe & 32 != 0 } else { st.flex.safe & 16 != 0 }
-        } else {
-            Self::safe_of(st, s, true)
+            if horizontal { Self::justify_of(st, s) } else if lone { Self::lone_align(st, s) } else { Self::align_of(st, s, true) };
+        let last = if s.flex.justify_self == Align::Auto { st.flex.last & 16 } else { s.flex.last & 32 };
+        let align = if lone && horizontal && align == Align::Baseline && last != 0 { Align::End } else { align };
+        let safe = if horizontal { Self::justify_safe(st, s) } else { Self::safe_of(st, s, true) };
+        // grid-lanes の逆向きの軸では、始まりが反対の側になる
+        let align = match st.boxs.display.is_lanes() && lone && lanes::reversed(st, !horizontal as usize) {
+            true if matches!(align, Align::Auto | Align::Normal | Align::Stretch | Align::Baseline) => Align::End,
+            rev => lanes::flow_side(align, rev),
         };
-        if horizontal && st.text.direction == Direction::Rtl {
+        Self::side_offset(align, free, horizontal, safe, horizontal && crate::turn::rtl(&st.text))
+    }
+
+    // 余り free の中での位置。rtl は、行の向きが右から左
+    fn side_offset(align: Align, free: i32, horizontal: bool, safe: bool, rtl: bool) -> i32 {
+        if rtl {
             // safe ではみ出すときは、始まりの側（右）に揃える
             return match align {
                 _ if safe && free < 0 => free,
@@ -685,7 +918,7 @@ impl<'a> Lay<'a> {
         let (cx, opt, mx) = self.grid_input(st, it, x, y, w, h);
         let mut out = self.item_box(|l| l.layout_box(it.node, s, &cx, &opt));
         if !opt.auto_margin {
-            let dx = snap(Self::grid_offset(st, s, w - out.w - mx, true));
+            let dx = snap(Self::grid_offset(st, s, w - out.w - mx, true, false));
             self.shift(out.from, self.mark(), dx, 0);
             out.x += dx;
             if out.lines != crate::incr::NO_OVER {
@@ -696,6 +929,7 @@ impl<'a> Lay<'a> {
     }
 
     // 子を並べるときの入力と、左右の余白の合計
+    #[inline(never)]
     fn grid_input(&self, st: Style<'a>, it: &FItem<'a>, x: i32, y: i32, w: i32, h: Option<i32>) -> (Ctx, BoxOpt, i32) {
         let s = it.st;
         let m = s.size.margin;
@@ -710,11 +944,13 @@ impl<'a> Lay<'a> {
         let replaced = self.replaced_kind(it.node).is_some();
         if !opt.auto_margin {
             let table = matches!(s.boxs.display, Display::Table | Display::InlineTable);
+            // 直交する箱は、流れの中では中身の幅になる
+            let turned = s.boxs.aspect_ratio.ratio.is_none() && self.axes_of(it.node, s).vertical() != self.styles.1.vertical();
             if sub_w {
                 opt.wmode = WMode::Fixed((w - mx).max(0));
             } else if s.size.width == Len::Auto
                 && ((js == Align::Stretch && (replaced || s.boxs.aspect_ratio.ratio.is_some()))
-                    || (table && matches!(js, Align::Stretch | Align::Normal | Align::Auto)))
+                    || ((table || turned) && !replaced && matches!(js, Align::Stretch | Align::Normal | Align::Auto)))
             {
                 opt.wmode = WMode::Fixed((w - mx).max(0));
             } else if !replaced && matches!(js, Align::Normal | Align::Auto | Align::Stretch) {
@@ -732,24 +968,36 @@ impl<'a> Lay<'a> {
     }
 
     // subgrid の子を並べる前に、トラックを渡す
-    fn pass_tracks(&mut self, it: &FItem<'a>, plan: &GridPlan, c: &GCell, w: i32, ends: [Option<&Axis>; 2]) {
-        if self.is_sub(it, 0) || self.is_sub(it, 1) {
-            let sub = self.sub_grid(it, plan, c, w, ends);
+    #[inline(never)]
+    fn pass_tracks(&mut self, st: Style<'a>, it: &FItem<'a>, plan: &GridPlan, c: &GCell, w: i32, ends: [Option<&Axis>; 2]) {
+        if self.wants_sub(it, 0) || self.wants_sub(it, 1) {
+            let sub = self.sub_grid(st, it, plan, c, w, ends);
+            if self.subs.get(&(it.node.index() as u32)) == Some(&sub) {
+                return;
+            }
             self.subs.insert(it.node.index() as u32, sub);
+            if let Some(m) = self.memo.get_mut(it.node.index()) {
+                *m = (UNSET, 0);
+            }
+            let id = it.node.index() as u32;
+            while let Some((&key, _)) = self.crossed.range((id, i32::MIN, false)..=(id, i32::MAX, true)).next() {
+                self.crossed.remove(&key);
+            }
         }
     }
 
     // 列の大きさを決めて、端の位置を返す
     #[inline(never)]
-    fn grid_columns(&mut self, st: Style<'a>, items: &[FItem<'a>], plan: &mut GridPlan, w: i32) -> Axis {
+    fn grid_columns(&mut self, st: Style<'a>, items: &[FItem<'a>], plan: &mut GridPlan, w: i32, rows: Option<&Axis>) -> Axis {
         let f = st.flex;
-        let justify = match (st.text.direction == Direction::Rtl, f.justify_content) {
+        let justify = match (crate::turn::rtl(&st.text), f.justify_content) {
             (true, Align::Left) => Align::End,
             (true, Align::Right) => Align::Start,
             (_, v) => v,
         };
-        let col_items = self.grid_col_items(items, plan);
-        size_tracks(&mut plan.cols, &col_items, plan.gx, Mode::Definite(w), stretchy(justify));
+        let col_items = self.grid_col_items(st, items, plan, rows);
+        size_tracks(&mut plan.cols, &col_items, plan.gx, Mode::Definite(w), stretchy(justify), &self.spread);
+        let justify = lanes::flow_side(justify, plan.stack == Some(1) && st.grid.lanes.track_reverse);
         self.grid_edges(&plan.cols, gap(f.column_gap), w, justify, f.safe & 1 != 0)
     }
 
@@ -762,11 +1010,11 @@ impl<'a> Lay<'a> {
         let stretch = stretchy(f.align_content);
         let target = match height {
             Some(h) => {
-                size_tracks(rows, row_items, gy, Mode::Definite(h.max(min_h)), stretch);
+                size_tracks(rows, row_items, gy, Mode::Definite(h.max(min_h)), stretch, &self.spread);
                 h.max(min_h)
             }
             None => {
-                size_tracks(rows, row_items, gy, Mode::Max, stretch);
+                size_tracks(rows, row_items, gy, Mode::Max, stretch, &self.spread);
                 let live = rows.iter().filter(|b| !b.collapsed).count().saturating_sub(1) as i64;
                 let sum = rows.iter().map(|b| i64::from(b.base)).sum::<i64>() + live * i64::from(gy);
                 let sum = sum.min(i64::from(POS)) as i32;
@@ -774,7 +1022,7 @@ impl<'a> Lay<'a> {
                 // 割合の行も、その高さに対する大きさにする
                 let mut again = false;
                 if rows.iter().any(|b| b.max_k != Sz::Fixed) {
-                    let (auto, known) = (self.grid_tracks(st.grid.template_rows, None, gy).0, self.grid_tracks(st.grid.template_rows, Some(sum.max(min_h)), gy).0);
+                    let (auto, known) = (self.grid_tracks(st.grid.template_rows, None, gy, 0, &[], MAX_GRID_COLS).0, self.grid_tracks(st.grid.template_rows, Some(sum.max(min_h)), gy, 0, &[], MAX_GRID_COLS).0);
                     if auto.len() == known.len() {
                         for (row, (a, k)) in rows.iter_mut().zip(auto.iter().zip(&known)) {
                             if !row.collapsed && (a.min_k != k.min_k || a.max_k != k.max_k) {
@@ -785,19 +1033,20 @@ impl<'a> Lay<'a> {
                     }
                 }
                 if again || sum < min_h || rows.iter().any(|b| b.max_k == Sz::Fr) {
-                    size_tracks(rows, row_items, gy, Mode::Definite(sum.max(min_h)), stretch);
+                    size_tracks(rows, row_items, gy, Mode::Definite(sum.max(min_h)), stretch, &self.spread);
                 }
                 sum.max(min_h)
             }
         };
-        self.grid_edges(rows, gap(f.row_gap), target, f.align_content, f.safe & 8 != 0)
+        let align = lanes::flow_side(f.align_content, plan.stack == Some(0) && st.grid.lanes.track_reverse);
+        self.grid_edges(rows, gap(f.row_gap), target, align, f.safe & 8 != 0)
     }
 
     // 絶対配置の子は、線で指定された領域が包含ブロックになる（範囲外や auto は縁）。
     #[inline(never)]
     fn grid_abs_areas(&mut self, node: NodeId, st: Style<'a>, plan: &GridPlan, xs: &Axis, ys: &Axis, at: (i32, i32, i32), abs: core::ops::Range<usize>) {
         let (x, y, w) = at;
-        let rtl = st.text.direction == Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         for i in abs {
             let Some(cs) = self.styles.get(self.abs[i].node) else { continue };
             let g = cs.grid;
@@ -827,6 +1076,13 @@ impl<'a> Lay<'a> {
 
     #[inline(never)]
     pub(crate) fn grid(&mut self, node: NodeId, st: Style<'a>, x: i32, y: i32, w: i32, height: Option<i32>, min_h: i32) -> i32 {
+        if let Some(axis) = self.lanes_axis(node, st) {
+            // 1 段が使うスタックが多いので、入れ子は 2 段に数える
+            self.depth += 1;
+            let h = self.lanes(node, st, axis, [x, y, w], height, min_h);
+            self.depth -= 1;
+            return h;
+        }
         let items = self.flex_items(node, st);
         let abs_start = self.abs.len();
         self.flex_abs(node, x, y);
@@ -834,10 +1090,13 @@ impl<'a> Lay<'a> {
         let id = node.index() as u32;
         let sub = self.subs.get(&id).cloned().unwrap_or_default();
         let mut plan = self.grid_plan(st, &items, Some(w), height, &sub);
-        let rtl = st.text.direction == Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let xs = match &sub.0[0] {
             Some(from) => Axis { edges: from.edges.clone(), target: w },
-            None => self.grid_columns(st, &items, &mut plan, w),
+            None => {
+                let rows = known_rows(&sub, &plan);
+                self.grid_columns(st, &items, &mut plan, w, rows.as_ref())
+            }
         };
         let horizontal = |c: &GCell| {
             let (dx, cw) = xs.span(c.col, c.cs);
@@ -864,7 +1123,7 @@ impl<'a> Lay<'a> {
             for (i, c) in plan.cells.iter().enumerate() {
                 if !known {
                     let (left, cw) = horizontal(c);
-                    self.pass_tracks(&items[c.item], &plan, c, cw, [Some(&xs), None]);
+                    self.pass_tracks(st, &items[c.item], &plan, c, cw, [Some(&xs), None]);
                     let it = &items[c.item];
                     // 中身の変わっていない子は、前回測った高さを使う
                     let input = (it.el && simple).then(|| self.grid_input(st, it, left, y, cw, None)).and_then(|(cx, opt, _)| self.box_key(it.node, it.st, &cx, &opt));
@@ -880,46 +1139,17 @@ impl<'a> Lay<'a> {
                     }
                     self.naturals.insert(key(&items[c.item], cw), (heights[i], 0));
                 }
-                let h = heights[i].max(0);
-                let it = &items[c.item];
-                if let Some(rows) = self.sub_rows.remove(&(it.node.index() as u32)) {
-                    row_items.extend(rows.into_iter().map(|s| SzItem { start: s.start + c.row, ..s }));
-                    continue;
-                }
-                // 高さが割合の画像は、いくらでも縮む
-                let pct = |l: Len| matches!(l, Len::Percent(_) | Len::Calc(_));
-                let floor = matches!(it.st.size.min_height, Len::MinContent | Len::MaxContent | Len::FitContent);
-                let shrinks = it.el && !floor && (pct(it.st.size.height) || pct(it.st.size.max_height)) && self.replaced_kind(it.node).is_some();
-                let min = if shrinks { 0 } else { self.row_floor(it).map_or(h, |v| v.min(h)) };
-                row_items.push(SzItem { start: c.row, span: c.rs, min, smin: min, minc: min, maxc: h });
+                self.row_sizes(&items[c.item], c, heights[i].max(0), &mut row_items);
             }
         }
-        let ys = match &sub.0[1] {
-            Some(from) if !from.edges.is_empty() => Axis { edges: from.edges.clone(), target: height.unwrap_or(0).max(from.edges.last().map_or(0, |e| e.1)).max(min_h) },
-            Some(from) => {
-                // 測っているだけ。行の大きさは親が決める
-                let (head, tail) = self.sub_inset(st, 1, w);
-                let own = if st.flex.row_gap == Len::Normal { 0 } else { (plan.gy - from.gap) / 2 };
-                let mut sizes = row_items.clone();
-                sizes.push(SzItem { start: 0, span: plan.rows.len(), min: 0, smin: 0, minc: 0, maxc: 0 });
-                for s in &mut sizes {
-                    let add = if s.start == 0 { head } else { own } + if s.start + s.span == plan.rows.len() { tail } else { own };
-                    for v in [&mut s.min, &mut s.smin, &mut s.minc, &mut s.maxc] {
-                        *v = (*v + add).max(0);
-                    }
-                }
-                self.sub_rows.insert(id, sizes);
-                self.grid_rows(st, &mut plan, &row_items, height, min_h)
-            }
-            None => self.grid_rows(st, &mut plan, &row_items, height, min_h),
-        };
+        let ys = self.row_axis(node, st, sub.0[1].as_ref(), &mut plan, &row_items, height, min_h, w);
         drop(row_items);
         self.grids.insert(id, [&xs, &ys].map(|axis| axis.edges.iter().map(|e| e.1 - e.0).collect()));
         let redo = self.may_redo()
             && plan.cells.iter().zip(&heights).any(|(c, h)| {
                 let it = &items[c.item];
                 it.el
-                    && (self.is_sub(it, 1) || [it.st.size.height, it.st.size.min_height, it.st.size.max_height].iter().any(|l| matches!(l, Len::Percent(_) | Len::Calc(_)))
+                    && (self.wants_sub(it, 1) || self.wants_sub(it, 0) && self.axes_of(it.node, it.st) != self.styles.1 || [it.st.size.height, it.st.size.min_height, it.st.size.max_height].iter().any(|l| matches!(l, Len::Percent(_) | Len::Calc(_)))
                         || (stretch_y(st, it.st) && ys.span(c.row, c.rs).1 != *h))
             });
         // 測ったままの高さで置くか、領域の高さを渡すか
@@ -944,7 +1174,7 @@ impl<'a> Lay<'a> {
             let (out, to, origin) = if let Some(&(out, to)) = measured.get(i) {
                 (out, to, y)
             } else {
-                self.pass_tracks(it, &plan, c, cw, [Some(&xs), Some(&ys)]);
+                self.pass_tracks(st, it, &plan, c, cw, [Some(&xs), Some(&ys)]);
                 let out = self.grid_item(node, st, it, left, y + top, cw, if plain { None } else { Some(ch) });
                 (out, self.mark(), y + top)
             };
@@ -956,7 +1186,7 @@ impl<'a> Lay<'a> {
                     (true, true) => free.max(0) / 2,
                     (true, false) => free.max(0),
                     (false, true) => 0,
-                    _ => Self::grid_offset(st, it.st, free, false),
+                    _ => Self::grid_offset(st, it.st, free, false, false),
                 };
                 if plain && free > 0 && stretch_y(st, it.st) && self.replaced_kind(it.node).is_none() {
                     self.deco_child(it.node, &out, it.st, [out.x, out.y, out.w, out.h + free]);
@@ -966,7 +1196,21 @@ impl<'a> Lay<'a> {
             self.settle_lines(&out, 0, snap(dy));
         }
         self.grid_abs_areas(node, st, &plan, &xs, &ys, (x, y, w), abs_start..abs_end);
+        self.grid_reach(node, st, &xs, &ys, (x, y, w));
         ys.target
+    }
+
+    // スクロールする箱では、トラックの範囲まで送れる
+    #[inline(never)]
+    fn grid_reach(&mut self, node: NodeId, st: Style<'a>, xs: &Axis, ys: &Axis, (x, y, w): (i32, i32, i32)) {
+        let (ox, oy) = self.overflow(node, st);
+        if (crate::scroll::scrolls(ox) || crate::scroll::scrolls(oy))
+            && let (Some(i), Some(c), Some(r)) = (self.inc.as_deref_mut(), xs.edges.last(), ys.edges.last())
+        {
+            let (c0, c1) = (xs.edges[0].0, c.1);
+            let (x0, x1) = if crate::turn::rtl(&st.text) { (x + w - c1, x + w - c0) } else { (x + c0, x + c1) };
+            i.line([x0, y + ys.edges[0].0, x1, y + r.1].map(px_of));
+        }
     }
 }
 
@@ -979,12 +1223,38 @@ fn stretchy(a: Align) -> bool {
     matches!(a, Align::Auto | Align::Normal | Align::Stretch)
 }
 
+// 指定だけで決まる、行の端
+fn fixed_edges(plan: &GridPlan) -> Vec<(i32, i32)> {
+    let mut at = 0i32;
+    let edge = |b: &Band| {
+        let (size, gap) = if b.collapsed { (0, 0) } else { (band_size(b), plan.gy) };
+        let from = at;
+        at = cl(from.saturating_add(size).saturating_add(gap));
+        (from, from.saturating_add(size))
+    };
+    plan.rows.iter().map(edge).collect()
+}
+
+// 揃えの指定がないか stretch で、高さも決めていない
+fn fills_y(st: Style<'_>, s: Style<'_>) -> bool {
+    let align = if s.flex.align_self == Align::Auto { st.flex.align_items } else { s.flex.align_self };
+    s.size.height == Len::Auto && s.size.margin[0] != Len::Auto && s.size.margin[2] != Len::Auto && stretchy(align)
+}
+
 fn stretch_y(st: Style<'_>, s: Style<'_>) -> bool {
     let align = if s.flex.align_self == Align::Auto { st.flex.align_items } else { s.flex.align_self };
-    s.size.height == Len::Auto
-        && s.size.margin[0] != Len::Auto
-        && s.size.margin[2] != Len::Auto
-        && (align == Align::Stretch || (matches!(align, Align::Normal | Align::Auto) && s.boxs.aspect_ratio.ratio.is_none()))
+    fills_y(st, s) && (align == Align::Stretch || s.boxs.aspect_ratio.ratio.is_none())
+}
+
+// 列を決める前に、大きさの決まっている行。親から受け取ったものか、どれも上限が固定のもの
+fn known_rows(sub: &SubGrid, plan: &GridPlan) -> Option<Axis> {
+    let edges = match &sub.0[1] {
+        Some(from) => from.edges.clone(),
+        None if plan.stack.is_none() && plan.rows.iter().all(|b| b.collapsed || b.max_k == Sz::Fixed) => fixed_edges(plan),
+        None => return None,
+    };
+    let target = edges.last()?.1;
+    Some(Axis { edges, target })
 }
 
 struct Axis {
@@ -1062,7 +1332,7 @@ fn find_fr(tracks: &[(i32, i32)], mut leftover: i64) -> i64 {
 }
 
 // CSS Grid 2 §12.5 トラックサイズ決定アルゴリズム。結果は各トラックの base。
-fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stretch: bool) {
+fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stretch: bool, left: &core::cell::Cell<usize>) {
     let n = bands.len();
     for b in bands.iter_mut() {
         if b.collapsed {
@@ -1078,20 +1348,20 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
         live[i + 1] = live[i] + usize::from(!bands[i].collapsed);
     }
     let gaps = |s: usize, k: usize| i64::from(gap) * (live[s + k] - live[s]).saturating_sub(1) as i64;
-    let flex = |it: &SzItem, bands: &[Band]| bands[it.start..it.start + it.span].iter().any(|b| b.max_k == Sz::Fr);
-    let is_flex: Vec<bool> = items.iter().map(|it| flex(it, bands)).collect();
-    let mut spans: Vec<usize> = items.iter().zip(&is_flex).filter(|(_, f)| !**f).map(|(it, _)| it.span).collect();
-    spans.sort_unstable();
-    spans.dedup();
+    // またぐ数の少ない順に並べて、flex トラックをまたぐものを分ける
+    let mut items = lanes::spread_out(items, bands, left);
+    items.sort_by_key(|it| it.span);
+    let (flexed, items): (Vec<SzItem>, Vec<SzItem>) = items.into_iter().partition(|it| bands[it.start..it.start + it.span].iter().any(|b| b.max_k == Sz::Fr));
     let intrinsic_max = |b: &Band| matches!(b.max_k, Sz::Min | Sz::Max | Sz::Auto | Sz::Fit);
     // またぐ数の少ない子から順に、基準サイズ（pass 0）と成長限界（pass 1）を決める
-    for &sp in &spans {
+    for items in items.chunk_by(|a, b| a.span == b.span) {
         for pass in 0..2 {
             let mut planned = alloc::vec![0i64; n];
             let mut touched = alloc::vec![false; n];
-            for (it, _) in items.iter().zip(&is_flex).filter(|(it, f)| !**f && it.span == sp) {
+            for it in items {
                 let r = it.start..it.start + it.span;
-                let mut local = alloc::vec![0i64; n];
+                // またぐ範囲の始まりから数える
+                let mut local = alloc::vec![0i64; it.span];
                 let subs: &[(fn(&Band) -> bool, i32)] = if pass == 0 {
                     &[(Band::intrinsic_min, it.min), (|b| b.min_k == Sz::Min, it.minc), (|b| b.min_k == Sz::Max, it.maxc)]
                 } else {
@@ -1111,7 +1381,7 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     aff.iter().for_each(|&t| touched[t] = true);
                     let cur: i64 = r
                         .clone()
-                        .map(|t| i64::from(if pass == 0 { bands[t].base } else if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) + local[t])
+                        .map(|t| i64::from(if pass == 0 { bands[t].base } else if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) + local[t - it.start])
                         .sum();
                     let extra = i64::from(c) - cur - gaps(it.start, it.span);
                     if extra <= 0 {
@@ -1119,18 +1389,18 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     }
                     let cap: Vec<i64> = aff
                         .iter()
-                        .map(|&t| if pass == 0 { i64::from(bands[t].limit.min(LIM - 1)) - i64::from(bands[t].base) - local[t] } else if bands[t].max_k == Sz::Fit { i64::from(bands[t].max_len) - i64::from(if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) - local[t] } else if bands[t].limit >= LIM { i64::from(LIM) * 4 } else { 0 })
+                        .map(|&t| if pass == 0 { i64::from(bands[t].limit.min(LIM - 1)) - i64::from(bands[t].base) - local[t - it.start] } else if bands[t].max_k == Sz::Fit { i64::from(bands[t].max_len) - i64::from(if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) - local[t - it.start] } else if bands[t].limit >= LIM { i64::from(LIM) * 4 } else { 0 })
                         .map(|c| c.max(0))
                         .collect();
                     // 上限を超えて配るのは、上限が中身で決まるトラック（あれば）
                     let soft = pass == 0 && aff.iter().any(|&t| intrinsic_max(&bands[t]));
                     let hard: Vec<bool> = aff.iter().map(|&t| if pass == 1 { bands[t].max_k == Sz::Fit } else { soft && !intrinsic_max(&bands[t]) }).collect();
                     for (&t, d) in aff.iter().zip(spread(extra, &cap, &hard)) {
-                        local[t] += d;
+                        local[t - it.start] += d;
                     }
                 }
                 for t in r {
-                    planned[t] = planned[t].max(local[t]);
+                    planned[t] = planned[t].max(local[t - it.start]);
                 }
             }
             for (t, &p) in planned.iter().enumerate() {
@@ -1149,16 +1419,17 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
     }
     // flex トラックをまたぐ子は、flex トラックだけに配る
     let mut planned = alloc::vec![0i64; n];
-    for (it, _) in items.iter().zip(&is_flex).filter(|(_, f)| **f) {
+    for it in &flexed {
         let r = it.start..it.start + it.span;
-        let mut local = alloc::vec![0i64; n];
+        // またぐ範囲の始まりから数える
+                let mut local = alloc::vec![0i64; it.span];
         let subs: [(fn(&Band) -> bool, i32); 3] = [(Band::intrinsic_min, if it.span == 1 { it.min } else { it.smin }), (|b| b.min_k == Sz::Min, it.minc), (|b| b.min_k == Sz::Max, it.maxc)];
         for (pick, c) in subs {
             let aff: Vec<usize> = r.clone().filter(|&t| bands[t].max_k == Sz::Fr && pick(&bands[t])).collect();
             if aff.is_empty() {
                 continue;
             }
-            let cur: i64 = r.clone().map(|t| i64::from(bands[t].base) + local[t]).sum();
+            let cur: i64 = r.clone().map(|t| i64::from(bands[t].base) + local[t - it.start]).sum();
             let extra = i64::from(c) - cur - gaps(it.start, it.span);
             if extra > 0 {
                 // fr の比で配る（合計が 0 なら等分）
@@ -1166,13 +1437,13 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                 let mut left = extra;
                 for (k, &t) in aff.iter().enumerate() {
                     let d = if k + 1 == aff.len() { left } else if sum > 0 { extra * i64::from(bands[t].fr) / sum } else { extra / aff.len() as i64 };
-                    local[t] += d;
+                    local[t - it.start] += d;
                     left -= d;
                 }
             }
         }
         for t in r {
-            planned[t] = planned[t].max(local[t]);
+            planned[t] = planned[t].max(local[t - it.start]);
         }
     }
     for (b, &p) in bands.iter_mut().zip(&planned) {
@@ -1224,7 +1495,7 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     let b = &bands[t];
                     unit = unit.max(if b.fr > ONE_F { i64::from(b.base) * i64::from(ONE_F) / i64::from(b.fr) } else { i64::from(b.base) });
                 }
-                for (it, _) in items.iter().zip(&is_flex).filter(|(_, f)| **f) {
+                for it in &flexed {
                     let r = it.start..it.start + it.span;
                     let c = i64::from(if mode == Mode::Min { it.minc } else { it.maxc });
                     let fixed: i64 = r.clone().filter(|&t| !(bands[t].max_k == Sz::Fr && bands[t].fr > 0)).map(|t| i64::from(bands[t].base)).sum();

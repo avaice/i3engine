@@ -91,22 +91,32 @@ if (typeof DOMQuad === 'undefined') {
     return b;
   };
   const px = v => { const r = parseFloat(v); return Number.isFinite(r) ? r : 0; };
-  // 要素の箱の四角形（ビューポートの座標）
-  function boxQuad(el, box) {
-    if (el.getClientRects().length === 0) return null;
-    const r = el.getBoundingClientRect();
+  // 要素の箱の四角形（ビューポートの座標）。行や段で分かれた箱は、分かれたものごと
+  function boxQuads(el, box) {
+    const rects = Array.from(el.getClientRects());
+    if (rects.length === 0) return [];
     const cs = getComputedStyle(el);
     const g = n => px(cs.getPropertyValue(n));
-    let l = r.left, t = r.top, rt = r.right, b = r.bottom;
-    if (box === 'margin') { l -= g('margin-left'); t -= g('margin-top'); rt += g('margin-right'); b += g('margin-bottom'); }
-    else if (box !== 'border') {
-      l += g('border-left-width'); t += g('border-top-width'); rt -= g('border-right-width'); b -= g('border-bottom-width');
-      if (box === 'content') { l += g('padding-left'); t += g('padding-top'); rt -= g('padding-right'); b -= g('padding-bottom'); }
-    }
-    return DOMQuad.fromRect({ x: l, y: t, width: rt - l, height: b - t });
+    const last = rects.length - 1, mode = cs.writingMode, rtl = cs.direction === 'rtl';
+    // 最初と最後の断片にだけある端。行で分かれた箱は行の向き、段で分かれた箱は行の進む向き
+    const across = mode === 'horizontal-tb' ? ['top', 'bottom'] : mode === 'vertical-lr' || mode === 'sideways-lr' ? ['left', 'right'] : ['right', 'left'];
+    const along = mode === 'horizontal-tb' ? ['left', 'right'] : mode === 'sideways-lr' ? ['bottom', 'top'] : ['top', 'bottom'];
+    const [start, end] = cs.display !== 'inline' ? across : rtl ? along.reverse() : along;
+    return rects.map((r, i) => {
+      let l = r.left, t = r.top, rt = r.right, b = r.bottom;
+      // 分かれた所の端には、枠も余白もない
+      const side = (name, k) => (name !== start || i === 0) && (name !== end || i === last) ? k(name) : 0;
+      const grow = k => { l -= side('left', k); t -= side('top', k); rt += side('right', k); b += side('bottom', k); };
+      if (box === 'margin') grow(s => g('margin-' + s));
+      else if (box !== 'border') {
+        grow(s => -g('border-' + s + '-width'));
+        if (box === 'content') grow(s => -g('padding-' + s));
+      }
+      return DOMQuad.fromRect({ x: l, y: t, width: rt - l, height: b - t });
+    });
   }
   function nodeQuads(node, box) {
-    if (node.nodeType === 1) { const q = boxQuad(node, box); return q ? [q] : []; }
+    if (node.nodeType === 1) return boxQuads(node, box);
     if (node.nodeType === 3) {
       const r = document.createRange();
       r.selectNodeContents(node);

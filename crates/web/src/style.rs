@@ -568,6 +568,7 @@ enum Kind {
     ListStyle,
     TextDecoration,
     Transition,
+    GridLanes,
 }
 
 pub(crate) struct Sh {
@@ -624,6 +625,7 @@ static SHORTHANDS: &[Sh] = &[
     sh("text-wrap", Kind::TextWrap, &["text-wrap-mode", "text-wrap-style"]),
     sh("list-style", Kind::ListStyle, &["list-style-position", "list-style-image", "list-style-type"]),
     sh("text-decoration", Kind::TextDecoration, &["text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"]),
+    sh("grid-lanes", Kind::GridLanes, &["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-lanes-direction"]),
     sh(
         "transition",
         Kind::Transition,
@@ -633,6 +635,23 @@ static SHORTHANDS: &[Sh] = &[
 
 pub(crate) fn shorthand(name: &str) -> Option<&'static Sh> {
     SHORTHANDS.iter().find(|s| s.name == name)
+}
+
+// 1 行の領域を、1 つずつ別の行にする
+fn split_areas(v: &str) -> String {
+    if !v.starts_with(['"', '\'']) {
+        return s(v);
+    }
+    v.trim_matches(['"', '\'']).split_ascii_whitespace().map(|a| alloc::format!("\"{a}\"")).collect::<Vec<_>>().join(" ")
+}
+
+// 1 列の領域を 1 行にまとめる。2 列以上なら None
+fn merge_areas(v: &str) -> Option<String> {
+    if v == "none" {
+        return Some(s(v));
+    }
+    let rows: Vec<&str> = words(v).iter().map(|r| r.trim_matches(['"', '\''])).map(str::trim).collect();
+    (!rows.iter().any(|r| r.contains(char::is_whitespace))).then(|| alloc::format!("\"{}\"", rows.join(" ")))
 }
 
 // 2 つのキーワードを順不同で。省いた方は並びの先頭
@@ -789,6 +808,26 @@ fn expand(sh: &Sh, v: &str, quirks: bool) -> Exp {
             two(&all, &["collapse", "preserve", "preserve-breaks", "preserve-spaces", "break-spaces"], &["wrap", "nowrap"])
         }
         Kind::TextWrap => two(&all, &["wrap", "nowrap"], &["auto", "balance", "stable", "pretty"]),
+        Kind::GridLanes => {
+            let (mut areas, mut tracks, mut direction) = (Vec::new(), Vec::new(), Vec::new());
+            for &t in &all {
+                if t.starts_with(['"', '\'']) {
+                    areas.push(t);
+                } else if kw(t, &["normal", "row", "column", "fill-reverse", "track-reverse"]) {
+                    direction.push(t);
+                } else {
+                    tracks.push(t);
+                }
+            }
+            let none = |v: Vec<&str>| if v.is_empty() { s("none") } else { v.join(" ") };
+            let (areas, tracks) = (none(areas), none(tracks));
+            let direction = if direction.is_empty() { s("column") } else { direction.join(" ").to_ascii_lowercase() };
+            Some(if direction.starts_with("row") {
+                alloc::vec![tracks, s("none"), split_areas(&areas), direction]
+            } else {
+                alloc::vec![s("none"), tracks, areas, direction]
+            })
+        }
         Kind::FlexFlow => {
             let (mut d, mut w) = (None, None);
             for t in &all {
@@ -1138,6 +1177,15 @@ fn collapse(sh: &Sh, v: &[&str]) -> Option<String> {
             if o.is_empty() { s("wrap") } else { o }
         }
         Kind::FlexFlow => alloc::format!("{} {}", v[0], v[1]),
+        Kind::GridLanes => {
+            let rows = v[3].starts_with("row") || v[3] == "normal" && v[1] == "none" && v[0] != "none";
+            let areas = if rows { merge_areas(v[2])? } else { s(v[2]) };
+            // 列の向きでは、1 行の領域しか書けない
+            if !rows && words(&areas).len() > 1 {
+                return None;
+            }
+            join_skip(&[(&areas, "none"), (v[if rows { 0 } else { 1 }], "none"), (v[3], "")])
+        }
         Kind::Side => {
             let o = join_skip(&[(v[0], "medium"), (v[1], "none"), (v[2], "currentcolor")]);
             if o.is_empty() { s("none") } else { o }
