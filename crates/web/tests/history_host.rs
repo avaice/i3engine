@@ -26,7 +26,13 @@ const SCRIPT: &str = "addEventListener('popstate', (e) => console.log('pop', JSO
 addEventListener('hashchange', (e) => console.log('hash', e.oldURL, e.newURL));
 console.log(history.length, JSON.stringify(history.state), history.scrollRestoration);";
 
+// エンジンは1つのスレッドで動かす前提なので、1つのテストにまとめる
 #[test]
+fn history_host() {
+    history();
+    indicated();
+}
+
 fn history() {
     let (out, steps) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
     let open = |vm: &mut i3engine_js::Vm| web::Page::new(vm, engine::parse(b"<body>"), Box::new(Cap { out: out.clone(), steps: steps.clone() }));
@@ -77,7 +83,6 @@ fn history() {
 }
 
 // 移動の行き先: 解析中は履歴で変えた URL に従い、その後は # の移動でだけ変わる
-#[test]
 fn indicated() {
     let cap = Cap { out: Default::default(), steps: Default::default() };
     let mut vm = i3engine_js::Vm::new(64 << 20);
