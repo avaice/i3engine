@@ -40,7 +40,7 @@ pub use scroll::{Scroller, Shifts};
 pub use svg_inline::{is_drawing, svg_markup};
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -264,6 +264,8 @@ pub(crate) struct BoxOut {
     /// 背景と枠線の項目（from.e から並ぶ）。下 8 bit が項目の印、上が背景と枠線の間に入れた背景画像の数
     pub deco: u32,
     pub bw: [i32; 4],
+    /// flex と grid の子のうち、記録を持たないもの（無名の項目と擬似要素）の行の範囲（画素）。`Lay::item_box` が入れる
+    pub lines: [i32; 4],
 }
 
 /// Grid の子の絶対配置。内容領域の大きさと、線で決まった領域の（左, 右）（上, 下）。None は包含ブロックの縁
@@ -432,6 +434,8 @@ pub(crate) struct Lay<'a> {
     pub(crate) families: Vec<(u32, u16)>,
     /// 中身から決まる幅（最小, 最大）の覚え。枠まで含む
     pub memo: Vec<(i32, i32)>,
+    /// 大きさがまだ分からない画像と、それを使う要素（`Layouter::image_ready` で並べ直す）
+    pub waiting: BTreeSet<(u64, u32)>,
     pub abs: Vec<AbsItem>,
     /// 位置指定した行内の要素が包含ブロックになる、絶対配置の箱
     pub(crate) inline_cbs: Vec<InlineCb>,
@@ -455,6 +459,8 @@ pub(crate) struct Lay<'a> {
     pub canvas_at: u32,
     /// flex・grid の子の、本来の高さ（と行の頭からの基線）。並べ直しが入れ子でも、測るのは条件ごとに 1 度で済む
     pub naturals: BTreeMap<NatKey, (i32, i32)>,
+    /// 前回までに測った、flex と grid の子の本来の大きさ（差分レイアウトのとき）
+    pub kept: BTreeMap<(u32, u8), incr::Kept>,
     /// subgrid に渡す、親の格子のトラック
     pub subs: BTreeMap<u32, flex::SubGrid>,
     /// 行が subgrid の箱を測ったときの、中の子が行に寄与する高さ
@@ -1037,6 +1043,7 @@ impl<'a> Lay<'a> {
             fonts: Vec::new(),
             families: Vec::new(),
             memo: Vec::new(),
+            waiting: BTreeSet::new(),
             abs: Vec::new(),
             floats: Vec::new(),
             float_base: 0,
@@ -1049,6 +1056,7 @@ impl<'a> Lay<'a> {
             offsets: BTreeMap::new(),
             canvas_at: NONE,
             naturals: BTreeMap::new(),
+            kept: BTreeMap::new(),
             subs: BTreeMap::new(),
             sub_rows: BTreeMap::new(),
             grids: BTreeMap::new(),

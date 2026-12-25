@@ -484,6 +484,78 @@ fn incremental_matches_full_on_random_mutations() {
     eprintln!("差分 {inc} 回、全体 {full} 回。写した箱 {reused}、並べた箱 {laid}");
 }
 
+// 画像が後から読める。どれも同じ字で並べる
+struct Arriving(Vec<&'static str>);
+
+impl Measure for Arriving {
+    fn metrics(&mut self, f: FontSpec) -> FontMetrics {
+        Fixed.metrics(f)
+    }
+
+    fn advance(&mut self, f: FontSpec, c: char) -> i32 {
+        Fixed.advance(f, c)
+    }
+
+    fn image_size(&mut self, src: &str) -> Option<(u32, u32)> {
+        self.0.contains(&src).then_some((20 + src.as_bytes()[0] as u32 % 5 * 9, 70))
+    }
+}
+
+#[test]
+fn arriving_images_match_full_layout() {
+    const IMAGES: [&str; 4] = ["a.png", "b.png", "c.png", "d.png"];
+    let uses = [
+        "background-image: url(d.png)",
+        "border: 6px solid; border-image: url(d.png) 5",
+        "display: list-item; margin-left: 30px; list-style-image: url(d.png)",
+        "mask-image: url(d.png)",
+        "background: url(d.png) 0 0 / auto 9px",
+        "width: min-content",
+        "display: grid; grid-template-columns: auto auto",
+        "display: inline-flex",
+    ];
+    let rounds = if cfg!(debug_assertions) { 100 } else { 1500 };
+    for seed in 0..rounds {
+        let mut r = Rng((seed + 77u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let html = random_html(&mut r);
+        let mut css = random_css(&mut r);
+        for i in 1..=8 {
+            if r.chance(40) {
+                css.push_str(&format!(".c{i} {{ {} }}\n.c{i}::after {{ content: {} }}\n", r.pick(&uses), r.pick(&["url(d.png)", "none"])));
+            }
+        }
+        let mut d = engine::parse(html.as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(&css, Origin::Author, None);
+        let cascade = sheets.cascade(&Env { width: VP.width as u32, height: VP.height as u32, scale: VP.scale as u32, ..Env::default() });
+        let states = States::default();
+        let mut styles = cascade.compute_live(&d, &states);
+        let mut lay = Layouter::new();
+        let mut images = Arriving(Vec::new());
+        lay.layout(&d, &styles, VP, &mut images);
+        let mut left = IMAGES.to_vec();
+        let mut log = Vec::new();
+        while !left.is_empty() {
+            // 間に文書も変える
+            if r.chance(50) {
+                mutate(&mut r, &mut d, &mut log);
+                let ch = d.take_changes();
+                let up = cascade.update(&mut styles, &d, &states, &ch);
+                lay.update(&d, &styles, VP, &mut images, &ch, &up);
+            }
+            let src = left.swap_remove(r.below(left.len()));
+            images.0.push(src);
+            lay.image_ready(src);
+            let got = lay.layout(&d, &styles, VP, &mut images).clone();
+            assert!(!lay.stats().full);
+            let want = layout::layout(&d, &styles, VP, &mut images);
+            if let Err(e) = same(&got, &want) {
+                panic!("seed {seed} {src}: {e}\nhtml: {html}\ncss: {css}\nlog: {log:#?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn rect_of_boxes() {
     let html = "<html><body><div id=a style=\"margin: 10px; height: 20px; width: 30px\"></div>\
@@ -504,4 +576,88 @@ fn rect_of_boxes() {
     assert_eq!((c[0].x, c[0].w > 0, c[0].h > 0), (0, true, true));
     assert_eq!(lay.bounds(&d, id("c")), Some(c[0]));
     assert_eq!(lay.element_at(&d, &styles, c[0].x, c[0].y + 8), Some(id("c")));
+}
+
+// 1 つの要素だけを並べ直しても、全体を並べたものと同じ
+fn remarked(html: &str, css: &str) {
+    let d = engine::parse(html.as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(css, Origin::Author, None);
+    let cascade = sheets.cascade(&Env { width: VP.width as u32, height: VP.height as u32, scale: VP.scale as u32, ..Env::default() });
+    let styles = cascade.compute_live(&d, &States::default());
+    let want = layout::layout(&d, &styles, VP, &mut Fixed);
+    for n in elements(&d) {
+        let mut lay = Layouter::new();
+        lay.layout(&d, &styles, VP, &mut Fixed);
+        lay.mark(n);
+        if let Err(e) = same(lay.layout(&d, &styles, VP, &mut Fixed), &want) {
+            panic!("{n:?}: {e}");
+        }
+    }
+}
+
+// 割合の高さがある箱を写しても、表のセルは高さが決まってから並べ直す
+#[test]
+fn percent_height_in_cells() {
+    remarked(
+        "<!doctype html><html><head></head><body><ol class='c2 c3' start=5><div class=c3 align=center><ol class='c2 c5'><p></p></ol>\
+         <button class=c4></button></div></ol><b class='c2 c5'><center class=c8><b class=c3>long-word-here </b>\
+         <div class=c1>日本語の文    hello </div></center></b></body></html>",
+        "p { height: 50%; margin: 10px 0 } .c2 { display: table-cell }",
+    );
+}
+
+// 段で分けたマスクは、段ごとに層の数が変わる
+#[test]
+fn masks_in_columns() {
+    remarked(
+        "<!doctype html><div class='c m'><li><legend class='i m'></legend></li></div>",
+        ".c { column-count: 2; column-fill: auto; height: 60px } .i::after, .c::after { content: url(c.png) }\
+         .m { mask-image: linear-gradient(red, transparent), url(a.png); mask-size: 20px 10px; height: 30px;\
+         display: list-item; margin-left: 30px; list-style-image: url(c.png) }",
+    );
+}
+
+// スタイルシートの増減も、変わった要素だけを並べ直して、全体を並べたものと同じ
+#[test]
+fn stylesheet_changes_match_full_layout() {
+    let rounds = if cfg!(debug_assertions) { 100 } else { 1000 };
+    for seed in 0..rounds {
+        let mut r = Rng((seed + 991u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let d = engine::parse(random_html(&mut r).as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(&random_css(&mut r), Origin::Author, None);
+        let env = Env { width: VP.width as u32, height: VP.height as u32, scale: VP.scale as u32, ..Env::default() };
+        let states = States::default();
+        let mut styles = sheets.cascade(&env).compute_live(&d, &states);
+        let mut lay = Layouter::new();
+        lay.layout(&d, &styles, VP, &mut Fixed);
+        let mut added = Vec::new();
+        for _ in 0..6 {
+            if added.is_empty() || r.chance(60) {
+                added.push(sheets.add(&random_css(&mut r), Origin::Author, None));
+            } else {
+                sheets.remove(added.swap_remove(r.below(added.len())));
+            }
+            let ch = engine::Changes { sheets: true, ..Default::default() };
+            let up = sheets.cascade(&env).update(&mut styles, &d, &states, &ch);
+            assert!(!up.damage_all);
+            let got = lay.update(&d, &styles, VP, &mut Fixed, &ch, &up).clone();
+            if let Err(e) = same(&got, &layout::layout(&d, &styles, VP, &mut Fixed)) {
+                panic!("seed {seed}: {e}");
+            }
+        }
+    }
+}
+
+// 無名の項目からはみ出した行も、動かした後の場所でページの高さに数える
+#[test]
+fn overflowing_text_in_grid() {
+    let d = engine::parse("<!doctype html><section><p></p>text text text text text text text text text text text text</section>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { margin: 0 } section { display: grid; height: 10px; width: 90px; opacity: 0 } p { height: 100px; margin: 0 }", Origin::Author, None);
+    let styles = sheets.compute(&d, &Env { width: 400, height: 300, ..Env::default() }, &States::default());
+    let mut lay = Layouter::new();
+    let height = lay.layout(&d, &styles, VP, &mut Fixed).height;
+    assert!(height > 130, "{height}");
 }

@@ -929,6 +929,9 @@ impl<'a> Cascade<'a> {
         let prev_pseudo = core::mem::take(&mut old.pseudo);
         old.node_style = alloc::vec![NONE; doc.len()];
         old.stats = Stats::default();
+        if changes.sheets && let Some(m) = &mut old.motions {
+            m.refresh();
+        }
         let mut c = Computer::with_styles(self, doc, old);
         c.explicit = prev_live.explicit;
         c.log_has();

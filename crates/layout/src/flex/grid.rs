@@ -679,8 +679,24 @@ impl<'a> Lay<'a> {
     #[inline(never)]
     fn grid_item(&mut self, node: NodeId, st: Style<'a>, it: &FItem<'a>, x: i32, y: i32, w: i32, h: Option<i32>) -> BoxOut {
         if !it.el {
-            return self.anon_box(node, it.node, it.st, x, y, w);
+            return self.item_box(|s| s.anon_box(node, it.node, it.st, x, y, w));
         }
+        let s = it.st;
+        let (cx, opt, mx) = self.grid_input(st, it, x, y, w, h);
+        let mut out = self.item_box(|l| l.layout_box(it.node, s, &cx, &opt));
+        if !opt.auto_margin {
+            let dx = snap(Self::grid_offset(st, s, w - out.w - mx, true));
+            self.shift(out.from, self.mark(), dx, 0);
+            out.x += dx;
+            if out.lines != crate::incr::NO_OVER {
+                (out.lines[0], out.lines[2]) = (out.lines[0] + px_of(dx), out.lines[2] + px_of(dx));
+            }
+        }
+        out
+    }
+
+    // 子を並べるときの入力と、左右の余白の合計
+    fn grid_input(&self, st: Style<'a>, it: &FItem<'a>, x: i32, y: i32, w: i32, h: Option<i32>) -> (Ctx, BoxOpt, i32) {
         let s = it.st;
         let m = s.size.margin;
         let margin = |i| self.len(m[i], w).unwrap_or(0);
@@ -712,13 +728,7 @@ impl<'a> Lay<'a> {
                 opt.force_h = (h - my).max(0);
             }
         }
-        let mut out = self.layout_box(it.node, s, &cx, &opt);
-        if !opt.auto_margin {
-            let dx = snap(Self::grid_offset(st, s, w - out.w - mx, true));
-            self.shift(out.from, self.mark(), dx, 0);
-            out.x += dx;
-        }
-        out
+        (cx, opt, mx)
     }
 
     // subgrid の子を並べる前に、トラックを渡す
@@ -837,6 +847,7 @@ impl<'a> Lay<'a> {
         let mut measured = Vec::new();
         let mut row_items = Vec::new();
         let mut heights = Vec::new();
+        let mut partly = false;
         let key = |it: &FItem<'a>, cw: i32| (it.node.index() as u32, if it.el { 2 } else { 6 }, cw, w, UNSET);
         // 行の大きさが中身で決まるなら、子を一度並べて測る。
         let natural = |t: &Band| !t.collapsed && (t.min_k != Sz::Fixed || matches!(t.max_k, Sz::Auto | Sz::Min | Sz::Max | Sz::Fit) || (height.is_none() && t.max_k == Sz::Fr));
@@ -849,13 +860,24 @@ impl<'a> Lay<'a> {
                 heights.clear();
             }
             let known = !heights.is_empty();
+            let simple = !sub_rows && sub.0[1].is_none();
             for (i, c) in plan.cells.iter().enumerate() {
                 if !known {
                     let (left, cw) = horizontal(c);
                     self.pass_tracks(&items[c.item], &plan, c, cw, [Some(&xs), None]);
-                    let out = self.grid_item(node, st, &items[c.item], left, y, cw, None);
-                    measured.push((out, self.mark()));
-                    heights.push(out.y - y + out.h + out.mb.value());
+                    let it = &items[c.item];
+                    // 中身の変わっていない子は、前回測った高さを使う
+                    let input = (it.el && simple).then(|| self.grid_input(st, it, left, y, cw, None)).and_then(|(cx, opt, _)| self.box_key(it.node, it.st, &cx, &opt));
+                    if let Some(kept) = self.kept(it.node, 2, input, y) {
+                        partly = true;
+                        heights.push(kept.0);
+                    } else {
+                        let pct = self.pct_miss.replace(false);
+                        let out = self.grid_item(node, st, it, left, y, cw, None);
+                        measured.push((out, self.mark()));
+                        heights.push(out.y - y + out.h + out.mb.value());
+                        self.keep(it.node, 2, input, y, (heights[i], 0), pct);
+                    }
                     self.naturals.insert(key(&items[c.item], cw), (heights[i], 0));
                 }
                 let h = heights[i].max(0);
@@ -902,9 +924,17 @@ impl<'a> Lay<'a> {
             });
         // 測ったままの高さで置くか、領域の高さを渡すか
         let plain = !heights.is_empty() && !redo;
-        if redo && !measured.is_empty() {
+        if (redo || partly) && !measured.is_empty() {
             self.rewind(&start);
             measured.clear();
+        }
+        if partly && !redo {
+            // 測っただけで済むなら、そのとおりに並べる
+            for c in &plan.cells {
+                let (left, cw) = horizontal(c);
+                let out = self.grid_item(node, st, &items[c.item], left, y, cw, None);
+                measured.push((out, self.mark()));
+            }
         }
         self.release(start);
         for (i, c) in plan.cells.iter().enumerate() {
@@ -933,6 +963,7 @@ impl<'a> Lay<'a> {
                 }
             }
             self.shift(out.from, to, 0, snap(dy));
+            self.settle_lines(&out, 0, snap(dy));
         }
         self.grid_abs_areas(node, st, &plan, &xs, &ys, (x, y, w), abs_start..abs_end);
         ys.target
