@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<script>
+const readAll = async (s) => { const r = s.getReader(); let n = 0; for (;;) { const x = await r.read(); if (x.done) return n; n += x.value.length; } };
+const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('pending'), ms))]);
+(async () => {
+  const get = async () => { const a = await fetch('/stream'); return [a, a.clone()]; };
+  let [a, b] = await get();
+  console.log('both', await readAll(a.body), await readAll(b.body));
+
+  [a, b] = await get();
+  let c = a.body.cancel('x');
+  console.log('cancel original', a.bodyUsed, b.bodyUsed, await within(c, 0), await readAll(b.body), await c);
+
+  [a, b] = await get();
+  c = b.body.cancel('x');
+  console.log('cancel clone', await within(c, 0), (await a.text()).length, await c);
+
+  [a, b] = await get();
+  const second = b.clone();
+  a.body.cancel(); b.body.cancel();
+  console.log('clone of clone', (await second.text()).length);
+
+  [a, b] = await get();
+  console.log('cancel both', await within(Promise.all([a.body.cancel(), b.body.cancel()]).then(() => 'resolved'), 0));
+
+  [a, b] = await get();
+  const rd = a.body.getReader(); await rd.read(); rd.cancel();
+  console.log('read then cancel', (await b.text()).length);
+
+  a = await fetch('/stream'); a.body; b = a.clone();
+  a.body.cancel();
+  console.log('clone after body', (await b.text()).length);
+
+  // tee
+  let why;
+  const src = () => new ReadableStream({ start(c) { this.n = 0; }, pull(c) { c.enqueue(this.n++); if (this.n === 3) c.close(); }, cancel(r) { why = r; } });
+  let [x, y] = src().tee();
+  c = x.cancel('one');
+  const got = []; for await (const v of y) got.push(v);
+  console.log('tee', why, got.join(), await c);
+  [x, y] = src().tee();
+  c = [x.cancel('one'), y.cancel('two')];
+  await Promise.all(c);
+  console.log('tee both', JSON.stringify(why));
+  const e = new Error('boom');
+  [x, y] = new ReadableStream({ pull(c) { c.error(e); } }).tee();
+  c = await Promise.allSettled([x.getReader().read(), y.getReader().read()]);
+  console.log('tee error', c.map((r) => r.reason === e).join());
+
+  // 枝ごとに別の中身
+  const u8 = new Uint8Array([1, 2]);
+  a = new Response(new ReadableStream({ start(c) { c.enqueue(u8); c.close(); } })); b = a.clone();
+  const [v1, v2] = [(await a.body.getReader().read()).value, (await b.body.getReader().read()).value];
+  console.log('chunks', v1 === u8, v2 !== u8, v2.join());
+})().catch((e) => console.log('ERR', e.stack));
+</script>

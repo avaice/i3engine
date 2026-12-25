@@ -265,9 +265,10 @@
   stub('focus', function focus() {});
   stub('blur', function blur() {});
   stub('print', function print() {});
-  stub('alert', function alert() {});
-  stub('confirm', function confirm() { return false; });
-  stub('prompt', function prompt() { return null; });
+  // alert() と alert(undefined) は違う
+  stub('alert', function alert() { N.alert(arguments.length === 0 ? '' : arguments[0]); });
+  stub('confirm', function confirm(message = '') { return N.confirm(message); });
+  stub('prompt', function prompt(message = '', defaultValue = '') { return N.prompt(message, defaultValue); });
   stub('stop', function stop() {});
   if (!('name' in gl)) gl.name = '';
   if (!('opener' in gl)) gl.opener = null;

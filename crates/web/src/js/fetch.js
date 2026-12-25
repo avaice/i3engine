@@ -209,7 +209,7 @@ function multipart(fd) {
 
 // ---- Body ----
 const kB = Symbol('body');
-function newBody(u8) { return { chunks: u8 && u8.length ? [u8] : [], done: true, err: undefined, waiters: [], stream: null, ctl: null, used: false, clones: null, onCancel: null, len: 0, sink: null, fill: 0 }; }
+function newBody(u8) { return { chunks: u8 && u8.length ? [u8] : [], done: true, err: undefined, waiters: [], stream: null, ctl: null, used: false, clones: null, root: null, canceled: false, cancelDone: null, onCancel: null, len: 0, sink: null, fill: 0 }; }
 function newStreamingBody() { const b = newBody(null); b.done = false; return b; }
 // 本文を最初から 1 つの Uint8Array に入れる上限（Content-Length がこれより大きければ塊のまま持つ）
 const BODY_PREALLOC = 64 << 20;
@@ -223,7 +223,7 @@ function bodyPush(b, u8) {
     }
     b.sink.set(u8, b.fill);
     b.fill += u8.length;
-  } else b.chunks.push(u8);
+  } else if (!b.canceled) b.chunks.push(u8);
   if (b.clones) for (const c of b.clones) bodyPush(c, u8);
 }
 // 全部を読む人が決まったら、Content-Length の大きさの入れ物に直接ためる
@@ -245,6 +245,18 @@ function bodyDone(b) {
   const w = b.waiters; b.waiters = [];
   for (const f of w) f();
   if (b.clones) for (const c of b.clones) bodyDone(c);
+  if (b.cancelDone) b.cancelDone.res();
+}
+// clone() で分けた本文は、全部が取り消されたときに通信を止める
+function bodyCancel(b, reason) {
+  b.ctl = null; b.canceled = true;
+  const root = b.root || b;
+  if (!root.cancelDone) root.cancelDone = defer();
+  if (root.canceled && (!root.clones || root.clones.every((c) => c.canceled))) {
+    if (root.onCancel) root.onCancel(reason);
+    root.cancelDone.res();
+  } else if (b.done) root.cancelDone.res();
+  return root.cancelDone.p;
 }
 function bodyFail(b, e) {
   if (b.done) return;
@@ -253,6 +265,7 @@ function bodyFail(b, e) {
   const w = b.waiters; b.waiters = [];
   for (const f of w) f();
   if (b.clones) for (const c of b.clones) bodyFail(c, e);
+  if (b.cancelDone) b.cancelDone.res();
 }
 function bodyStream(b) {
   if (!b.stream) {
@@ -268,7 +281,7 @@ function bodyStream(b) {
         b.chunks = [];
         if (b.err !== undefined) c.error(b.err); else if (b.done) c.close(); else b.ctl = c;
       },
-      cancel(reason) { b.ctl = null; if (b.onCancel) b.onCancel(reason); },
+      cancel(reason) { return bodyCancel(b, reason); },
     });
   }
   return b.stream;
@@ -334,7 +347,7 @@ function cloneBody(b) {
   if (!b) return null;
   if (bodyUsed(b) || b.stream) {
     if (b.stream && !bodyUsed(b) && !b.stream.locked) {
-      const [a, c] = b.stream.tee();
+      const [a, c] = teeStream(b.stream, true);
       b.stream = a;
       const n = newBody(null); n.done = false; n.stream = c;
       return n;
@@ -343,7 +356,7 @@ function cloneBody(b) {
   }
   const n = newBody(null);
   n.chunks = b.chunks.slice(); n.done = b.done; n.err = b.err;
-  if (!b.done) (b.clones || (b.clones = [])).push(n);
+  if (!b.done) { n.root = b.root || b; (n.root.clones || (n.root.clones = [])).push(n); }
   return n;
 }
 

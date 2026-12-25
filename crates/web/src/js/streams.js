@@ -210,6 +210,44 @@ function cancelStream(s, reason) {
   try { r = s.src.cancel ? s.src.cancel(reason) : undefined; } catch (e) { return Promise.reject(e); }
   return Promise.resolve(r).then(() => undefined);
 }
+// ReadableStreamDefaultTee。元を取り消すのは、両方の枝が取り消されたとき
+function teeStream(stream, cloneForBranch2) {
+  const r = new ReadableStreamDefaultReader(stream);
+  const canceled = [false, false], reasons = [undefined, undefined], ctl = [];
+  const cancelDone = defer();
+  let reading = false, readAgain = false;
+  const each = (f) => { for (let i = 0; i < 2; i++) if (!canceled[i]) f(ctl[i], i); };
+  const settle = () => { if (!canceled[0] || !canceled[1]) cancelDone.res(); };
+  const pull = () => {
+    if (reading) { readAgain = true; return; }
+    reading = true;
+    r.read().then((x) => {
+      reading = false;
+      if (x.done) { each((c) => c.close()); settle(); return; }
+      let v2 = x.value;
+      if (cloneForBranch2 && !canceled[1]) {
+        try { v2 = cloneT(x.value, undefined, "clone' on 'Response"); } catch (e) { each((c) => c.error(e)); cancelDone.res(r.cancel(e)); return; }
+      }
+      readAgain = false;
+      reading = true;
+      each((c, i) => c.enqueue(i ? v2 : x.value));
+      reading = false;
+      if (readAgain) pull();
+    }, () => { reading = false; });
+  };
+  const branch = (i) => new ReadableStream({
+    start(c) { ctl[i] = c; },
+    pull,
+    cancel(reason) {
+      canceled[i] = true; reasons[i] = reason;
+      if (canceled[1 - i]) cancelDone.res(r.cancel(reasons));
+      return cancelDone.p;
+    },
+  });
+  const branches = [branch(0), branch(1)];
+  r.closed.catch((e) => { each((c) => c.error(e)); settle(); });
+  return branches;
+}
 class ReadableStream {
   constructor(src = undefined, strategy = undefined) {
     if (src === null) src = {};
@@ -233,22 +271,7 @@ class ReadableStream {
     if (s.reader) return Promise.reject(new TypeError("Failed to execute 'cancel' on 'ReadableStream': Cannot cancel a locked stream"));
     return cancelStream(s, reason);
   }
-  tee() {
-    const r = this.getReader();
-    let c1, c2, done = false;
-    const mk = (set) => new ReadableStream({
-      start(c) { set(c); },
-      pull() {
-        return r.read().then((x) => {
-          if (x.done) { if (!done) { done = true; try { c1.close(); } catch (e) {} try { c2.close(); } catch (e) {} } return; }
-          try { c1.enqueue(x.value); } catch (e) {}
-          try { c2.enqueue(x.value); } catch (e) {}
-        }, (e) => { try { c1.error(e); } catch (_) {} try { c2.error(e); } catch (_) {} });
-      },
-      cancel(reason) { return r.cancel(reason); },
-    });
-    return [mk((c) => { c1 = c; }), mk((c) => { c2 = c; })];
-  }
+  tee() { return teeStream(this, false); }
   values(options = undefined) {
     const r = this.getReader();
     const preventCancel = !!(options && options.preventCancel);

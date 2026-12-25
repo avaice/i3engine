@@ -48,6 +48,7 @@ pub mod net;
 pub mod script;
 pub mod security;
 mod jscache;
+mod prompts;
 mod prelude;
 pub mod shadow;
 pub mod storage;
@@ -112,6 +113,17 @@ pub trait Embedder {
     fn history_update(&mut self, _url: &str, _kind: u8) {}
     /// history.back/forward/go で、この文書の外の履歴へ動く
     fn history_go(&mut self, _delta: i32) {}
+
+    // ---- ダイアログ（利用者が答えるまで戻らない。その間、ページは止まる。呼び出しの中で Page と Vm にさわらないこと） ----
+    fn alert(&mut self, _message: &str) {}
+    /// OK なら true
+    fn confirm(&mut self, _message: &str) -> bool {
+        false
+    }
+    /// 入力した字。取り消したら None
+    fn prompt(&mut self, _message: &str, _default: &str) -> Option<alloc::string::String> {
+        None
+    }
 
     // ---- iframe ----
     /// iframe の中を出せるか
