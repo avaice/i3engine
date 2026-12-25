@@ -307,10 +307,8 @@ pub(crate) fn init(vm: &mut Vm) {
 impl crate::Page {
     /// localStorage と sessionStorage を空にする（利用者がサイトのデータを消したとき。アプリには書き戻さない）
     pub fn clear_storage(vm: &mut Vm) {
-        let st = &mut page(vm).storage;
-        for a in 0..2 {
-            st.items[a].clear();
-            (st.loaded[a], st.dirty[a], st.size[a]) = (true, false, Some(0));
+        for area in page(vm).storage.areas.iter().flatten() {
+            *area.borrow_mut() = Area::default();
         }
     }
 
