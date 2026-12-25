@@ -6,6 +6,7 @@ use alloc::string::String;
 use engine::css::{BoxSizing, Display, Pseudo, Style, Visibility};
 use engine::{Namespace, NodeId, NodeKind, names};
 
+use crate::incr::image_key;
 use crate::inline::Flow;
 use crate::*;
 
@@ -173,8 +174,12 @@ impl<'a> Lay<'a> {
         if src.is_empty() {
             return None;
         }
+        let known = self.m.image_intrinsic(src);
+        if known.is_none() {
+            self.waits(node, src);
+        }
         let pick = self.doc.image_pick(node);
-        let i = match self.m.image_intrinsic(src) {
+        let i = match known {
             Some(i) => i,
             // 描く画素はまだなくても、大きさは分かっている
             None => pick.and_then(|p| p.natural).map(|(w, h)| crate::Intrinsic { width: Some(w), height: Some(h), ratio: Some((w, h)) })?,
@@ -214,7 +219,7 @@ impl<'a> Lay<'a> {
             }
             names::OBJECT | names::EMBED => {
                 let src = self.object_src(node)?;
-                let size = self.m.image_size(src)?;
+                let size = self.sized(node, src)?;
                 Some(self.pixels(node, size))
             }
             names::VIDEO => match self.m.image_size(&live_image(node)) {
@@ -240,8 +245,21 @@ impl<'a> Lay<'a> {
 
     fn poster_size(&mut self, node: NodeId) -> Option<(i32, i32)> {
         let src = self.doc.attr(node, names::POSTER)?.trim();
-        let size = self.m.image_size(src)?;
+        let size = self.sized(node, src)?;
         Some(self.pixels(node, size))
+    }
+
+    // node が使う画像の大きさ。まだ読めていなければ、読めたときに並べ直す
+    fn sized(&mut self, node: NodeId, src: &str) -> Option<(u32, u32)> {
+        let size = self.m.image_size(src);
+        if size.is_none() {
+            self.waits(node, src);
+        }
+        size
+    }
+
+    fn waits(&mut self, node: NodeId, src: &str) {
+        self.waiting.insert((image_key(src), crate::tree::host_of(node.index() as u32)));
     }
 
     fn pixels(&self, node: NodeId, (w, h): (u32, u32)) -> (i32, i32) {

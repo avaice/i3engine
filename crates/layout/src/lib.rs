@@ -40,7 +40,7 @@ pub use scroll::{Scroller, Shifts};
 pub use svg_inline::{is_drawing, svg_markup};
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -432,6 +432,8 @@ pub(crate) struct Lay<'a> {
     pub(crate) families: Vec<(u32, u16)>,
     /// 中身から決まる幅（最小, 最大）の覚え。枠まで含む
     pub memo: Vec<(i32, i32)>,
+    /// 大きさがまだ分からない画像と、それを使う要素（`Layouter::image_ready` で並べ直す）
+    pub waiting: BTreeSet<(u64, u32)>,
     pub abs: Vec<AbsItem>,
     /// 位置指定した行内の要素が包含ブロックになる、絶対配置の箱
     pub(crate) inline_cbs: Vec<InlineCb>,
@@ -1037,6 +1039,7 @@ impl<'a> Lay<'a> {
             fonts: Vec::new(),
             families: Vec::new(),
             memo: Vec::new(),
+            waiting: BTreeSet::new(),
             abs: Vec::new(),
             floats: Vec::new(),
             float_base: 0,
