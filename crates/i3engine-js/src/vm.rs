@@ -184,6 +184,8 @@ pub struct Vm {
     /// 実行中の組み込み関数（data を読むため）と new.target
     pub native_callee: Value,
     pub native_new_target: Value,
+    /// abort で打ち切っている途中。スクリプトの外まで戻るか、次のスクリプトを始めるまで続く
+    pub(crate) aborting: bool,
     /// 関数ポインタ → natives の番号（実行時に作る組み込みの関数で使い回す）
     pub native_ids: BTreeMap<usize, u32>,
     /// スクリプトの最上位の let・const・class（名前 → global_lex_values の番号）
@@ -270,6 +272,7 @@ impl Vm {
             gc_count: 0,
             native_callee: Value::UNDEFINED,
             native_new_target: Value::UNDEFINED,
+            aborting: false,
             native_ids: BTreeMap::new(),
             global_lex: BTreeMap::new(),
             global_lex_names: Vec::new(),
