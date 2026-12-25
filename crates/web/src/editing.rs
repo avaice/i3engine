@@ -5,6 +5,7 @@ use i3engine_js::{Value, Vm};
 
 use crate::events;
 use crate::page;
+use crate::permissions::Feature;
 
 const EDIT: usize = 0;
 const COMPOSE: usize = 1;
@@ -130,16 +131,15 @@ pub fn edit_key(vm: &mut Vm, key: &str, shift: bool, ctrl: bool) -> bool {
 }
 
 /// N.clipboardWrite(text) → 書けたか。書けるのは、利用者の操作の直後だけ。
-/// 別サイトの iframe には書かせない（Permissions Policy の既定）
 pub(crate) fn clipboard_write(vm: &mut Vm, _this: Value, args: &[Value]) -> i3engine_js::R<Value> {
     let text = vm.to_rust_string(i3engine_js::builtins::arg(args, 0))?;
-    let ok = crate::input::active(vm) && !crate::security::client(vm).third_party && page(vm).embedder.clipboard_write(&text);
+    let ok = crate::input::active(vm) && crate::security::context(vm).permissions.allows(Feature::ClipboardWrite) && page(vm).embedder.clipboard_write(&text);
     Ok(Value::bool(ok))
 }
 
 /// N.hasClipboardWrite() → 操作の直後なら書けるか（分からなければ undefined）
 pub(crate) fn has_clipboard_write(vm: &mut Vm, _this: Value, _args: &[Value]) -> i3engine_js::R<Value> {
-    if crate::security::client(vm).third_party {
+    if !crate::security::context(vm).permissions.allows(Feature::ClipboardWrite) {
         return Ok(Value::FALSE);
     }
     Ok(page(vm).embedder.has_clipboard_write().map_or(Value::UNDEFINED, Value::bool))

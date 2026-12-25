@@ -46,6 +46,7 @@ pub mod location;
 pub mod media;
 mod mutation;
 pub mod net;
+pub mod permissions;
 pub mod script;
 pub mod security;
 mod jscache;

@@ -166,4 +166,11 @@ fn autoplay() {
     assert_eq!(Run::new(Allowed, "", query).take(), "clipboard-write granted TypeError TypeError");
     assert_eq!(Run::new(AfterActivation, "", query).take(), "clipboard-write prompt TypeError TypeError");
     assert_eq!(Run::new(Blocked, "", query).take(), "clipboard-write denied TypeError TypeError");
+    // 文書の決まり（Permissions Policy）で使えない
+    let mut denied = Run::new(Allowed, "", "");
+    let mut permissions = web::permissions::Permissions::default();
+    permissions.declare(&[("permissions-policy".into(), "clipboard-write=()".into())], "null");
+    web::Page::set_security(&mut denied.vm, web::security::Context { permissions, ..Default::default() });
+    denied.js(query);
+    assert_eq!(denied.take(), "clipboard-write denied TypeError TypeError");
 }
