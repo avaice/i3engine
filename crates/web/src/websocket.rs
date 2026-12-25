@@ -362,7 +362,7 @@ pub fn opened(vm: &mut Vm, id: u32, headers: &[(String, String)]) {
 /// データが届いた
 pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
     vm.note_stack();
-    let Some(socket) = find(vm, id) else { return };
+    let Some(socket) = find(vm, id).filter(|socket| !socket.full) else { return };
     socket.input.extend_from_slice(data);
     // JS を呼ぶたびに、閉じられているかもしれない
     while let Some(step) = find(vm, id).filter(|socket| !socket.full).and_then(Socket::step) {
@@ -410,6 +410,9 @@ pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
     }
     if let Some(socket) = find(vm, id) {
         socket.input.drain(..core::mem::take(&mut socket.at));
+        if socket.full {
+            (socket.input, socket.partial) = (Vec::new(), None); // もう読まない
+        }
     }
 }
 
