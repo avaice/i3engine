@@ -624,6 +624,7 @@ impl<'a> Cx<'a> {
     fn breadth(&mut self, i: usize, hi: usize, flexible: bool) -> Option<Breadth> {
         let t = &self.tk.toks[i];
         let end = next(&self.tk.toks, i, hi);
+        let positive = |l: &Len| !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0);
         Some(match t.kind {
             Tk::Ident => match lower_atom(self.text(i)) {
                 k::AUTO => Breadth::Auto,
@@ -634,9 +635,9 @@ impl<'a> Cx<'a> {
             Tk::Dimension if flexible => match value::dimension(t.val(), self.tk.unit(self.src, t))? {
                 Dim::Fr(v) if v >= 0 => Breadth::Fr(v),
                 Dim::Fr(_) => return None,
-                _ => Breadth::Length(self.length(i, end)?),
+                _ => Breadth::Length(self.length(i, end).filter(positive)?),
             },
-            _ => Breadth::Length(self.length(i, end)?),
+            _ => Breadth::Length(self.length(i, end).filter(positive)?),
         })
     }
 
@@ -659,7 +660,7 @@ impl<'a> Cx<'a> {
                     return Some(TrackSize { min: self.breadth(a, c, false)?, max: self.breadth(b, close, true)? });
                 }
                 k::FIT_CONTENT => {
-                    let len = self.length(i + 1, close)?;
+                    let len = self.length(i + 1, close).filter(|l| !matches!(*l, Len::Px(v) | Len::Percent(v) if v < 0))?;
                     return Some(TrackSize { min: Breadth::Auto, max: Breadth::FitContent(len) });
                 }
                 _ => {}
@@ -679,6 +680,10 @@ impl<'a> Cx<'a> {
             match toks[j].kind {
                 Tk::Whitespace => {}
                 Tk::Ident => {
+                    // <custom-ident> に使えない語（CSS Grid 2 §7.2.2）
+                    if matches!(lower_atom(self.text(j)), k::AUTO | k::SPAN | k::INHERIT | k::INITIAL | k::UNSET | k::REVERT | k::REVERT_LAYER | k::DEFAULT) {
+                        return None;
+                    }
                     let id = self.arena.strs.intern(self.text(j));
                     out.push(Track::LineName(id));
                 }
@@ -693,8 +698,14 @@ impl<'a> Cx<'a> {
         let toks = &self.tk.toks;
         let mut i = skip_ws(toks, lo, hi);
         let mut sizes = 0;
+        let mut named = false;
         while i < hi {
             let t = &toks[i];
+            // 名前の組は、トラックの間に 1 つまで
+            if named && t.kind == Tk::LBracket {
+                return None;
+            }
+            named = t.kind == Tk::LBracket;
             match t.kind {
                 Tk::LBracket => self.line_names(i, hi, out)?,
                 Tk::Function if repeat && lower_atom(self.text(i)) == k::REPEAT => {

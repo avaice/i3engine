@@ -780,8 +780,8 @@ impl<'a> Lay<'a> {
 
     fn block_in(&mut self, ln: &mut Line, fl: &mut Flow, node: NodeId, st: Style<'a>) {
         let mut opt = BoxOpt::BLOCK;
-        if self.doc.is_html(node, names::BUTTON) {
-            // ボタンの width: auto は、中身に合わせる（HTML 15.5.2）
+        if self.doc.is_html(node, names::BUTTON) || self.listbox(node).is_some() {
+            // ボタンと一覧で出す select の width: auto は、中身に合わせる（HTML 15.5.2）
             opt.wmode = WMode::Shrink;
         }
         if st.boxs.display == Display::ListItem {

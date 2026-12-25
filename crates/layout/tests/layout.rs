@@ -1658,6 +1658,19 @@ fn columns_split_boxes_between_the_lines_of_a_float() {
     }
 }
 
+// 行の位置がずれた回り込みが並ぶと、分けられる所がない。そのまま 1 つの段に置く
+#[test]
+fn columns_do_not_repeat_the_lines_of_two_floats() {
+    let dl = lay(
+        "<div id=m><p><b>aa bb cc dd ee ff</b><b id=n>gg hh ii jj kk ll</b></p></div>",
+        "#m { columns: 3; column-gap: 0; width: 300px; height: 40px; column-fill: auto } p { margin: 0; height: 150px } b { float: left; width: 16px } #n { padding-top: 8px }",
+    );
+    for word in ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj", "kk", "ll"] {
+        let shown = dl.entries.iter().filter(|e| matches!(e.item, Item::Text { start, len, .. } if dl.text[start as usize..(start + len) as usize].contains(word))).count();
+        assert_eq!(shown, 1, "{word}");
+    }
+}
+
 // 段に分かれた箱の大きさは、つないだもの
 #[test]
 fn unbroken_size_of_a_split_box() {
@@ -2230,4 +2243,52 @@ fn grid_column_grows_to_the_ratio_of_a_fixed_row() {
     );
     assert_eq!(rect(&dl, RED), r(0, 0, 80, 80));
     assert_eq!(rect(&dl, BLUE), r(80, 0, 10, 80));
+}
+
+// 行の数を決め直しても、全部の行にまたがる子は新しい行に収まる
+#[test]
+fn grid_lanes_resolves_auto_repeat_rows_under_a_spanning_item() {
+    let css = "#g { display: grid-lanes; grid-template-rows: repeat(auto-fill, auto); height: 600px; width: 100px } #g div { height: 100px; width: 10px } #a { grid-row: 1 / -1; background: red } #b { background: blue }";
+    let dl = lay("<div id=g><div id=a></div><div id=b></div></div>", css);
+    assert_eq!((rect(&dl, RED), rect(&dl, BLUE)), (r(0, 0, 10, 100), r(10, 0, 10, 100)));
+    lay("<div id=g><div id=a style='display:grid-lanes;grid-template-rows:subgrid'><i style='grid-row:300'>x</i><i>y</i></div><div id=b></div></div>", css);
+}
+
+// 子やトラックが多くても、すぐに並べ終わる
+#[test]
+fn grid_lanes_with_many_items_and_tracks() {
+    let items = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(|i| format!("<i style='{}'></i>", f(i))).collect::<String>();
+    let grid = |css: &str, items: String| {
+        let started = std::time::Instant::now();
+        let dl = lay(&format!("<div id=g>{items}</div>"), &format!("#g {{ display: grid-lanes; {css} }} i {{ height: 4px }}"));
+        eprintln!("{css}: {:?}", started.elapsed());
+        dl
+    };
+    grid("grid-template-columns: repeat(auto-fill, auto)", items(10_000, &|i| if i == 0 { "grid-column: span 1000".into() } else { String::new() }));
+    grid("grid-template-columns: repeat(1000, auto)", items(2_000, &|i| format!("grid-column: span {}", i % 1000 + 1)));
+    grid("grid-template-columns: repeat(1000, 1px)", items(10_000, &|_| "grid-column: span 500".into()));
+    let dense = |i: usize| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 2".into() };
+    grid("grid-template-columns: 10px 10px; grid-lanes-pack: dense", items(10_000, &dense));
+    grid("grid-template-columns: repeat(200, 1px); grid-lanes-pack: dense", items(10_000, &|i| if i % 2 == 0 { "grid-column: 2".into() } else { "grid-column: span 99".into() }));
+    let sub = "<div style='display:grid-lanes;grid-row:1 / span 1000;grid-template-rows:subgrid'><i></i></div>".repeat(1000);
+    lay(&format!("<div style='display:grid'>{sub}</div>"), "");
+}
+
+#[test]
+fn many_vertical_boxes_beside_many_subgrids() {
+    let html = "<p><b>x</b></p>".repeat(5_000) + &"<div class=g><div class=s><u>x</u></div></div>".repeat(5_000);
+    lay(&html, "p { float: left } b { display: block; writing-mode: vertical-rl } .g { display: grid } .s { display: grid; grid-template-rows: subgrid }");
+}
+
+// 一覧で出す select は、見せる行の数で高さが決まる。size containment では contain-intrinsic-size が代わりになる
+#[test]
+fn listbox_size() {
+    let place = |css: &str| rect(&lay("<select multiple><option>aa</select>", &format!("select {{ padding: 0; border: 0; font-size: 20px; background: red; {css} }}")), RED);
+    assert_eq!(place("").h, 102);
+    for display in ["block", "grid", "flex", "grid-lanes"] {
+        assert_eq!(place(&format!("display: {display}; contain: size; contain-intrinsic-size: 55px 66px")), r(0, 0, 55, 66), "{display}");
+        assert_eq!(place(&format!("display: {display}; contain: size; contain-intrinsic-size: 55px none")), r(0, 0, 55, 102), "{display}");
+        assert!(place(&format!("display: {display}")).w < 100, "{display}");
+    }
+    assert_eq!(place("height: 30px").h, 30);
 }

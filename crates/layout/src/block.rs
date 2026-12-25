@@ -280,6 +280,24 @@ impl<'a> Lay<'a> {
         (size || b.contained() & CONTAIN_INLINE_SIZE != 0 || b.container_type & CONTAINER_INLINE != 0, size)
     }
 
+    /// 一覧で出す select の、見せる行の数
+    pub(crate) fn listbox(&self, node: NodeId) -> Option<u32> {
+        if self.doc.is_html(node, names::SELECT) { self.doc.listbox_rows(node) } else { None }
+    }
+
+    // 中身を並べずに決まる高さ（size containment と、一覧で出す select）
+    fn natural_h(&self, node: NodeId, st: Style<'a>, g: &Geo) -> Option<i32> {
+        if g.repl.is_some() || g.is_table {
+            return None;
+        }
+        let sized = Self::size_contained(st).1;
+        match self.listbox(node) {
+            // 1 行は font-size の 1.275 倍
+            Some(n) if !sized || st.size.intrinsic[1] == Len::None => Some(self.px((i64::from(st.text.font_size) * i64::from(n) * 51 / 40).min(i64::from(POS)) as i32)),
+            _ => sized.then(|| self.intrinsic_len(st, 1)),
+        }
+    }
+
     /// 親の grid から切り離された箱か（subgrid にならない。CSS Grid 2 §9）
     pub(crate) fn independent(st: Style<'_>) -> bool {
         use engine::css::{CONTAIN_LAYOUT, CONTAIN_PAINT, CONTAINER_SIZE};
@@ -824,7 +842,7 @@ impl<'a> Lay<'a> {
         let disp = st.boxs.display;
         let (cx0, cy0) = (g.bx + g.bw[3] + g.pad[3], g.y0 + g.bw[0] + g.pad[0]);
         let mut r = Inner { h: 0, baseline: UNSET, esc_top: Margin::ZERO, esc_bottom: Margin::ZERO };
-        let sized = g.repl.is_none() && !g.is_table && Self::size_contained(st).1;
+        let natural = self.natural_h(node, st, g);
         // content-visibility: hidden は中身を並べない
         if st.boxs.content_visibility == engine::css::ContentVisibility::Hidden && g.repl.is_none() {
             return r;
@@ -848,11 +866,11 @@ impl<'a> Lay<'a> {
         } else if g.is_table {
             (r.h, r.baseline) = self.table(node, st, cx0, cy0, g.cw, if g.spec_h != UNSET { g.spec_h.max(g.min_h) } else { g.min_h });
         } else if matches!(disp, Display::Flex | Display::InlineFlex) {
-            let height = if g.spec_h != UNSET { Some(g.spec_h) } else if sized { Some(self.intrinsic_len(st, 1)) } else { None };
+            let height = if g.spec_h != UNSET { Some(g.spec_h) } else { natural };
             self.flex_ratio_h = g.ratio_h;
             (r.h, r.baseline) = self.flex(node, st, cx0, cy0, g.cw, height, g.min_h, g.max_h);
         } else if disp.is_grid() {
-            let height = if g.spec_h != UNSET { Some(g.spec_h.max(g.min_h)) } else if sized { Some(self.intrinsic_len(st, 1).max(g.min_h)) } else { None };
+            let height = if g.spec_h != UNSET { Some(g.spec_h.max(g.min_h)) } else { natural.map(|h| h.max(g.min_h)) };
             r.h = self.grid(node, st, cx0, cy0, g.cw, height, g.min_h);
         } else if Self::is_multicol(st) {
             r = self.multicol_flow(node, st, g, opt, cx0, cy0);
@@ -1033,8 +1051,8 @@ impl<'a> Lay<'a> {
             self.floats.truncate(g.fmark as usize);
             self.float_base = g.fbase as usize;
         }
-        let sized = g.repl.is_none() && !g.is_table && Self::size_contained(st).1;
-        let mut h = if g.spec_h != UNSET { g.spec_h } else if sized { self.intrinsic_len(st, 1) } else { content_h };
+        let natural = self.natural_h(node, st, g);
+        let mut h = if g.spec_h != UNSET { g.spec_h } else { natural.unwrap_or(content_h) };
         if g.max_h != UNSET {
             h = h.min(g.max_h);
         }

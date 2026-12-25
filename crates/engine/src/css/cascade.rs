@@ -2677,18 +2677,13 @@ impl<'a> Computer<'a> {
         let colored = cell || group || matches!(tag, k::TR | k::BODY | k::TABLE);
         let text_aligned = matches!(tag, k::P | k::H1 | k::H2 | k::H3 | k::H4 | k::H5 | k::H6);
         let aligned = cell || group || text_aligned || matches!(tag, k::TR | k::DIV | k::CAPTION);
-        let rows = if tag == k::SELECT { doc.listbox_rows(NodeId(el)) } else { None };
-        if !(sized || tall || colored || aligned || rows.is_some() || matches!(tag, k::FONT | k::A | k::AREA)) {
+        if !(sized || tall || colored || aligned || matches!(tag, k::FONT | k::A | k::AREA)) {
             return;
         }
         let mut out: Vec<Decl> = Vec::new();
         // 数の少ないものは、CSS の文字列にして読む
         let mut css = String::new();
         let mut push = |prop: Prop, kind: Vk, v: i32, x: u32| out.push(Decl { prop: prop as u16, kind, aux: 0, v, x });
-        // 一覧で出す select は、見せる行の分の高さ（1 行は font-size の 1.275 倍）
-        if let Some(n) = rows {
-            push(Prop::Height, Vk::Rel, n as i32 * (ONE * 51 / 40), 0);
-        }
         let int = |s: &str| -> Option<i32> {
             let s = s.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '+');
             let digits = s.bytes().take_while(|c| c.is_ascii_digit()).count();
