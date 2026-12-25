@@ -559,3 +559,34 @@ fn a_changed_page_repaints_to_the_same_pixels() {
     }
     assert!(part > 150, "{part}");
 }
+
+#[test]
+fn overlaid_places_are_erased_after_scrolling() {
+    let area = Rect { x: 20, y: 40, w: 600, h: 400 };
+    let page = || {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        for i in 0..40 {
+            page.rect(0, i * 50, 600, 30, 0xFF00_0000 | (i as u32 * 0x05_0301));
+        }
+        painter(page.list)
+    };
+    let mut painter = page();
+    let mut pixels = vec![EDGE; WIDTH * HEIGHT];
+    painter.draw(&mut pixels, WIDTH, area, 100, None);
+    let mut scroll = 100;
+    for by in [30, -70, 0, 390, 1000] {
+        // 端からはみ出すものも、文書の外に描いたものもある
+        for rect in [Rect { x: 50, y: 60, w: 80, h: 20 }, Rect { x: 580, y: 420, w: 40, h: 20 }] {
+            for y in rect.y..rect.y + rect.h {
+                for x in rect.x..rect.x + rect.w {
+                    pixels[y as usize * WIDTH + x as usize] = 0x12_3456;
+                }
+            }
+            painter.overlaid(Rect { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 });
+        }
+        scroll += by;
+        painter.draw(&mut pixels, WIDTH, area, scroll, None);
+        assert!(pixels == whole(&mut page(), area, scroll, None), "scroll {scroll}");
+    }
+}
