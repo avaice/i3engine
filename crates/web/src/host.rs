@@ -126,18 +126,9 @@ pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
     if let Some(to) = away {
         return page(vm).embedder.frame_navigate(to, &url.href());
     }
-    let g = vm.global;
-    let lk = vm.key_from_str("location");
-    let Ok(loc) = vm.get(g, lk, g) else { return };
-    if !vm.heap_is_object(loc) {
-        return;
-    }
-    vm.roots.push(loc);
-    let hk = vm.key_from_str("href");
-    let uv = vm.new_str(&url.href());
-    if let Err(e) = vm.set(loc, hk, uv, loc) {
-        events::report_exception(vm, e);
-    }
+    let url = vm.new_str(&url.href());
+    vm.roots.push(url);
+    crate::location::call_prelude(vm, "followLink", &[url]);
     vm.roots.pop();
 }
 

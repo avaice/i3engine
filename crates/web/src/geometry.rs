@@ -680,8 +680,13 @@ fn scroll_into_view(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     } else if a != Value::UNDEFINED && !vm.to_boolean(a) {
         block = 2;
     }
+    align_all(vm, el, block, inline, smooth);
+    Ok(Value::UNDEFINED)
+}
+
+fn align_all(vm: &mut Vm, el: NodeId, block: u8, inline: u8, smooth: bool) {
     if layout(vm, el).is_none() {
-        return Ok(Value::UNDEFINED);
+        return;
     }
     let mut cur = flat_parent(vm, el);
     while let Some(n) = cur {
@@ -695,7 +700,70 @@ fn scroll_into_view(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         }
     }
     align_in(vm, None, el, block, inline, smooth);
-    Ok(Value::UNDEFINED)
+}
+
+/// 文書の URL の # が指すところ
+enum Indicated {
+    Top,
+    Element(NodeId),
+    Nothing,
+}
+
+fn indicated(vm: &mut Vm) -> Indicated {
+    let p = page(vm);
+    let Some((_, fragment)) = p.url.split_once('#') else { return Indicated::Top };
+    if fragment.is_empty() {
+        return Indicated::Top;
+    }
+    let decoded = alloc::string::String::from_utf8_lossy(&crate::url::percent_decode(fragment.as_bytes())).into_owned();
+    let root = p.doc.root();
+    for id in [fragment, decoded.as_str()] {
+        if let Some(el) = p.doc.element_by_id(root, id) {
+            return Indicated::Element(el);
+        }
+        if let Some(el) = p.doc.descendants(root).find(|&n| p.doc.is_html(n, names::A) && p.doc.attr(n, names::NAME) == Some(id)) {
+            return Indicated::Element(el);
+        }
+    }
+    if decoded.eq_ignore_ascii_case("top") { Indicated::Top } else { Indicated::Nothing }
+}
+
+/// :target の要素を、今の URL に合わせる
+pub fn update_target(vm: &mut Vm) {
+    page(vm).target = match indicated(vm) {
+        Indicated::Element(el) => Some(el),
+        _ => None,
+    };
+}
+
+/// URL の # が指すところまでスクロールする。指すものがなければ false。
+/// 文書が伸びて合わせ直すときは again にして、ウィンドウだけを動かす（中の箱とフォーカスは利用者が動かしているかもしれない）
+pub fn scroll_to_fragment(vm: &mut Vm, again: bool) -> bool {
+    match indicated(vm) {
+        Indicated::Nothing => return false,
+        Indicated::Top => {
+            page(vm).target = None;
+            scroll_el_or_window(vm, None, 0.0, 0.0, false);
+        }
+        Indicated::Element(el) => {
+            page(vm).target = Some(el);
+            if again {
+                align_in(vm, None, el, 0, 3, false);
+                return true;
+            }
+            align_all(vm, el, 0, 3, false);
+            if !crate::input::focus_element(vm, el) {
+                crate::Page::set_focus(vm, None);
+            }
+        }
+    }
+    true
+}
+
+/// :target の要素
+pub fn target(vm: &Vm) -> Option<NodeId> {
+    let p = page(vm);
+    p.target.filter(|&n| p.doc.is_alive(n) && crate::shadow::is_connected(&p.doc, n))
 }
 
 fn scroll_into_view_if_needed(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {

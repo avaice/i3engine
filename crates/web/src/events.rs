@@ -46,11 +46,12 @@ pub(crate) struct State {
     /// error イベントを出している最中（再入を防ぐ）
     reporting: bool,
     dcl_fired: bool,
+    loaded: bool,
 }
 
 impl State {
     pub(crate) fn new() -> State {
-        State { sym: Value::UNDEFINED, parent_sym: Value::UNDEFINED, cp_hook: Value::UNDEFINED, cp_armed: false, reported: 0, empty: Value::UNDEFINED, ifaces: Vec::new(), ready_state: 0, depth: 0, reporting: false, dcl_fired: false }
+        State { sym: Value::UNDEFINED, parent_sym: Value::UNDEFINED, cp_hook: Value::UNDEFINED, cp_armed: false, reported: 0, empty: Value::UNDEFINED, ifaces: Vec::new(), ready_state: 0, depth: 0, reporting: false, dcl_fired: false, loaded: false }
     }
 }
 
@@ -2455,4 +2456,10 @@ pub fn fire_load(vm: &mut Vm) {
     vm.roots.push(ev);
     let _ = dispatch(vm, ev, Target::Window, true, true);
     vm.roots.pop();
+    page(vm).events.loaded = true;
+}
+
+/// load イベントを出し終えたか
+pub(crate) fn loaded(vm: &Vm) -> bool {
+    page(vm).events.loaded
 }
