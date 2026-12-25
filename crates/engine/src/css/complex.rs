@@ -2185,12 +2185,12 @@ impl<'a> Cx<'a> {
                         } else if self.ident_is(p, "ellipse") && !circle && !ellipse {
                             ellipse = true;
                         } else if toks[p.0].kind == Tk::Ident && p.1 == p.0 + 1 && size.is_none() && lens.is_empty() {
-                            // contain・cover は古い書き方だけ
+                            // contain・cover は古い書き方だけ。大きさでなければ、色の名前で始まる停止点
                             let word = self.text(p.0);
-                            if word.eq_ignore_ascii_case("contain") || word.eq_ignore_ascii_case("cover") {
-                                return None;
+                            match extent_keyword(word) {
+                                Some(s) if !word.eq_ignore_ascii_case("contain") && !word.eq_ignore_ascii_case("cover") => size = Some(s),
+                                _ => break,
                             }
-                            size = Some(extent_keyword(word)?);
                         } else if size.is_none() && let Some(l) = self.length(p.0, p.1) {
                             if lens.len() == 2 || matches!(l, Len::Px(v) if v < 0) || matches!(l, Len::Percent(v) if v < 0) {
                                 return None;
