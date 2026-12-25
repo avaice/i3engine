@@ -55,6 +55,7 @@ pub(crate) fn init(vm: &mut Vm) {
     crate::net::natives(vm, n);
     crate::link::natives(vm, n);
     crate::frames::natives(vm, n);
+    crate::prompts::natives(vm, n);
     crate::workers::natives(vm, n);
     crate::fonts::natives(vm, n);
     i3engine_js::builtins::method(vm, n, "setEventParent", 2, crate::events::set_event_parent);
