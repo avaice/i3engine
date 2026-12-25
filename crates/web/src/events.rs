@@ -1661,7 +1661,7 @@ pub fn dispatch(vm: &mut Vm, ev: Value, target: Target, host: bool, legacy_targe
                 crate::form::undo_click(vm, el, t);
             }
         } else {
-            match crate::form::activate(vm, el, target, pre) {
+            match crate::form::activate(vm, el, target, pre, f & F_TRUSTED != 0) {
                 Ok(()) => crate::host::follow_link(vm, el, f & F_TRUSTED != 0),
                 Err(e) => report_exception(vm, e),
             }
