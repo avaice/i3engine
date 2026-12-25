@@ -130,14 +130,24 @@ pub fn over(color: u32, under: u32) -> u32 {
     pixel[0]
 }
 
-/// area の中身を、上へ by 行（負なら下へ）ずらす。空いた所は元のまま残る
-pub fn shift(pixels: &mut [u32], width: usize, area: Bounds, by: i32) {
+/// area の中身を、左へ by.0、上へ by.1（負なら逆へ）ずらす。どちらかは 0。空いた所は元のまま残る
+pub fn shift(pixels: &mut [u32], width: usize, area: Bounds, (across, by): (i32, i32)) {
     let fits = !area.is_empty() && area.x0 >= 0 && area.y0 >= 0 && area.x1 as usize <= width;
     let rows = (area.y1 as i64 - area.y0 as i64) - (by as i64).abs();
-    if !fits || rows <= 0 || by == 0 || (area.y1 as usize).saturating_mul(width) > pixels.len() {
+    if !fits || rows <= 0 || (across, by) == (0, 0) || (area.y1 as usize).saturating_mul(width) > pixels.len() {
         return;
     }
     let (x0, x1, y0) = (area.x0 as usize, area.x1 as usize, area.y0 as usize);
+    if across != 0 {
+        let step = across.unsigned_abs() as usize;
+        if step < x1 - x0 {
+            for y in y0..area.y1 as usize {
+                let (from, to) = if across > 0 { (x0 + step, x0) } else { (x0, x0 + step) };
+                pixels.copy_within(y * width + from..y * width + from + (x1 - x0 - step), y * width + to);
+            }
+        }
+        return;
+    }
     let (rows, step) = (rows as usize, by.unsigned_abs() as usize);
     if x0 == 0 && x1 == width {
         // 幅いっぱいなら、まとめて1回で動かす

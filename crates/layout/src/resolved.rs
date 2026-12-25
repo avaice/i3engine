@@ -84,6 +84,11 @@ fn set_containers(layouter: &Layouter, doc: &Document, styles: &mut Styles, view
     styles.set_containers(&sizes)
 }
 
+// 箱 s の中の、行の長さ
+fn line(s: Style<'_>, [_, _, w, h]: [i32; 4]) -> i32 {
+    if s.text.writing_mode.axes().vertical() { h } else { w }
+}
+
 impl Resolver<'_> {
     /// 画素 → 1/64 CSS px
     fn css(&self, px: i32) -> i32 {
@@ -101,7 +106,7 @@ impl Resolver<'_> {
         let [x, y, w, h] = self.rect(node)?;
         let mut e = style.border.width;
         if pad {
-            let base = self.parent(node)[2];
+            let base = self.parent(node).1;
             for (e, p) in e.iter_mut().zip(style.size.padding) {
                 *e += self.styles.resolve(p, base).unwrap_or(0);
             }
@@ -109,33 +114,36 @@ impl Resolver<'_> {
         Some([x + e[3], y + e[0], (w - e[1] - e[3]).max(0), (h - e[0] - e[2]).max(0)])
     }
 
-    fn screen(&self) -> [i32; 4] {
-        [0, 0, self.css(self.viewport.width), self.css(self.viewport.height)]
+    // 画面と、行の長さ
+    fn screen(&self) -> ([i32; 4], i32) {
+        let (w, h) = (self.css(self.viewport.width), self.css(self.viewport.height));
+        ([0, 0, w, h], if self.layouter.sideways() { h } else { w })
     }
 
-    /// 親の中身の箱
-    fn parent(&self, node: NodeId) -> [i32; 4] {
+    /// 親の中身の箱と、行の長さ（余白の割合の基準）
+    fn parent(&self, node: NodeId) -> ([i32; 4], i32) {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
             if self.doc.kind(a) == NodeKind::Element
-                && let Some(r) = self.styles.used(a).and_then(|s| self.inner(a, s, true))
+                && let Some(s) = self.styles.used(a)
+                && let Some(r) = self.inner(a, s, true)
             {
-                return r;
+                return (r, line(s, r));
             }
             at = self.doc.flat_parent(a);
         }
         self.screen()
     }
 
-    /// 位置を決めた要素の包含ブロック
-    fn containing(&self, node: NodeId, fixed: bool) -> [i32; 4] {
+    /// 位置を決めた要素の包含ブロックと、行の長さ
+    fn containing(&self, node: NodeId, fixed: bool) -> ([i32; 4], i32) {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
             if let Some(s) = self.styles.used(a)
                 && (s.border.transform != 0 || !fixed && s.boxs.position != Position::Static)
                 && let Some(r) = self.inner(a, s, false)
             {
-                return r;
+                return (r, line(s, r));
             }
             at = self.doc.flat_parent(a);
         }
@@ -233,9 +241,9 @@ impl Resolver<'_> {
             }
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
                 let r = rect?;
-                let p = self.parent(node);
+                let (p, line) = self.parent(node);
                 let i = side()?;
-                match self.styles.resolve(st.size.margin[i], p[2]) {
+                match self.styles.resolve(st.size.margin[i], line) {
                     Some(v) => px(v),
                     None if st.boxs.position != Position::Static => px(0),
                     None if i == 3 => px((r[0] - p[0]).max(0)),
@@ -245,7 +253,7 @@ impl Resolver<'_> {
             }
             "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 rect?;
-                px(self.styles.resolve(st.size.padding[side()?], self.parent(node)[2])?)
+                px(self.styles.resolve(st.size.padding[side()?], self.parent(node).1)?)
             }
             "top" | "right" | "bottom" | "left" => {
                 let r = rect?;
@@ -254,11 +262,11 @@ impl Resolver<'_> {
                 match st.boxs.position {
                     Position::Static => None,
                     p @ (Position::Absolute | Position::Fixed) => {
-                        let cb = self.containing(node, p == Position::Fixed);
+                        let (cb, line) = self.containing(node, p == Position::Fixed);
                         if let Some(v) = self.styles.resolve(st.size.inset[i], if across { cb[2] } else { cb[3] }) {
                             return px(v);
                         }
-                        let m = self.styles.resolve(st.size.margin[i], cb[2]).unwrap_or(0);
+                        let m = self.styles.resolve(st.size.margin[i], line).unwrap_or(0);
                         px(match i {
                             0 => r[1] - cb[1],
                             1 => cb[0] + cb[2] - r[0] - r[2],
@@ -267,7 +275,7 @@ impl Resolver<'_> {
                         } - m)
                     }
                     _ => {
-                        let p = self.parent(node);
+                        let (p, _) = self.parent(node);
                         let at = |i: usize| self.styles.resolve(st.size.inset[i], if across { p[2] } else { p[3] });
                         px(at(i).or_else(|| at((i + 2) % 4).map(|v| -v)).unwrap_or(0))
                     }

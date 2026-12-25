@@ -973,7 +973,7 @@ pub struct Layouter {
     /// ルートの箱の座標から、ページの座標への写し方
     page: Turn,
     /// はみ出した中身まで含めたページの幅（画素）
-    width: i32,
+    sides: (i32, i32),
     /// ページのスクロール（画素）
     scroll: (i32, i32),
     /// スクロールする箱に、つまみを描く
@@ -1025,7 +1025,7 @@ impl Layouter {
             moving: Vec::new(),
             moving_links: Vec::new(),
             page: Turn::of(Axes::Down),
-            width: 0,
+            sides: (0, 0),
             scroll: (0, 0),
             bars: false,
             spare: None,
@@ -1254,9 +1254,14 @@ impl Layouter {
         true
     }
 
-    /// はみ出した中身まで含めたページの幅（画素）
-    pub fn width(&self) -> i32 {
-        self.width
+    /// ページの左端と右端（画素）。行が右から左へ進むか積まれるページは、左（0 より小さい側）へはみ出す
+    pub fn sides(&self) -> (i32, i32) {
+        self.sides
+    }
+
+    /// ページ全体が縦書きか
+    pub(crate) fn sideways(&self) -> bool {
+        self.page.crosses()
     }
 
     /// 枠の外側の左上から、はみ出した中身の右端と下端まで（画素）。はみ出していなければ枠の外側の大きさ
@@ -1563,7 +1568,7 @@ impl Layouter {
         let Some(inc) = l.inc.take() else { unreachable!() };
         let over = inc.page.span(inc.kids_extent(0));
         self.page = inc.page;
-        self.width = over[2].clamp(0, POS / 64);
+        self.sides = if l.leftward { (over[0].clamp(-POS / 64, 0), over[2].clamp(0, viewport.width.max(0))) } else { (0, over[2].clamp(0, POS / 64)) };
         l.out.height = l.out.height.max(over[3].min(POS / 64));
         let inc = *inc;
         self.recs = inc.recs;

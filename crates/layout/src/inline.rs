@@ -1965,7 +1965,11 @@ impl<'a> Lay<'a> {
                             _ => break,
                         }
                     }
-                    let t = ln.tsts[s.st as usize];
+                    let mut t = ln.tsts[s.st as usize];
+                    if !ink {
+                        // 避ける字がない
+                        t.flags &= !(F_INK | F_INK_ALL);
+                    }
                     if t.flags & F_HIDDEN == 0 {
                         let b = base - t.shift;
                         let seen = t.flags & F_MUTE == 0;

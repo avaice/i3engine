@@ -287,8 +287,8 @@ impl Lay {
         self.refresh(doc);
         let Some(n) = node else {
             let height = self.layouter.list().map_or(0, |l| l.height);
-            let width = self.layouter.width();
-            self.scroll = (x.clamp(0.0, (width - W).max(0) as f64).round(), y.clamp(0.0, (height - H).max(0) as f64).round());
+            let (left, right) = self.layouter.sides();
+            self.scroll = (x.clamp(left as f64, (right - W).max(0) as f64).round(), y.clamp(0.0, (height - H).max(0) as f64).round());
             self.layouter.set_scroll((self.scroll.0 as i32, self.scroll.1 as i32));
             return;
         };

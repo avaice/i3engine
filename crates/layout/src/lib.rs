@@ -524,6 +524,8 @@ pub(crate) struct Lay<'a> {
     pub(crate) counters: &'a Counters,
     /// 縦書きの要素がある文書か
     pub(crate) vertical: bool,
+    /// ページの始まりが右端で、左へはみ出すか
+    pub(crate) leftward: bool,
     /// ルートの要素（向きは、ページ全体の向き）
     pub(crate) root: u32,
     /// 次に並べる箱の、余白の割合の基準（包含ブロックと向きが違うとき。なければ UNSET）
@@ -1116,6 +1118,7 @@ impl<'a> Lay<'a> {
             inline_cbs: Vec::new(),
             counters,
             vertical: styles.has_vertical(),
+            leftward: false,
             root: NONE,
             edge_base: UNSET,
             loose: false,
@@ -1163,7 +1166,9 @@ impl<'a> Lay<'a> {
         // ページ全体の向きは、body の writing-mode（CSS Writing Modes 4 §8）
         self.root = html.index() as u32;
         let whole = st.boxs.contained() == 0 && body.is_none_or(|b| b.1.boxs.contained() == 0);
-        let axes = body.filter(|_| whole).map_or(st, |b| b.1).text.writing_mode.axes();
+        let main = &body.filter(|_| whole).map_or(st, |b| b.1).text;
+        let axes = main.writing_mode.axes();
+        self.leftward = axes == Axes::Left || axes == Axes::Down && turn::rtl(main);
         let turn = Turn::of(axes);
         self.styles.1 = axes;
         let (w, h) = turn.size((self.vw, self.vh));

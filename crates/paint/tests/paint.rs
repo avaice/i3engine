@@ -21,7 +21,7 @@ fn painter(list: DisplayList) -> Painter {
 }
 
 // 1回で全体を描いた結果
-fn whole(painter: &mut Painter, area: Rect, scroll: i32, focus: Option<usize>) -> Vec<u32> {
+fn whole(painter: &mut Painter, area: Rect, scroll: (i32, i32), focus: Option<usize>) -> Vec<u32> {
     let mut pixels = vec![EDGE; WIDTH * HEIGHT];
     painter.invalidate();
     assert_eq!(painter.draw(&mut pixels, WIDTH, area, scroll, focus).is_some(), area.w > 0 && area.h > 0);
@@ -47,7 +47,7 @@ fn rects_blend_and_clip() {
     page.pop_clip();
     page.pop_clip(); // 余分な PopClip は無視する
     page.rect(500, 400, 20, 20, 0xFF11_2233);
-    let pixels = whole(&mut painter(page.list), ALL, 0, None);
+    let pixels = whole(&mut painter(page.list), ALL, (0, 0), None);
     assert_eq!(at(&pixels, 5, 5), 0xFF_FFFF);
     assert_eq!(at(&pixels, 20, 20), 0x00_00FF);
     assert_eq!(at(&pixels, 80, 20), 0x80_007F); // 青と赤が半分ずつ
@@ -69,7 +69,7 @@ fn draws_only_inside_the_area() {
     page.list.background = 0x8000_0000; // 半透明の地は白に重ねる
     page.rect(-100, -100, 5000, 150, 0xFFFF_0000);
     let area = Rect { x: 40, y: 30, w: 300, h: 200 };
-    let pixels = whole(&mut painter(page.list), area, -20, None);
+    let pixels = whole(&mut painter(page.list), area, (0, -20), None);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let inside = (40..340).contains(&x) && (30..230).contains(&y);
@@ -95,9 +95,9 @@ fn scroll_and_compare(mut painter: Painter, area: Rect, links: usize) {
 
     let mut seed = 7;
     let mut pixels = vec![EDGE; WIDTH * HEIGHT];
-    let (mut scroll, mut focus) = (0, None);
-    for step in 0..400 {
-        match random(&mut seed, 10) {
+    let (mut scroll, mut across, mut focus) = (0, 0, None);
+    for step in 0..500 {
+        match random(&mut seed, 12) {
             0 => scroll = random(&mut seed, height + 400) - 200,
             1 => focus = (links > 0).then(|| random(&mut seed, links as i32 + 1) as usize), // 範囲の外の番号も混ぜる
             2 => focus = None,
@@ -112,15 +112,17 @@ fn scroll_and_compare(mut painter: Painter, area: Rect, links: usize) {
             }
             3 => {}
             4 => scroll += random(&mut seed, 2 * area.h) - area.h,
+            5 => across = random(&mut seed, 2 * area.w) - area.w,
+            6 => across += random(&mut seed, 121) - 60,
             _ => scroll += random(&mut seed, 121) - 60,
         }
         let before = pixels.clone();
-        let dirty = painter.draw(&mut pixels, WIDTH, area, scroll, focus);
-        let expected = whole(&mut reference, area, scroll, focus);
+        let dirty = painter.draw(&mut pixels, WIDTH, area, (across, scroll), focus);
+        let expected = whole(&mut reference, area, (across, scroll), focus);
         if let Some(wrong) = (0..pixels.len()).find(|&i| pixels[i] != expected[i]) {
             common::png(concat!(env!("CARGO_TARGET_TMPDIR"), "/got.png"), WIDTH, HEIGHT, &pixels);
             common::png(concat!(env!("CARGO_TARGET_TMPDIR"), "/expected.png"), WIDTH, HEIGHT, &expected);
-            panic!("step {step}: scroll {scroll}, focus {focus:?}: ({}, {}) differs", wrong % WIDTH, wrong / WIDTH);
+            panic!("step {step}: scroll {across} {scroll}, focus {focus:?}: ({}, {}) differs", wrong % WIDTH, wrong / WIDTH);
         }
         let dirty = dirty.unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
         for (i, (new, old)) in pixels.iter().zip(&before).enumerate() {
@@ -191,7 +193,7 @@ fn long_text_is_trimmed_without_changing_pixels() {
         let Item::Text { y, .. } = page.list.entries[1].item else { panic!() };
         painter.set_page(page.list);
         assert!(common::load(&mut painter));
-        let pixels = whole(&mut painter, ALL, 0, None);
+        let pixels = whole(&mut painter, ALL, (0, 0), None);
 
         let mut fonts = font::Fonts::new();
         let style = font::Style { italic, ..Default::default() };
@@ -231,13 +233,13 @@ fn missing_fonts_are_reported_and_loaded() {
     painter.set_page(page.list);
     assert_eq!(painter.missing().unwrap().file(), "sans.ttf");
     // フォントがなくても描ける（字は出ない）
-    assert!(whole(&mut painter, ALL, 0, None).iter().all(|&pixel| pixel == 0xFF_FFFF));
+    assert!(whole(&mut painter, ALL, (0, 0), None).iter().all(|&pixel| pixel == 0xFF_FFFF));
     if !common::load(&mut painter) {
         println!("fonts にフォントがないので、ここまで");
         return;
     }
     assert!(painter.missing().is_none());
-    assert!(whole(&mut painter, ALL, 0, None).iter().any(|&pixel| pixel != 0xFF_FFFF));
+    assert!(whole(&mut painter, ALL, (0, 0), None).iter().any(|&pixel| pixel != 0xFF_FFFF));
     let width = painter.measure().width(font, "ab");
     assert!(width > 0 && width == painter.measure().advance(font, 'a') + painter.measure().advance(font, 'b'));
     assert!(painter.missing().is_none());
@@ -318,10 +320,10 @@ fn never_panics() {
             let scroll = pick(&[i32::MIN, -1_000_000, -5, 0, 3, 40, 299, 300, 301, 1_000_000, i32::MAX]);
             let focus = [None, Some(0), Some(2), Some(3), Some(usize::MAX)][pick(&[0, 1, 2, 3, 4]) as usize];
             let width = [WIDTH, WIDTH, WIDTH, 0, 1, 639, 641, usize::MAX][pick(&[0, 1, 2, 3, 4, 5, 6, 7]) as usize];
-            loaded.draw(&mut pixels, width, area, scroll, focus);
+            loaded.draw(&mut pixels, width, area, (0, scroll), focus);
         }
-        loaded.draw(&mut [], WIDTH, ALL, 0, None);
-        loaded.draw(&mut pixels[..WIDTH - 1], WIDTH, ALL, 0, None);
+        loaded.draw(&mut [], WIDTH, ALL, (0, 0), None);
+        loaded.draw(&mut pixels[..WIDTH - 1], WIDTH, ALL, (0, 0), None);
     }
 }
 
@@ -362,7 +364,7 @@ fn images_scale_and_blend() {
     assert_eq!(painter.missing_images().collect::<Vec<_>>(), ["never"]);
     assert_eq!(painter.measure().image_size("stripes"), Some((640, 320))); // 元の大きさを答える
     assert_eq!(painter.measure().image_size("half"), Some((20, 20)));
-    let pixels = whole(&mut painter, ALL, 0, None);
+    let pixels = whole(&mut painter, ALL, (0, 0), None);
 
     assert_eq!((at(&pixels, 10, 10), at(&pixels, 11, 41), at(&pixels, 74, 10)), (0, 0xFF_FFFF, 0xFF_FFFF));
     assert!((100..132).all(|x| (10..26).all(|y| at(&pixels, x, y) == 0x80_8080)));
@@ -391,7 +393,7 @@ fn images_scale_and_blend() {
     painter.forget_images();
     assert_eq!(painter.image_memory(), (0, 0));
     assert_eq!(painter.missing_images().count(), 6);
-    assert!(whole(&mut painter, ALL, 0, None).iter().all(|&pixel| pixel == 0xFF_FFFF));
+    assert!(whole(&mut painter, ALL, (0, 0), None).iter().all(|&pixel| pixel == 0xFF_FFFF));
 }
 
 // 画像が届いたら、置いた所だけを描き直して、その範囲を返す
@@ -404,17 +406,17 @@ fn a_new_image_repaints_only_its_place() {
     page.image("a", 200, 150, 10, 10);
     let mut painter = painter(page.list);
     let mut pixels = vec![EDGE; WIDTH * HEIGHT];
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 20, None), Some(ALL));
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 20, None), None);
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 20), None), Some(ALL));
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 20), None), None);
     assert!(painter.add_image("a", solid(4, 3, 0xFF00_00FF)));
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 20, None), Some(Rect { x: 50, y: 80, w: 160, h: 60 }));
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 20), None), Some(Rect { x: 50, y: 80, w: 160, h: 60 }));
     assert_eq!((at(&pixels, 50, 80), at(&pixels, 209, 139), at(&pixels, 210, 139)), (0x00_00FF, 0x00_00FF, 0xFF_FFFF));
     // 見えていない所の画像なら、描き直さない
     assert!(painter.add_image("b", solid(4, 3, 0xFF00_FF00)));
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 20, None), None);
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 20), None), None);
     assert!(painter.add_image("unused", solid(4, 3, 0xFF00_FF00)));
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 20, None), None);
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 200, None), Some(ALL));
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 20), None), None);
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 200), None), Some(ALL));
     assert_eq!(at(&pixels, 300, 300), 0x00_FF00);
 }
 
@@ -446,14 +448,14 @@ fn masks_paint_the_color_through_the_shape() {
     page.image("shape", 10, 60, 4, 1); // 同じ画像を、画像としても使う
     let mut painter = painter(page.list);
     // まだ1つも届いていなければ、マスクは何も描かない（出るのは Rect の2つだけ）
-    assert_eq!(whole(&mut painter, ALL, 0, None).iter().filter(|&&pixel| pixel != 0xFF_FFFF).count(), 1 + 30 * 20);
+    assert_eq!(whole(&mut painter, ALL, (0, 0), None).iter().filter(|&&pixel| pixel != 0xFF_FFFF).count(), 1 + 30 * 20);
 
     let shape = [0xFFAA_BBCC, 0x80FF_0000, 0x0000_FF00, 0xFF00_0000];
     assert!(painter.add_image("shape", common::image(4, 1, false, |x, _| shape[x as usize])));
     assert!(painter.add_image("photo", common::image(3, 2, true, |x, y| x << 24 | y)));
     assert!(painter.add_image("solid", solid(3, 3, 0xFF11_2233)));
     assert!(painter.add_image("half", solid(9, 9, 0x8011_2233)));
-    let pixels = whole(&mut painter, ALL, 0, None);
+    let pixels = whole(&mut painter, ALL, (0, 0), None);
     let row =
         |x: usize, y: usize| [at(&pixels, x, y), at(&pixels, x + 1, y), at(&pixels, x + 2, y), at(&pixels, x + 3, y)];
 
@@ -489,10 +491,10 @@ fn a_new_mask_image_repaints_its_place() {
     page.mask("icon", 50, 100, 16, 16, 0xFF00_8000);
     let mut painter = painter(page.list);
     let mut pixels = vec![EDGE; WIDTH * HEIGHT];
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 0, None), Some(ALL));
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 0), None), Some(ALL));
     assert!(pixels.iter().all(|&pixel| pixel == 0xFF_FFFF));
     assert!(painter.add_image("icon", solid(16, 16, 0xFF00_0000)));
-    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, 0, None), Some(Rect { x: 50, y: 100, w: 16, h: 16 }));
+    assert_eq!(painter.draw(&mut pixels, WIDTH, ALL, (0, 0), None), Some(Rect { x: 50, y: 100, w: 16, h: 16 }));
     assert_eq!((at(&pixels, 50, 100), at(&pixels, 65, 115), at(&pixels, 66, 115)), (0x00_8000, 0x00_8000, 0xFF_FFFF));
 }
 
@@ -549,12 +551,12 @@ fn a_changed_page_repaints_to_the_same_pixels() {
         page.entries.push(around(Item::PopClip));
         let scroll = (step as i32 / 5 * 13) % 400;
         painter.set_page(page.clone());
-        let drawn = painter.draw(&mut pixels, width, area, scroll, None);
+        let drawn = painter.draw(&mut pixels, width, area, (0, scroll), None);
         part += drawn.is_none_or(|r| r.h < height as i32) as i32;
         let mut fresh = Painter::new();
         fresh.set_page(page.clone());
         let mut whole = vec![0; width * height];
-        fresh.draw(&mut whole, width, area, scroll, None);
+        fresh.draw(&mut whole, width, area, (0, scroll), None);
         assert!(pixels == whole, "step {step}");
     }
     assert!(part > 150, "{part}");
@@ -573,7 +575,7 @@ fn overlaid_places_are_erased_after_scrolling() {
     };
     let mut painter = page();
     let mut pixels = vec![EDGE; WIDTH * HEIGHT];
-    painter.draw(&mut pixels, WIDTH, area, 100, None);
+    painter.draw(&mut pixels, WIDTH, area, (0, 100), None);
     let mut scroll = 100;
     for by in [30, -70, 0, 390, 1000] {
         // 端からはみ出すものも、文書の外に描いたものもある
@@ -586,8 +588,8 @@ fn overlaid_places_are_erased_after_scrolling() {
             painter.overlaid(Rect { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 });
         }
         scroll += by;
-        painter.draw(&mut pixels, WIDTH, area, scroll, None);
-        assert!(pixels == whole(&mut page(), area, scroll, None), "scroll {scroll}");
+        painter.draw(&mut pixels, WIDTH, area, (0, scroll), None);
+        assert!(pixels == whole(&mut page(), area, (0, scroll), None), "scroll {scroll}");
     }
 }
 
@@ -612,7 +614,7 @@ fn underlines_skip_the_ink_of_the_text() {
         while painter.missing().is_some() {
             assert!(common::load(&mut painter));
         }
-        let pixels = whole(&mut painter, area, 0, None);
+        let pixels = whole(&mut painter, area, (0, 0), None);
         (10..70).filter(|&x| at(&pixels, x, 54) & 0xFF_FFFF == 0xFF_0000).count()
     };
     assert_eq!(kept("nnn", Some(false)), 60);
@@ -620,4 +622,26 @@ fn underlines_skip_the_ink_of_the_text() {
     assert!(skip > 0 && skip + 6 < plain, "{skip} {plain}");
     // 漢字は、all のときだけ避ける
     assert_eq!(kept("鬱", Some(false)), kept("鬱", None));
+}
+
+// 線は字の高さより太く指定できる。字と重なる所だけを調べる
+#[test]
+fn huge_underlines_look_only_near_the_text() {
+    let mut page = Page::default();
+    page.list.background = 0xFFFF_FFFF;
+    let rect = Rect { x: 10, y: 54, w: 200, h: i32::MAX / 2 };
+    page.list.entries.push(Entry { top: 54, bottom: i32::MAX, item: Item::Underline { rect, color: 0xFFFF_0000, all: false } });
+    page.list.text.push_str("ppp");
+    let item = Item::Text { x: 10, y: 50, font: spec(32), color: 0xFF00_0000, start: 0, len: 3 };
+    page.list.entries.push(Entry { top: 20, bottom: 60, item });
+    let mut painter = painter(page.list);
+    while painter.missing().is_some() {
+        assert!(common::load(&mut painter));
+    }
+    for scroll in [0, 1000] {
+        let pixels = whole(&mut painter, ALL, (0, scroll), None);
+        // 字のある所は途切れ、ない所は続く
+        assert_eq!(at(&pixels, 20, HEIGHT - 1) & 0xFF_FFFF, 0xFF_FFFF);
+        assert_eq!(at(&pixels, 200, HEIGHT - 1) & 0xFF_FFFF, 0xFF_0000);
+    }
 }

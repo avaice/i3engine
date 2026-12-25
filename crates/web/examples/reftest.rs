@@ -639,7 +639,7 @@ fn render(root: &Path, rel: &str) -> Result<Vec<u32>, String> {
         layouter.reset();
     }
     let mut px = vec![0x00FF_FFFFu32; W * H];
-    painter.draw(&mut px, W, Rect { x: 0, y: 0, w: W as i32, h: H as i32 }, 0, None);
+    painter.draw(&mut px, W, Rect { x: 0, y: 0, w: W as i32, h: H as i32 }, (0, 0), None);
     for p in px.iter_mut() {
         *p &= 0x00FF_FFFF;
     }

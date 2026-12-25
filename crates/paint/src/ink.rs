@@ -6,6 +6,7 @@ use font::UNIT;
 use layout::{FontSpec, Item, Rect};
 
 use crate::raster::Bounds;
+use crate::vertical::reach;
 use crate::{Faces, draw_line};
 
 const DILATE: i32 = 13; // 字との間の上限
@@ -28,6 +29,12 @@ pub fn pieces<'a>(faces: &mut Faces, text: &str, items: impl Iterator<Item = &'a
     let area = Bounds::of(rect).and(grown);
     if area.is_empty() {
         return Vec::new();
+    }
+    // 太い線でも、字の届かない所は調べない
+    let near = reach(spec, (x as i64, y as i64), 0);
+    let area = area.and(if upright { Bounds { x0: near.x0, x1: near.x1, ..Bounds::ALL } } else { Bounds { y0: near.y0, y1: near.y1, ..Bounds::ALL } });
+    if area.is_empty() {
+        return vec![rect];
     }
     let size = ((area.x1 - area.x0) as usize, (area.y1 - area.y0) as usize);
     let mut canvas = vec![0u32; size.0 * size.1];

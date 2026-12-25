@@ -214,7 +214,7 @@ struct Shown {
     width: usize,
     height: usize,
     area: Bounds,
-    scroll_y: i32,
+    scroll: (i32, i32),
     focus: Option<usize>,
 }
 
@@ -526,7 +526,8 @@ impl Painter {
             let old = self.units.take().unwrap_or_else(|| diff::units(&self.list, &self.index));
             let new = diff::units(&list, &index);
             let area = shown.area;
-            let view = Bounds { x0: 0, y0: shown.scroll_y, x1: area.x1 - area.x0, y1: shown.scroll_y.saturating_add(area.y1 - area.y0) };
+            let (x, y) = shown.scroll;
+            let view = Bounds { x0: x, y0: y, x1: x.saturating_add(area.x1 - area.x0), y1: y.saturating_add(area.y1 - area.y0) };
             self.stale.extend(diff::changed(&old, &new, view));
             new
         });
@@ -650,7 +651,7 @@ impl Painter {
         if region.is_empty() {
             return;
         }
-        let (dx, dy) = (-(shown.area.x0 as i64), shown.scroll_y as i64 - shown.area.y0 as i64);
+        let (dx, dy) = (shown.scroll.0 as i64 - shown.area.x0 as i64, shown.scroll.1 as i64 - shown.area.y0 as i64);
         self.stale.push(region.moved(dx, dy, Bounds::ALL));
         if self.stale.len() > MANY_STALE {
             self.shown = None;
@@ -682,7 +683,7 @@ impl Painter {
             width: shown.width,
             height: shown.height,
             area: shown.area,
-            scroll_y: shown.scroll_y,
+            scroll: shown.scroll,
             focus: shown.focus,
             selection: &self.selection,
             ground: self.ground,
@@ -691,14 +692,14 @@ impl Painter {
         pass.paint(region);
     }
 
-    /// ページの scroll_y から下を、バッファ（0x00RRGGBB、1行が width 個）の area に描く。focus は選んでいるリンクの番号。
+    /// ページの scroll から右下を、バッファ（0x00RRGGBB、1行が width 個）の area に描く。focus は選んでいるリンクの番号。
     /// 前の draw から変わった所だけを描き、画面に出し直す範囲を返す（変わっていなければ None）
     pub fn draw(
         &mut self,
         pixels: &mut [u32],
         width: usize,
         area: Rect,
-        scroll_y: i32,
+        scroll: (i32, i32),
         focus: Option<usize>,
     ) -> Option<Rect> {
         let width = width.min(i32::MAX as usize);
@@ -708,7 +709,7 @@ impl Painter {
             self.shown = None;
             return None;
         }
-        let old = self.shown.replace(Shown { width, height, area, scroll_y, focus });
+        let old = self.shown.replace(Shown { width, height, area, scroll, focus });
         let stale = core::mem::take(&mut self.stale);
         self.images.next_draw();
         let list = &self.list;
@@ -723,15 +724,16 @@ impl Painter {
             width,
             height,
             area,
-            scroll_y,
+            scroll,
             focus,
             selection: &self.selection,
             ground: self.ground,
             persp: None, space: None, apart: false, twin: None,
         };
-        let rows = (area.y1 - area.y0) as i64;
-        let by = scroll_y as i64 - old.map_or(0, |old| old.scroll_y) as i64;
-        let same = |old: &Shown| (old.width, old.height, old.area) == (width, height, area) && by.abs() < rows;
+        let from = old.map_or((0, 0), |old| old.scroll);
+        let by = (scroll.0 as i64 - from.0 as i64, scroll.1 as i64 - from.1 as i64);
+        let near = by.0 == 0 && by.1.abs() < (area.y1 - area.y0) as i64 || by.1 == 0 && by.0.abs() < (area.x1 - area.x0) as i64;
+        let same = |old: &Shown| (old.width, old.height, old.area) == (width, height, area) && near;
         let Some(old) = old.filter(same) else {
             pass.paint(area);
             return Some(area.rect());
@@ -739,11 +741,16 @@ impl Painter {
 
         let mut changed = None;
         let mut regions = Vec::new();
-        if by != 0 {
+        if by != (0, 0) {
             // 中身をずらして、新しく出た帯だけを描く
-            let by = by as i32;
+            let by = (by.0 as i32, by.1 as i32);
             raster::shift(pass.pixels, width, area, by);
-            let band = if by > 0 { Bounds { y0: area.y1 - by, ..area } } else { Bounds { y1: area.y0 - by, ..area } };
+            let band = match by {
+                (x, 0) if x > 0 => Bounds { x0: area.x1 - x, ..area },
+                (x, 0) => Bounds { x1: area.x0 - x, ..area },
+                (_, y) if y > 0 => Bounds { y0: area.y1 - y, ..area },
+                (_, y) => Bounds { y1: area.y0 - y, ..area },
+            };
             let (dx, dy) = pass.offset();
             regions.push(diff::cover(band.moved(-dx, -dy, Bounds::ALL), &self.backdrops).moved(dx, dy, area));
             changed = Some(area);
@@ -857,7 +864,7 @@ struct Pass<'a> {
     width: usize,
     height: usize,
     area: Bounds,
-    scroll_y: i32,
+    scroll: (i32, i32),
     focus: Option<usize>,
     selection: &'a [(u32, u32)],
     ground: u32,
@@ -923,7 +930,7 @@ fn order(pieces: Vec<Piece>) -> Vec<Piece> {
 impl Pass<'_> {
     // ページの座標に足すと、画面の座標になる量
     fn offset(&self) -> (i64, i64) {
-        (self.area.x0 as i64, self.area.y0 as i64 - self.scroll_y as i64)
+        (self.area.x0 as i64 - self.scroll.0 as i64, self.area.y0 as i64 - self.scroll.1 as i64)
     }
 
     // region（画面の座標。area の中）を描き直す
@@ -1392,7 +1399,7 @@ impl Pass<'_> {
                 width: w,
                 height: h2,
                 area,
-                scroll_y: 0,
+                scroll: (0, 0),
                 focus: None,
                 selection: match &zoomed { Some((_, z)) => &z.selection, None => self.selection },
                 ground: self.ground,

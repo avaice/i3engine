@@ -321,3 +321,25 @@ fn stylesheets_change_while_moving() {
     swap(&mut p, "@keyframes k { from { opacity: .8 } to { opacity: .4 } }");
     near(p.opacity("a", 1000.0), 0.6);
 }
+
+// 論理プロパティは、箱の書く向きに合わせた辺に効く
+#[test]
+fn logical_properties_follow_the_writing_mode() {
+    let mut p = Page::new(
+        "@keyframes k { from { margin-inline-start: 0px } to { margin-inline-start: 100px } }
+         div { writing-mode: vertical-rl }
+         #a { animation: k 1s linear forwards }
+         #b { transition: margin-inline-start 1s linear } #b.on { margin-inline-start: 100px }",
+        "<div id=a></div><div id=b></div>",
+    );
+    p.at(0.0);
+    p.class("b", "on");
+    p.at(0.0);
+    let (a, b) = (p.el("a"), p.el("b"));
+    let s = p.at(500.0);
+    for n in [a, b] {
+        let m = s.get(n).unwrap().size.margin;
+        // 上、右、下、左
+        assert_eq!((m[0], m[3]), (Len::Px(50 * PX), Len::Px(0)));
+    }
+}

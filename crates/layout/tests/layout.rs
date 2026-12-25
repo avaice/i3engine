@@ -1836,7 +1836,7 @@ fn vertical_lines_wrap_at_the_height() {
 #[test]
 fn vertical_percentages_and_margins_use_the_inline_size() {
     let css = "div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 0; padding-left: 10%; width: 50px; height: 50%; background: red }";
-    assert_eq!(rect(&lay("<div><p></p></div>", css), RED), r(0, 0, 60, 50));
+    assert_eq!(rect(&lay("<div><p id=p></p></div>", css), RED), r(0, 0, 60, 50));
 }
 
 #[test]
@@ -1905,4 +1905,47 @@ fn absolute_boxes_that_overflow_stay_in_the_containing_block() {
     assert_eq!(at("place-self: safe end"), (40, 50));
     assert_eq!(at("place-self: start"), (40, 40));
     assert_eq!(at("place-self: end; inset: 0 60px 60px 0"), (0, 10));
+}
+
+// 行が左へ進むか積まれるページは、左へはみ出した分を送って見られる
+#[test]
+fn pages_reach_the_side_where_their_content_overflows() {
+    let sides = |css: &str| {
+        let d = engine::parse("<!doctype html><body><p></p>".as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(&format!("body, p {{ margin: 0 }} p {{ width: 900px; height: 10px }} {css}"), Origin::Author, None);
+        let styles = sheets.compute(&d, &Env { width: 400, height: 300, ..Env::default() }, &States::default());
+        let mut lay = Layouter::new();
+        lay.layout(&d, &styles, Viewport { width: 400, height: 300, scale: 64 }, &mut Fixed);
+        lay.sides()
+    };
+    assert_eq!(sides(""), (0, 900));
+    assert_eq!(sides("body { writing-mode: vertical-lr }"), (0, 900));
+    assert_eq!(sides("body { writing-mode: vertical-rl }"), (-500, 400));
+    assert_eq!(sides("html { direction: rtl }"), (-500, 400));
+    assert_eq!(sides("html { contain: layout } body { writing-mode: vertical-rl }"), (0, 900));
+}
+
+// 空白だけの並びに引いた線は、字を探さずに引く
+#[test]
+fn underlines_of_spaces_are_plain() {
+    let dl = lay("<p>a<span> </span>b</p>", "p { text-decoration: underline } span { color: red }");
+    let lines = |f: fn(&Item) -> bool| dl.entries.iter().filter(|e| f(&e.item)).count();
+    assert_eq!(lines(|i| matches!(i, Item::Underline { .. })), 2);
+    assert_eq!(lines(|i| matches!(i, Item::Rect { .. })), 1);
+}
+
+// 割合は、囲む箱の行の長さ（縦書きでは高さ）に対して解く
+#[test]
+fn computed_percentages_use_the_inline_size() {
+    let doc = engine::parse("<!doctype html><body><div><p id=p></p></div>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 5%; padding-left: 10%; width: 50px; height: 50% }", Origin::Author, None);
+    let mut styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let viewport = Viewport { width: 800, height: 600, scale: 64 };
+    let mut lay = Layouter::new();
+    lay.layout(&doc, &styles, viewport, &mut Fixed);
+    let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, engine::names::ID) == Some("p")).unwrap();
+    let mut get = |name: &str| layout::computed_style(&lay, &doc, &mut styles, &sheets, viewport, p, "", name);
+    assert_eq!(["padding-left", "margin-left", "margin-top", "width", "height"].map(&mut get), ["10px", "5px", "5px", "50px", "50px"]);
 }
