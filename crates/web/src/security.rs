@@ -13,6 +13,7 @@ use i3engine_js::{R, Value, Vm};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::page;
+use crate::permissions::Permissions;
 use crate::url::Url;
 
 // ---- 文書の決まり ----
@@ -41,6 +42,7 @@ pub struct Context {
     /// 文書を取ってきた相手の場所
     pub space: Space,
     pub storage: Storage,
+    pub permissions: Permissions,
 }
 
 /// 通信の要求元
@@ -610,6 +612,11 @@ impl Policy {
         };
         host_ok && port_ok && (redirected || path_matches(path, &url.pathname()))
     }
+}
+
+/// 出どころ url が、host-source か scheme-source の source に合うか
+pub(crate) fn source_matches(source: &str, url: &Url) -> bool {
+    Policy { directives: Vec::new(), own: Some(url.clone()) }.source_matches(source, url, false)
 }
 
 fn scheme_matches(allowed: &str, scheme: &str) -> bool {
