@@ -1310,7 +1310,7 @@ impl Layouter {
     }
 
     /// ページ全体が縦書きか
-    pub(crate) fn sideways(&self) -> bool {
+    pub fn sideways(&self) -> bool {
         self.page.crosses()
     }
 
