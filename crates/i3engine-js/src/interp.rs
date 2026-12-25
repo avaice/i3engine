@@ -173,21 +173,62 @@ impl Vm {
         }
     }
 
+    // ---- 打ち切り ----
+
+    /// 実行中のスクリプトを打ち切る（HTML の abort a running script）。組み込み関数は、返した値をそのまま Err で返す。
+    /// catch と finally を通らずに、Rust が始めた一番外の呼び出し（enter）まで戻る。それまで新しい呼び出しは始まらない
+    pub fn abort(&mut self) -> Value {
+        self.aborting = true;
+        Value::HOLE
+    }
+
+    /// 例外が abort によるものか。HOLE は JS に見せない値なので、呼び出しの引数や例外のプロパティにしない
+    pub fn is_abort(e: Value) -> bool {
+        e == Value::HOLE
+    }
+
+    /// 打ち切って、一番外の呼び出しへ戻る途中か
+    pub(crate) fn unwinding_abort(&self) -> bool {
+        self.aborting && self.entered > 0
+    }
+
+    #[inline(always)]
+    fn enter(&mut self) -> R<()> {
+        if self.aborting {
+            if self.entered > 0 {
+                return Err(Value::HOLE);
+            }
+            self.aborting = false;
+        }
+        self.entered += 1;
+        Ok(())
+    }
+
+    /// enter と対。途中の組み込み関数が打ち切りを受け止めていても、続けない
+    #[inline(always)]
+    fn leave<T>(&mut self, r: R<T>) -> R<T> {
+        self.entered -= 1;
+        if self.aborting { Err(Value::HOLE) } else { r }
+    }
+
     // ---- 呼び出し（Rust から） ----
 
     /// f(this, ...args)
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
-        if !self.multi_realm {
-            return self.call_in(f, this, args);
-        }
+        self.enter()?;
         let saved = self.realm;
         let r = self.call_in(f, this, args);
-        self.switch_realm(saved);
-        r
+        if self.multi_realm {
+            self.switch_realm(saved);
+        }
+        self.leave(r)
     }
 
     fn call_in(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.note_stack();
+        if args.contains(&Value::HOLE) {
+            return Err(Value::HOLE); // 打ち切りの値を、例外として渡そうとしている
+        }
         if !self.heap_is_object(f) {
             let d = self.describe(f);
             return Err(self.type_error(&alloc::format!("{} is not a function", d)));
@@ -252,17 +293,20 @@ impl Vm {
 
     /// new f(...args)
     pub fn construct(&mut self, f: Value, args: &[Value], new_target: Value) -> R<Value> {
-        if !self.multi_realm {
-            return self.construct_in(f, args, new_target);
-        }
+        self.enter()?;
         let saved = self.realm;
         let r = self.construct_in(f, args, new_target);
-        self.switch_realm(saved);
-        r
+        if self.multi_realm {
+            self.switch_realm(saved);
+        }
+        self.leave(r)
     }
 
     fn construct_in(&mut self, f: Value, args: &[Value], new_target: Value) -> R<Value> {
         self.note_stack();
+        if args.contains(&Value::HOLE) {
+            return Err(Value::HOLE); // 打ち切りの値を、例外として渡そうとしている
+        }
         if !self.is_constructor(f) {
             let d = self.describe(f);
             return Err(self.type_error(&alloc::format!("{} is not a constructor", d)));
@@ -464,6 +508,9 @@ impl Vm {
         construct: bool,
         boundary: bool,
     ) -> R<()> {
+        if self.aborting {
+            return Err(Value::HOLE);
+        }
         if self.frames.len() >= MAX_FRAMES || boundary && self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
@@ -523,6 +570,7 @@ impl Vm {
     /// スクリプトの最上位を実行する
     pub fn run_script(&mut self, code: Value) -> R<Value> {
         self.note_stack();
+        self.enter()?;
         let saved = self.realm;
         self.enter_code_realm(code);
         let global = self.global;
@@ -535,7 +583,7 @@ impl Vm {
             Err(e) => Err(e),
         };
         self.switch_realm(saved);
-        r
+        self.leave(r)
     }
 
     // ---- ジェネレータと async ----
@@ -624,13 +672,13 @@ impl Vm {
 
     /// 止まっているジェネレータを再開する
     pub fn resume(&mut self, g: Value, mode: u8, value: Value) -> R<Exit> {
-        if !self.multi_realm {
-            return self.resume_in(g, mode, value);
-        }
+        self.enter()?;
         let saved = self.realm;
         let r = self.resume_in(g, mode, value);
-        self.switch_realm(saved);
-        r
+        if self.multi_realm {
+            self.switch_realm(saved);
+        }
+        self.leave(r)
     }
 
     fn resume_in(&mut self, g: Value, mode: u8, value: Value) -> R<Exit> {
@@ -754,7 +802,7 @@ impl Vm {
             let Some(f) = self.frames.last().copied() else { return Ok(false) };
             let code = self.code(f.code);
             let at = f.pc.saturating_sub(1);
-            let h = code.handlers.iter().find(|h| h.start <= at && at < h.end && (h.finally || !marker)).copied();
+            let h = code.handlers.iter().find(|h| h.start <= at && at < h.end && (h.finally || !marker) && !Self::is_abort(ex)).copied();
             if let Some(h) = h {
                 let fr = self.frames.last_mut().unwrap();
                 fr.pc = h.target;
@@ -793,6 +841,9 @@ impl Vm {
             match self.run_inner() {
                 Ok(exit) => return Ok(exit),
                 Err(ex) => {
+                    // 打ち切る途中で組み込み関数が別の例外に替えても、打ち切りのまま
+                    self.aborting |= Self::is_abort(ex);
+                    let ex = if self.aborting { Value::HOLE } else { ex };
                     if self.unwind(ex)? {
                         continue;
                     }
@@ -3601,10 +3652,12 @@ impl Vm {
 
     // ---- ジョブ ----
 
-    /// マイクロタスクをすべて実行する
+    /// マイクロタスクをすべて実行する。途中で打ち切られたら、残りは次に呼ばれたときに実行する
     pub fn run_jobs(&mut self) {
         self.note_stack();
-        while let Some(job) = self.jobs.pop_front() {
+        self.aborting &= self.entered > 0;
+        while !self.aborting && let Some(job) = self.jobs.pop_front() {
+            self.entered += 1;
             match job {
                 Job::Reaction { reaction, arg, rejected } => {
                     self.roots.extend_from_slice(&[reaction, arg]);
@@ -3617,7 +3670,9 @@ impl Vm {
                     let r = self.call(f, this, &args[..argc as usize]);
                     let n = self.roots.len();
                     self.roots.truncate(n - 4);
-                    if let Err(e) = r {
+                    if let Err(e) = r
+                        && !Self::is_abort(e)
+                    {
                         // thenable の then が投げたら、その Promise を拒否する（reject が渡されている Job）
                         if args[1] == Value::UNDEFINED || self.call(args[1], Value::UNDEFINED, &[e]).is_err() {
                             self.report_uncaught(e);
@@ -3625,6 +3680,7 @@ impl Vm {
                     }
                 }
             }
+            self.entered -= 1;
             if self.imports.iter().any(|i| !i.taken) {
                 if let Some(mut h) = self.host.take() {
                     h.imports_pending(self);
@@ -3640,6 +3696,9 @@ impl Vm {
     }
 
     pub fn report_uncaught(&mut self, e: Value) {
+        if Self::is_abort(e) {
+            return;
+        }
         if let Some(hook) = self.error_hook.take() {
             let handled = hook(self, e);
             self.error_hook = Some(hook);

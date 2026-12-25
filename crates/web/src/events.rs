@@ -2034,6 +2034,9 @@ fn stack_position(vm: &mut Vm, e: Value) -> (String, u32, u32) {
 
 /// 捕まえられなかった例外を報告する: window の error イベント → 取り消されなければコンソール
 pub fn report_exception(vm: &mut Vm, e: Value) {
+    if Vm::is_abort(e) {
+        return;
+    }
     page(vm).events.reported = page(vm).events.reported.wrapping_add(1);
     if page(vm).events.reporting {
         report_to_console(vm, e);
