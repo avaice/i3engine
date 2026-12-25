@@ -21,24 +21,57 @@ function absURL(v, who, prop) {
   return h;
 }
 const noFrag = (u) => u.replace(/#.*/s, '');
-const histState = { entries: null, idx: 0 };
-function histInit() { if (!histState.entries) histState.entries = [{ url: curURL(), state: null }]; return histState; }
-function navigateTo(h, replace) {
+// この文書の履歴。entries は { url, state, manual }（manual は scrollRestoration が manual か）、
+// before と after は、その前後にある別の文書の項目の数
+const histState = { entries: null, idx: 0, before: 0, after: 0 };
+function histInit() { if (!histState.entries) histState.entries = [{ url: curURL(), state: null, manual: false }]; return histState; }
+const HIST_PUSH = 0, HIST_REPLACE = 1, HIST_TRAVERSE = 2, HIST_RESTORATION = 3;
+function histTell(kind, delta = 0) {
+  const e = histState.entries[histState.idx];
+  N.histUpdate(e.url, kind, e.state === null || kind > HIST_REPLACE ? '' : packValue(e.state), delta, e.manual);
+}
+// 項目を足すか、今の項目と置き換える
+function histCommit(url, state, replace) {
+  const hs = histInit();
+  N.setUrl(url);
+  const e = { url, state, manual: hs.entries[hs.idx].manual };
+  if (replace) hs.entries[hs.idx] = e;
+  else { hs.entries.splice(++hs.idx, Infinity, e); hs.after = 0; }
+  histTell(replace ? HIST_REPLACE : HIST_PUSH);
+}
+// アプリが、前からある項目を渡す: rows は [URL, 状態, manual]
+N.histSet = (before, idx, after, ...rows) => {
+  const entries = [];
+  for (let i = 0; i < rows.length; i += 3) entries.push({ url: rows[i], state: rows[i + 1] === '' ? null : unpackValue(rows[i + 1])[0], manual: rows[i + 2] });
+  entries[idx].url = curURL();
+  Object.assign(histState, { entries, idx, before, after });
+};
+// 履歴を delta だけたどる。行き先が別の文書なら false
+N.histStep = (delta) => {
+  const hs = histInit(), e = hs.entries[hs.idx + delta];
+  if (!e) return false;
+  const old = curURL();
+  N.setUrl(e.url);
+  hs.idx += delta;
+  histTell(HIST_TRAVERSE, delta);
+  window.dispatchEvent(new PopStateEvent('popstate', { state: e.state }));
+  if (old !== e.url && noFrag(old) === noFrag(e.url)) setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: old, newURL: e.url })), 0);
+  return true;
+};
+// link はリンクから。location での移動は、読み終わる前で利用者の操作もなければ、今の項目と置き換える
+function navigateTo(h, replace, link = false) {
   if (h.startsWith('javascript:')) return;
   const cur = curURL();
+  if (h === cur || !link && !N.loaded() && !(N.userActivation() & 2)) replace = true;
   if (h.indexOf('#') >= 0 && noFrag(h) === noFrag(cur)) {
     // 同じ文書の中の移動（同じ URL なら履歴を増やさない）
-    const hs = histInit();
-    if (h === cur) replace = true;
-    N.setUrl(h);
-    if (replace) hs.entries[hs.idx] = { url: h, state: null };
-    else { hs.entries.splice(hs.idx + 1); hs.entries.push({ url: h, state: null }); hs.idx++; }
-    N.histUpdate(h, replace ? 1 : 0);
+    histCommit(h, null, replace);
     if (h !== cur) setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: cur, newURL: h })), 0);
     return;
   }
   N.navigate(h, !!replace);
 }
+N.followLink = (h) => navigateTo(h, false, true);
 class Location {
   constructor(t) { if (t !== tok) illegal(); }
   assign(url) { navigateTo(absURL(url, 'assign'), false); }
@@ -80,7 +113,6 @@ defG('Location', Location);
 // ---- history ----
 function sameOriginURL(h) { const a = N.urlParts(h), b = N.urlParts(curURL()); return !!a && !!b && a[9] === b[9] && (a[9] !== 'null' || noFrag(h) === noFrag(curURL())); }
 function histChange(fn, state, url) {
-  const hs = histInit();
   const st = cloneT(state, undefined, `${fn}' on 'History`);
   let h = curURL();
   if (url !== undefined && url !== null) {
@@ -91,49 +123,38 @@ function histChange(fn, state, url) {
     }
     h = n;
   }
-  N.setUrl(h);
-  return [hs, st, h];
+  return [st, h];
 }
 class History {
-  constructor(t) { if (t !== tok) illegal(); this._sr = 'auto'; }
-  get length() { return histInit().entries.length; }
+  constructor(t) { if (t !== tok) illegal(); }
+  get length() { const hs = histInit(); return hs.before + hs.entries.length + hs.after; }
   get state() { const hs = histInit(); return hs.entries[hs.idx].state; }
-  get scrollRestoration() { return this._sr; }
-  set scrollRestoration(v) { v = String(v); if (v === 'auto' || v === 'manual') this._sr = v; }
+  get scrollRestoration() { const hs = histInit(); return hs.entries[hs.idx].manual ? 'manual' : 'auto'; }
+  set scrollRestoration(v) {
+    v = String(v);
+    if (v !== 'auto' && v !== 'manual') return;
+    const hs = histInit();
+    hs.entries[hs.idx].manual = v === 'manual';
+    histTell(HIST_RESTORATION);
+  }
   pushState(state, title = '', url = undefined) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'pushState' on 'History': 2 arguments required, but only ${arguments.length} present.`);
-    const [hs, st, h] = histChange('pushState', state, url);
-    hs.entries.splice(hs.idx + 1);
-    hs.entries.push({ url: h, state: st });
-    hs.idx++;
-    N.histUpdate(h, 0);
+    const [st, h] = histChange('pushState', state, url);
+    histCommit(h, st, false);
   }
   replaceState(state, title = '', url = undefined) {
     if (arguments.length < 2) throw new TypeError(`Failed to execute 'replaceState' on 'History': 2 arguments required, but only ${arguments.length} present.`);
-    const [hs, st, h] = histChange('replaceState', state, url);
-    hs.entries[hs.idx] = { url: h, state: st };
-    N.histUpdate(h, 1);
+    const [st, h] = histChange('replaceState', state, url);
+    histCommit(h, st, true);
   }
   go(delta = 0) {
     delta = Math.trunc(Number(delta)) || 0;
     if (delta === 0) { N.reload(); return; }
-    const hs = histInit();
-    const t = hs.idx + delta;
-    if (t < 0 || t >= hs.entries.length) { N.histGo(delta); return; }
-    setTimeout(() => {
-      const old = curURL();
-      hs.idx = t;
-      const e = hs.entries[t];
-      N.setUrl(e.url);
-      N.histUpdate(e.url, 2);
-      window.dispatchEvent(new PopStateEvent('popstate', { state: e.state }));
-      if (old !== e.url && noFrag(old) === noFrag(e.url)) window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: old, newURL: e.url }));
-    }, 0);
+    setTimeout(() => { if (!N.histStep(delta)) N.histGo(delta); }, 0);
   }
   back() { this.go(-1); }
   forward() { this.go(1); }
 }
-Object.defineProperty(History.prototype, '_sr', { writable: true, enumerable: false });
 Object.defineProperty(History.prototype, Symbol.toStringTag, { value: 'History', configurable: true });
 defG('History', History);
 { const h = new History(tok); Object.defineProperty(gl, 'history', { get() { return h; }, enumerable: true, configurable: true }); }

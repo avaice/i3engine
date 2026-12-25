@@ -2,15 +2,15 @@ http://test/net_location.html|http://test|http:|test|test||/net_location.html|||
 http://test/net_location.html|http://test/net_location.html|test|true|true|true
 [object Location][object History]
 1||auto
-[history push] http://test/net_location.html#a
-after hash http://test/net_location.html#a 2
+[history replace] http://test/net_location.html#a
+after hash http://test/net_location.html#a 1
 hashchange http://test/net_location.html -> http://test/net_location.html#a #a
 [history push] http://test/p/q?x=1
-pushed /p/q ?x=1 3 {"n":1,"d":[1,2]} false
+pushed /p/q ?x=1 2 {"n":1,"d":[1,2]} false
 [history push] http://test/p/r
-pushed http://test/p/r 4
+pushed http://test/p/r 3
 [history replace] http://test/p/r
-replaced http://test/p/r {"n":3} 4
+replaced http://test/p/r {"n":3} 3
 [history replace] http://test/p/r#frag
 replaced http://test/p/r#frag
 DOMException: SecurityError: Failed to execute 'pushState' on 'History': A history state object with URL 'http://other.example/' cannot be created in a document with origin 'http://test' and URL 'http://test/p/r#frag'.
@@ -24,9 +24,9 @@ now http://test/p/q?x=1 {"n":1,"d":[1,2]}
 popstate null http://test/net_location.html#a
 [history traverse] http://test/p/q?x=1
 popstate {"n":1,"d":[1,2]} http://test/p/q?x=1
+http://test/p/q?x=1
 [history go] -10
 [history go] 5
-http://test/p/q?x=1
 manual
 [navigate] http://test/other?a=1
 [navigate replace] http://test/p/rel
@@ -40,8 +40,8 @@ still http://test/p/q?x=1
 DOMException: SyntaxError: Failed to execute 'assign' on 'Location': 'http://[' is not a valid URL.
 http://test
 [history push] http://test/p/q?x=1#frag
-hash 4
-same hash 4
+hash 3
+same hash 3
 hashchange http://test/p/q?x=1 -> http://test/p/q?x=1#frag #frag
 [history push] http://test/p/q?x=1#
 empty hash http://test/p/q?x=1#

@@ -70,11 +70,11 @@ const get = (url, init) => fetch(url, init).then(async (r) => [r.type, r.status,
   window.onerror = null;
 
   fails('pushState', () => history.pushState(null, '', 'http://other/'));
-  const push = Array.prototype.push;
+  const splice = Array.prototype.splice;
   let entries;
-  Array.prototype.push = function (...a) { if (a[0] && a[0].url) entries = this; return push.apply(this, a); };
+  Array.prototype.splice = function (...a) { if (a[2] && a[2].url) entries = this; return splice.apply(this, a); };
   history.pushState(null, '', '#a');
-  Array.prototype.push = push;
+  Array.prototype.splice = splice;
   if (entries) entries[0].url = 'http://other/';
   history.back();
   await new Promise((r) => setTimeout(r, 50));

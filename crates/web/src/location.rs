@@ -1,6 +1,7 @@
 //! URL・location・history・環境（ウィンドウの大きさ、navigator）・cookie の下請け（JS から N.* で呼ぶ）
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
@@ -8,6 +9,29 @@ use i3engine_js::{R, Value, Vm};
 use crate::page;
 use crate::security::Sandbox;
 use crate::url::{self, Url};
+
+/// 履歴の項目
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryEntry {
+    pub url: String,
+    /// history.state を文字にしたもの（frame.js の packValue）。null なら空
+    pub state: String,
+    /// history.scrollRestoration が manual か
+    pub manual: bool,
+}
+
+/// 同じ文書の中での、履歴の変わり方
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryStep {
+    /// 今の項目の次に足した（先にあった項目は消える）
+    Push,
+    /// 今の項目と置き換えた
+    Replace,
+    /// この数だけたどった
+    Traverse(i32),
+    /// 今の項目の scrollRestoration だけが変わった
+    Restoration,
+}
 
 /// ウィンドウと画面の様子（アプリが答える）
 #[derive(Clone, Debug)]
@@ -160,14 +184,21 @@ fn reload(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
-/// histUpdate(url, kind): 0 pushState、1 replaceState、2 同じ文書の履歴をたどった
+/// histUpdate(url, kind, state, delta, manual): kind は env.js の HIST_*
 fn hist_update(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let u = rs(vm, arg(args, 0))?;
     if !may_become(vm, &u) {
         return Err(refuse_url(vm));
     }
-    let kind = vm.to_number(arg(args, 1))? as u8;
-    page(vm).embedder.history_update(&u, kind);
+    let step = match vm.to_number(arg(args, 1))? as u8 {
+        0 => HistoryStep::Push,
+        1 => HistoryStep::Replace,
+        2 => HistoryStep::Traverse(vm.to_number(arg(args, 3))? as i32),
+        _ => HistoryStep::Restoration,
+    };
+    let state = rs(vm, arg(args, 2))?;
+    let manual = vm.to_boolean(arg(args, 4));
+    page(vm).embedder.history_change(step, &HistoryEntry { url: u, state, manual });
     Ok(Value::UNDEFINED)
 }
 
@@ -175,6 +206,11 @@ fn hist_go(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let d = vm.to_number(arg(args, 0))? as i32;
     page(vm).embedder.history_go(d);
     Ok(Value::UNDEFINED)
+}
+
+/// loaded(): load イベントを出し終えたか
+fn loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::bool(crate::events::loaded(vm)))
 }
 
 fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -250,7 +286,8 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "setUrl", 1, set_url);
     builtins::method(vm, n, "navigate", 2, navigate);
     builtins::method(vm, n, "reload", 0, reload);
-    builtins::method(vm, n, "histUpdate", 2, hist_update);
+    builtins::method(vm, n, "histUpdate", 5, hist_update);
+    builtins::method(vm, n, "loaded", 0, loaded);
     builtins::method(vm, n, "histGo", 1, hist_go);
     builtins::method(vm, n, "env", 0, env);
     builtins::method(vm, n, "resizeWindow", 2, resize_window);
@@ -262,6 +299,23 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "setDispatch", 1, crate::net::set_dispatch);
 }
 
+/// prelude が N に置いた関数を呼ぶ
+pub(crate) fn call_prelude(vm: &mut Vm, name: &str, args: &[Value]) -> Option<Value> {
+    let n = page(vm).prelude_n;
+    if !n.is_ref() {
+        return None;
+    }
+    let k = vm.key_from_str(name);
+    let f = vm.get(n, k, n).ok().filter(|&f| vm.is_callable(f))?;
+    match vm.call(f, n, args) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            crate::events::report_exception(vm, e);
+            None
+        }
+    }
+}
+
 impl crate::Page {
     /// 文書の文字コードを決める（読み込み前に呼ぶ。既定は UTF-8）。charset のないスクリプトもこれで読む
     pub fn set_charset(vm: &Vm, charset: fetch::encoding::Encoding) {
@@ -271,14 +325,32 @@ impl crate::Page {
     /// 文書の URL を決める（読み込み前に呼ぶ）。以前のものがあれば置き換える
     pub fn set_url(vm: &mut Vm, url: &str) {
         page(vm).url = String::from(url);
-        let n = page(vm).prelude_n;
-        if n.is_ref() {
-            let k = vm.key_from_str("urlChanged");
-            if let Ok(f) = vm.get(n, k, n) {
-                if vm.is_callable(f) {
-                    let _ = vm.call(f, n, &[]);
-                }
+        call_prelude(vm, "urlChanged", &[]);
+    }
+
+    /// 前からある履歴を渡す（set_url の後、読み込み前に呼ぶ）。entries はこの文書の項目で、at が今のもの。
+    /// before と after は、その前後にある別の文書の項目の数
+    pub fn set_history(vm: &mut Vm, before: usize, entries: &[HistoryEntry], at: usize, after: usize) {
+        let base = vm.roots.len();
+        let mut args = Vec::with_capacity(3 + entries.len() * 3);
+        args.extend([before, at, after].map(|n| Value::smi(n as i32)));
+        for entry in entries {
+            for text in [&entry.url, &entry.state] {
+                let text = vm.new_str(text);
+                vm.roots.push(text);
+                args.push(text);
             }
+            args.push(Value::bool(entry.manual));
         }
+        call_prelude(vm, "histSet", &args);
+        vm.roots.truncate(base);
+    }
+
+    /// 利用者の操作で、履歴を delta だけたどる（popstate などを出す）。行き先が別の文書なら false
+    pub fn traverse_history(vm: &mut Vm, delta: i32) -> bool {
+        vm.note_stack();
+        let moved = call_prelude(vm, "histStep", &[Value::smi(delta)]) == Some(Value::bool(true));
+        crate::events::checkpoint(vm);
+        moved
     }
 }

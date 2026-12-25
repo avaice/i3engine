@@ -110,6 +110,15 @@ pub trait Embedder {
     fn reload(&mut self) {}
     /// pushState(0) / replaceState(1) / 同じ文書の履歴をたどった(2) で文書の URL が変わった
     fn history_update(&mut self, _url: &str, _kind: u8) {}
+    /// 今の履歴の項目が変わった。entry は変わった後のもの（Traverse と Restoration では state は空）
+    fn history_change(&mut self, step: location::HistoryStep, entry: &location::HistoryEntry) {
+        match step {
+            location::HistoryStep::Push => self.history_update(&entry.url, 0),
+            location::HistoryStep::Replace => self.history_update(&entry.url, 1),
+            location::HistoryStep::Traverse(_) => self.history_update(&entry.url, 2),
+            location::HistoryStep::Restoration => {}
+        }
+    }
     /// history.back/forward/go で、この文書の外の履歴へ動く
     fn history_go(&mut self, _delta: i32) {}
 
