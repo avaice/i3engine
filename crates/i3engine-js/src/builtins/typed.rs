@@ -2276,6 +2276,15 @@ fn atomic_index(vm: &mut Vm, v: View, i: Value) -> R<usize> {
     Ok(idx)
 }
 
+/// 引数の変換でバッファの大きさが変わりうるので、アクセスの直前に確かめ直す（RevalidateAtomicAccess）
+fn atomic_revalidate(vm: &mut Vm, ta: Value, i: usize, write: bool) -> R<View> {
+    let v = atomic_view(vm, ta, false, write)?;
+    if i >= v.len {
+        return Err(vm.range_error("Invalid atomic access index"));
+    }
+    Ok(v)
+}
+
 /// 書く値を変換する。(ビット, 戻り値にする値)
 fn atomic_operand(vm: &mut Vm, t: u8, v: Value) -> R<(u64, Value)> {
     if is_big(t) {
@@ -2339,7 +2348,7 @@ fn atomic_rmw(vm: &mut Vm, args: &[Value], f: fn(u64, u64) -> u64) -> R<Value> {
     let v = atomic_view(vm, ta, false, true)?;
     let i = atomic_index(vm, v, arg(args, 1))?;
     let (x, _) = atomic_operand(vm, v.t, arg(args, 2))?;
-    let v = atomic_view(vm, ta, false, true)?;
+    let v = atomic_revalidate(vm, ta, i, true)?;
     let size = SIZES[v.t as usize];
     let p = v.data + i * size;
     let old = loop {
@@ -2374,6 +2383,7 @@ fn atomics_load(vm: &mut Vm, _t: Value, args: &[Value]) -> R<Value> {
     let ta = arg(args, 0);
     let v = atomic_view(vm, ta, false, false)?;
     let i = atomic_index(vm, v, arg(args, 1))?;
+    let v = atomic_revalidate(vm, ta, i, false)?;
     let raw = atomic_raw(vm, v, i);
     Ok(value_from_bytes(vm, v.t, &raw.to_le_bytes()))
 }
@@ -2383,7 +2393,7 @@ fn atomics_store(vm: &mut Vm, _t: Value, args: &[Value]) -> R<Value> {
     let v = atomic_view(vm, ta, false, true)?;
     let i = atomic_index(vm, v, arg(args, 1))?;
     let (x, ret) = atomic_operand(vm, v.t, arg(args, 2))?;
-    let v = atomic_view(vm, ta, false, true)?;
+    let v = atomic_revalidate(vm, ta, i, true)?;
     let size = SIZES[v.t as usize];
     at_store(v.data + i * size, size, x & size_mask(size));
     Ok(ret)
@@ -2395,7 +2405,7 @@ fn atomics_compare_exchange(vm: &mut Vm, _t: Value, args: &[Value]) -> R<Value> 
     let i = atomic_index(vm, v, arg(args, 1))?;
     let (expected, _) = atomic_operand(vm, v.t, arg(args, 2))?;
     let (repl, _) = atomic_operand(vm, v.t, arg(args, 3))?;
-    let v = atomic_view(vm, ta, false, true)?;
+    let v = atomic_revalidate(vm, ta, i, true)?;
     let size = SIZES[v.t as usize];
     let mask = size_mask(size);
     let old = match at_cas(v.data + i * size, size, expected & mask, repl & mask) {
