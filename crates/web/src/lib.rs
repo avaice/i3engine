@@ -221,8 +221,10 @@ pub trait Embedder {
     fn scroll_position(&mut self, _doc: &Document, _node: Option<NodeId>) -> (f64, f64) {
         (0.0, 0.0)
     }
-    /// スクロールする（範囲に収めるのはアプリ）。smooth は behavior: 'smooth'
-    fn scroll_to(&mut self, _doc: &Document, _node: Option<NodeId>, _x: f64, _y: f64, _smooth: bool) {}
+    /// スクロールする（範囲に収めるのはアプリ）。smooth は behavior: 'smooth'。あとから少しずつ動かすなら、その量を返す
+    fn scroll_to(&mut self, _doc: &Document, _node: Option<NodeId>, _x: f64, _y: f64, _smooth: bool) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     /// ビューポートの点にある要素。手前から
     fn hit_test(&mut self, _doc: &Document, _x: f64, _y: f64) -> Vec<NodeId> {
         Vec::new()

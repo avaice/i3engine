@@ -218,8 +218,8 @@ pub fn selected(vm: &mut Vm, el: NodeId, start: u32, end: u32, backward: bool) {
     events::checkpoint(vm);
 }
 
-/// ページか、要素 el の中がスクロールした
-pub fn scrolled(vm: &mut Vm, el: Option<NodeId>) {
+/// ページか、要素 el の中がスクロールした。done は、続けて動かさないとき
+pub fn scrolled(vm: &mut Vm, el: Option<NodeId>, done: bool) {
     vm.note_stack();
     let doc = &page(vm).doc;
     if el.is_some_and(|el| !doc.is_alive(el)) {
@@ -228,7 +228,9 @@ pub fn scrolled(vm: &mut Vm, el: Option<NodeId>) {
     let target = Target::Node(el.unwrap_or(doc.root()));
     // 文書の scroll だけが、ウィンドウまで上がる
     events::fire(vm, target, "scroll", el.is_none(), false);
-    events::fire(vm, target, "scrollend", el.is_none(), false);
+    if done {
+        events::fire(vm, target, "scrollend", el.is_none(), false);
+    }
     events::checkpoint(vm);
 }
 
