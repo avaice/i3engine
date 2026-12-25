@@ -297,7 +297,7 @@ fn may_play(vm: &mut Vm, node: NodeId) -> bool {
     used || s.unlocked || video && silent(s)
 }
 
-/// 再生を始める。may_play を確かめてから呼ぶ
+/// 再生を始める。直前に may_play を確かめる
 fn start(vm: &mut Vm, node: NodeId) {
     let active = crate::input::active(vm);
     let s = slot_of(vm, node);
@@ -454,11 +454,14 @@ fn me_may_play(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(may_play(vm, node)))
 }
 
-/// mePlay(要素): meMayPlay を確かめてから呼ぶ
+/// mePlay(要素) → 再生したか。meMayPlay のあとでページのコードが音を出せるので、始める直前にも確かめる
 fn me_play(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let node = slot(vm, arg(args, 0))?.node;
-    start(vm, node);
-    Ok(Value::UNDEFINED)
+    let ok = may_play(vm, node);
+    if ok {
+        start(vm, node);
+    }
+    Ok(Value::bool(ok))
 }
 
 fn me_pause(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {

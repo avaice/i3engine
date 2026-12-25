@@ -243,14 +243,14 @@
   meth(ME, 'canPlayType', function canPlayType(type) { return N.mediaCanPlay(String(type)); });
   meth(ME, 'load', function () { load(this); });
   meth(ME, 'play', function play() {
-    if (!N.meMayPlay(this)) return Promise.reject(dom('play() failed because the user didn\'t interact with the document first.', 'NotAllowedError'));
+    const denied = () => Promise.reject(dom('play() failed because the user didn\'t interact with the document first.', 'NotAllowedError'));
+    if (!N.meMayPlay(this)) return denied();
     if (!attached(this)) {
       if (!this[kErr] && (this[kObj] || this.hasAttribute('src'))) load(this);
       if (!attached(this)) return Promise.reject(dom('The element has no supported sources.', 'NotSupportedError'));
     }
     N.meSet(this, 12, this.loop);
-    N.mePlay(this);
-    return Promise.resolve();
+    return N.mePlay(this) ? Promise.resolve() : denied();
   });
   meth(ME, 'pause', function pause() { N.mePause(this); });
   meth(ME, 'addTextTrack', function addTextTrack(kind, label = '', language = '') {

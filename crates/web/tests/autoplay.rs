@@ -81,6 +81,9 @@ fn autoplay() {
         (AfterActivation, "", "v.volume = 0; P(v)", "v.volume = 1; S(v)", "play stop"),
         (AfterActivation, "", "v.muted = true; v.volume = 0; P(v)", "v.muted = false; S(v); v.volume = 1; S(v)", "play play stop"),
         (Allowed, "", "v.muted = true; P(v)", "v.muted = false; S(v)", "play play"),
+        // play() の途中で動くページのコードが音を出しても、抜けられない
+        (Blocked, "", "v.muted = true; Object.defineProperty(v, 'loop', { get() { v.muted = false; return false; } }); P(v)", "", "NotAllowedError stop"),
+        (Blocked, "", "const w = document.createElement('video'); w.muted = true; const has = w.hasAttribute; w.hasAttribute = (n) => { w.src = 'a.mp4'; w.muted = false; return has.call(w, n); }; P(w)", "", "NotAllowedError stop"),
         // autoplay 属性は、データがそろったときに決まる
         (Allowed, "", "v.autoplay = true; S(v)", "S(v)", "stop play"),
         (AfterActivation, "", "v.autoplay = true", "S(v); v.muted = true", "stop"),
