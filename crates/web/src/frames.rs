@@ -306,13 +306,8 @@ fn remote_call(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let from = page(vm).frames.parent.as_ref().filter(|_| to == PARENT).map(|(_, el)| *el);
     note_called(vm, &link);
     let stack_base = vm.stack_base;
-    match visit(vm, &link, |other| serve(other, stack_base, from, &text)) {
-        Some(Ok(Some(answer))) => Ok(vm.new_str(&answer)),
-        // 相手の中で打ち切られたら、呼んだ側も打ち切る
-        Some(Err(e)) if Vm::is_abort(e) => Err(vm.abort()),
-        Some(Err(_)) => Err(vm.range_error("Maximum call stack size exceeded")),
-        Some(Ok(None)) | None => Ok(Value::UNDEFINED),
-    }
+    let answer = visit(vm, &link, |other| serve(other, stack_base, from, &text)).unwrap_or(Ok(None));
+    Ok(answered(vm, answer)?.map_or(Value::UNDEFINED, |answer| vm.new_str(&answer)))
 }
 
 // 頼まれた側。from は頼んだ iframe（None なら親）
@@ -337,19 +332,36 @@ fn serve(vm: &mut Vm, stack_base: usize, from: Option<NodeId>, text: &str) -> R<
 
 /// この文書の要素にフォーカスが移るので、外の文書のフォーカスも、この文書を出している iframe へ移す。
 /// 出どころの違う文書のフォーカスは動かさない
-pub(crate) fn claim_focus(vm: &mut Vm) {
-    let Some(link) = peer(vm, PARENT).cloned() else { return };
-    let Some(el) = page(vm).frames.parent.as_ref().map(|(_, el)| *el) else { return };
+pub(crate) fn claim_focus(vm: &mut Vm) -> R<()> {
+    let Some(link) = peer(vm, PARENT).cloned() else { return Ok(()) };
+    let Some(el) = page(vm).frames.parent.as_ref().map(|(_, el)| *el) else { return Ok(()) };
     note_called(vm, &link);
     let stack_base = vm.stack_base;
-    visit(vm, &link, |outer| {
+    let moved = visit(vm, &link, |outer| {
+        if !page(outer).doc.is_alive(el) {
+            return Ok(Value::UNDEFINED);
+        }
         // 使えるスタックは、2 つの Vm で合わせて数える
         outer.stack_base = outer.stack_base.max(stack_base);
-        if page(outer).doc.is_alive(el) && crate::reflect::focusable(outer, el) {
-            claim_focus(outer);
-            crate::reflect::move_focus(outer, Some(el), false);
-        }
+        let base = outer.roots.len();
+        let el = crate::binding::wrap(outer, el);
+        outer.roots.push(el);
+        let focus = i3engine_js::builtins::native(outer, "focus", 0, crate::reflect::focus);
+        outer.roots.push(focus);
+        // 途中のリスナーで打ち切られたことが残るよう、全体を 1 つの呼び出しにする
+        let moved = outer.call(focus, el, &[]);
+        outer.roots.truncate(base);
+        moved
     });
+    answered(vm, moved.unwrap_or(Ok(Value::UNDEFINED))).map(|_| ())
+}
+
+// 相手の Vm での結果を、呼んだ側のものにする
+fn answered<T>(vm: &mut Vm, r: R<T>) -> R<T> {
+    r.map_err(|e| {
+        // 相手の中で打ち切られたら、呼んだ側も打ち切る
+        if Vm::is_abort(e) { vm.abort() } else { vm.range_error("Maximum call stack size exceeded") }
+    })
 }
 
 fn note_called(vm: &mut Vm, link: &Link) {

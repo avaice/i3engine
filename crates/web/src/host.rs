@@ -279,7 +279,7 @@ pub fn choose(vm: &mut Vm, option: NodeId) {
 /// 入力欄で Enter を押したときの送信（submit イベントを出し、キャンセルされなければ Embedder::submit_form）
 pub fn submit(vm: &mut Vm, el: NodeId) {
     vm.note_stack();
-    crate::reflect::commit_typed(vm);
+    crate::reflect::commit_typed(vm, true);
     if page(vm).doc.is_alive(el) {
         crate::form::implicit_submit(vm, el);
     }

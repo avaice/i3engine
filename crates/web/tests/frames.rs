@@ -341,10 +341,39 @@ fn focus_moves_through_frames() {
     inner.run("i.focus(); console.log(document.activeElement.tagName)");
     check(&log, "outer blur o\nouter focus f\nBODY\nouter settled\nouter settled");
 
+    // 打った字の change も、途中で microtask を動かさない
+    let (mut outer, mut inner) = open("https://example.com/in");
+    outer.run("o.focus(); o.onchange = () => { console.log('change'); Promise.resolve().then(() => console.log('changed')); }");
+    let o = Page::focused(&outer.vm).unwrap();
+    web::host::typed(&mut outer.vm, o, Some("a"), "insertText", (1, 1, false));
+    log.take();
+    inner.run("i.focus(); console.log('end')");
+    check(&log, "change\nouter blur o\nouter focus f\ninner focus i\nend\ninner settled\nchanged\nouter settled\nouter settled");
+
     let (mut outer, mut inner) = open("https://other.example/in");
     outer.run("o.focus()");
     log.take();
     inner.run("i.focus()");
     outer.run("console.log(document.activeElement.id)");
     check(&log, "inner focus i\ninner settled\no");
+}
+
+// 外の文書のリスナーが打ち切られたら、focus() を呼んだ側も打ち切る。途中で外れた iframe には移さない
+#[test]
+fn focus_stops_with_the_outer_page() {
+    let (_turn, log) = start();
+    let html = "<body><input id=o><iframe id=f src=/in></iframe>";
+    let mut outer = log.open(html, "https://example.com/", Context::default());
+    let mut middle = log.open(html, "https://example.com/in", Context::default());
+    let mut inner = log.open("<body><input id=i>", "https://example.com/in", Context::default());
+    outer.hold(&mut middle, &[SITE]);
+    middle.hold(&mut inner, &[SITE, SITE]);
+    outer.run("f.onfocus = () => alert('stop'); f.onblur = () => {}");
+    inner.run("for (;;) { try { i.focus(); } catch { console.log('caught'); } finally { console.log('finally'); } i.blur(); parent.parent.o.focus(); }");
+    check(&log, "alert stop");
+    outer.run("o.focus(); f.onfocus = () => { f.contentWindow.f.remove(); }");
+    middle.run("f.onfocus = () => console.log('focus on a removed frame')");
+    inner.run("i.focus()");
+    middle.run("console.log(document.activeElement.tagName)");
+    check(&log, "BODY");
 }

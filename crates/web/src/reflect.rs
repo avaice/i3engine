@@ -1188,20 +1188,26 @@ fn fire_focus_event(vm: &mut Vm, target: NodeId, ty: &str, related: Option<NodeI
     vm.roots.pop();
 }
 
-/// フォーカスを移す（blur・focusout・focus・focusin を出す）。host はアプリから呼んだとき
-/// 打った字を決める（Enter・フォーカスが外れる前）。値を変えていれば change を出す
-pub(crate) fn commit_typed(vm: &mut Vm) {
-    if let Some(el) = page(vm).elems.typed.take().filter(|&n| page(vm).doc.is_alive(n)) {
+/// 打った字を決める（Enter・フォーカスが外れる前）。値を変えていれば change を出す。host はアプリから呼んだとき
+pub(crate) fn commit_typed(vm: &mut Vm, host: bool) {
+    let Some(el) = page(vm).elems.typed.take().filter(|&n| page(vm).doc.is_alive(n)) else { return };
+    if host {
         events::fire(vm, Target::Node(el), "change", true, false);
+        return;
     }
+    let ev = events::new_event(vm, "Event", "change", true, false);
+    vm.roots.push(ev);
+    let _ = events::dispatch_nested(vm, Target::Node(el), ev);
+    vm.roots.pop();
 }
 
+/// フォーカスを移す（blur・focusout・focus・focusin を出す）。host はアプリから呼んだとき
 pub(crate) fn move_focus(vm: &mut Vm, to: Option<NodeId>, host: bool) {
     let old = page(vm).elems.focus;
     if old == to {
         return;
     }
-    commit_typed(vm);
+    commit_typed(vm, host);
     page(vm).elems.focus = to;
     if let Some(o) = old.filter(|&o| page(vm).doc.is_alive(o)) {
         fire_focus_event(vm, o, "blur", to, host);
@@ -1236,10 +1242,10 @@ impl crate::Page {
     }
 }
 
-fn focus(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
+pub(crate) fn focus(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
     if focusable(vm, el) {
-        crate::frames::claim_focus(vm);
+        crate::frames::claim_focus(vm)?;
         // 外の文書のリスナーが、この要素を外していることがある
         if focusable(vm, el) {
             move_focus(vm, Some(el), false);
