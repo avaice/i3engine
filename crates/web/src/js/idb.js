@@ -1085,11 +1085,13 @@ for (const [n, c] of [['IDBRequest', IDBRequest], ['IDBOpenDBRequest', IDBOpenDB
 }
 
 // ---- navigator.storage ----
+// 保存できない文書では TypeError（Storage Standard の obtain a local storage shelf の失敗）
+const shelf = (v) => N.mayStore() ? Promise.resolve(v) : Promise.reject(new TypeError('Storage is not available for this document.'));
 class StorageManager {
   constructor(t) { if (t !== tok) illegal(); }
-  estimate() { return Promise.resolve({ quota: 50 * 1024 * 1024, usage: 0, usageDetails: {} }); }
-  persisted() { return Promise.resolve(false); }
-  persist() { return Promise.resolve(false); }
+  estimate() { return shelf({ quota: 50 * 1024 * 1024, usage: 0, usageDetails: {} }); }
+  persisted() { return shelf(false); }
+  persist() { return shelf(false); }
   getDirectory() { return Promise.reject(dom('Storage directory access is denied.', 'SecurityError')); }
 }
 Object.defineProperty(StorageManager.prototype, Symbol.toStringTag, { value: 'StorageManager', configurable: true });

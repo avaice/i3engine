@@ -631,7 +631,8 @@ impl crate::Page {
     /// 文書の決まりを決める（set_url のあと、スクリプトを動かす前に呼ぶ）
     pub fn set_security(vm: &mut Vm, context: Context) {
         vm.eval_allowed = context.csp.allows_eval();
-        if context.sandbox.blocks(Sandbox::ORIGIN) || !context.may_store() {
+        // Worker には localStorage も sessionStorage もない
+        if !crate::workers::inside(vm) && (context.sandbox.blocks(Sandbox::ORIGIN) || !context.may_store()) {
             let g = vm.global;
             for name in ["localStorage", "sessionStorage"] {
                 builtins::accessor(vm, g, name, Some(no_storage), None);
