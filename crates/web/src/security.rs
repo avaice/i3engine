@@ -86,9 +86,11 @@ impl Sandbox {
     pub const TOP_BY_USER: Sandbox = Sandbox(32);
     /// alert・confirm・prompt
     pub const MODALS: Sandbox = Sandbox(64);
+    /// sandbox のない新しいウィンドウ
+    pub const ESCAPE: Sandbox = Sandbox(128);
 
     pub fn parse(text: &str) -> Sandbox {
-        let mut flags = 127;
+        let mut flags = 255;
         for word in text.split_ascii_whitespace() {
             flags &= !match word.to_ascii_lowercase().as_str() {
                 "allow-scripts" => 1,
@@ -98,6 +100,7 @@ impl Sandbox {
                 "allow-top-navigation" => 16 | 32,
                 "allow-top-navigation-by-user-activation" => 32,
                 "allow-modals" => 64,
+                "allow-popups-to-escape-sandbox" => 128,
                 _ => 0,
             };
         }

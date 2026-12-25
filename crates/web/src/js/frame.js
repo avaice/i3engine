@@ -209,6 +209,64 @@ function windowProxy(to, up) {
   return win;
 }
 
+// window.open で開いたウィンドウ。別のタスクで動いてつながらないので、中が読み込まれたら閉じたものとして見せる
+// （Cross-Origin-Opener-Policy で切り離されたときと同じ）。URL が空なら、location が決まってから開く
+function popupWindow(referrer, waiting) {
+  let closed = false;
+  const opened = () => { waiting = false; setTimeout(() => { closed = true; }, 0); };
+  const go = (v) => {
+    const url = absURL(v, 'assign');
+    if (waiting && !closed && N.openWindow(url, referrer, true)) opened();
+  };
+  const location = { get href() { return 'about:blank'; }, set href(v) { go(v); }, assign(v) { go(v); }, replace(v) { go(v); }, reload() {}, toString() { return 'about:blank'; } };
+  const win = {
+    get closed() { return closed; },
+    get location() { return location; }, set location(v) { go(v); },
+    document: document.implementation.createHTMLDocument(), name: '', opener: gl, length: 0,
+    postMessage() {}, focus() {}, blur() {}, close() { closed = true; },
+    [Symbol.toStringTag]: 'Window',
+  };
+  win.window = win.self = win.frames = win.parent = win.top = win;
+  if (!waiting) opened();
+  return win;
+}
+// window.open の features のうち、使うもの
+function openFeatures(text) {
+  const on = new Set();
+  for (const [, name, value] of text.matchAll(/([^\s=,]+)\s*(?:=\s*([^\s=,]*))?/g)) {
+    const yes = value === undefined || value === '' || /^(yes|true)$/i.test(value) || !!parseInt(value, 10);
+    on[yes ? 'add' : 'delete'](name.toLowerCase());
+  }
+  return on;
+}
+function openWindow(url, target, features) {
+  const href = url === '' ? '' : N.urlParse(url, N.urlParse(curURL()));
+  if (href === undefined) throw dom(`Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${url}'.`, 'SyntaxError');
+  const on = openFeatures(features);
+  const referrer = !on.has('noreferrer'), alone = !referrer || on.has('noopener');
+  const name = target.toLowerCase();
+  const inner = frameParent !== null;
+  let win;
+  if (name === '_self' || !inner && (name === '_parent' || name === '_top')) {
+    win = gl;
+    if (href) navigateTo(href, false);
+  } else if (name === '_parent' || name === '_top') {
+    win = name === '_top' ? gl.top : frameParent;
+    if (href) N.frameNav(name === '_top' ? 2 : 1, href);
+  } else {
+    const frame = name === '' || name === '_blank' ? undefined : N.frameNamed(target);
+    if (frame) {
+      win = frame.contentWindow;
+      if (href) N.frameNav(frame, href);
+    } else {
+      const waiting = href === '' || href.startsWith('about:blank');
+      if (!N.openWindow(waiting ? '' : href, referrer, false)) return null;
+      win = alone ? null : popupWindow(referrer, waiting);
+    }
+  }
+  return alone ? null : win;
+}
+
 if (N.hasFrames()) {
   const p = HTMLIFrameElement.prototype;
   Object.defineProperty(p, 'contentWindow', {

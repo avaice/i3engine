@@ -183,6 +183,14 @@ pub trait Embedder {
     /// 別のフレームを移動させる（url は絶対 URL）
     fn frame_navigate(&mut self, _to: u32, _url: &str) {}
 
+    // ---- 新しいウィンドウ（window.open と target=_blank） ----
+    /// 新しいウィンドウを開けるか。開けなければ、_blank のリンクはこのページの場所に出す
+    fn has_windows(&mut self) -> bool {
+        false
+    }
+    /// url（http か https）を新しいウィンドウで開く。開いた側とはつながらない。referrer が false なら Referer を送らない
+    fn open_window(&mut self, _url: &str, _referrer: bool) {}
+
     // ---- 環境 ----
     fn environment(&mut self) -> location::Environment {
         location::Environment::default()
