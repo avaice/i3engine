@@ -617,3 +617,35 @@ fn masks_in_columns() {
          display: list-item; margin-left: 30px; list-style-image: url(c.png) }",
     );
 }
+
+// スタイルシートの増減も、変わった要素だけを並べ直して、全体を並べたものと同じ
+#[test]
+fn stylesheet_changes_match_full_layout() {
+    let rounds = if cfg!(debug_assertions) { 100 } else { 1000 };
+    for seed in 0..rounds {
+        let mut r = Rng((seed + 991u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let d = engine::parse(random_html(&mut r).as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(&random_css(&mut r), Origin::Author, None);
+        let env = Env { width: VP.width as u32, height: VP.height as u32, scale: VP.scale as u32, ..Env::default() };
+        let states = States::default();
+        let mut styles = sheets.cascade(&env).compute_live(&d, &states);
+        let mut lay = Layouter::new();
+        lay.layout(&d, &styles, VP, &mut Fixed);
+        let mut added = Vec::new();
+        for _ in 0..6 {
+            if added.is_empty() || r.chance(60) {
+                added.push(sheets.add(&random_css(&mut r), Origin::Author, None));
+            } else {
+                sheets.remove(added.swap_remove(r.below(added.len())));
+            }
+            let ch = engine::Changes { sheets: true, ..Default::default() };
+            let up = sheets.cascade(&env).update(&mut styles, &d, &states, &ch);
+            assert!(!up.damage_all);
+            let got = lay.update(&d, &styles, VP, &mut Fixed, &ch, &up).clone();
+            if let Err(e) = same(&got, &layout::layout(&d, &styles, VP, &mut Fixed)) {
+                panic!("seed {seed}: {e}");
+            }
+        }
+    }
+}
