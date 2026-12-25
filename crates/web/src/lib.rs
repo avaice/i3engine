@@ -110,6 +110,11 @@ pub trait Embedder {
         Vec::new()
     }
     fn storage_save(&mut self, _origin: &str, _items: &[(alloc::string::String, alloc::string::String)]) {}
+    // ---- sessionStorage（ウィンドウを閉じるまで、出どころごとに持つ） ----
+    fn session_load(&mut self, _origin: &str) -> Vec<(alloc::string::String, alloc::string::String)> {
+        Vec::new()
+    }
+    fn session_save(&mut self, _origin: &str, _items: &[(alloc::string::String, alloc::string::String)]) {}
 
     // ---- ナビゲーション ----
     /// 利用者が選んだリンクをホストで開く場合は true
