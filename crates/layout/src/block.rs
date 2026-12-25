@@ -353,14 +353,26 @@ impl<'a> Lay<'a> {
         self.work = self.work.saturating_add(1);
         // multicol の中では、中を分けない箱の切れ目は覚えない（箱ごと 1 つのかたまり）
         let atomic = self.brk.is_some() && self.mc_atomic(node, st);
-        let kept = if atomic { self.brk.take() } else { None };
+        if st.flex.col_span_all && self.spans_all(node) && let Some(b) = self.brk.as_deref_mut() {
+            b.spanned();
+        }
+        let floated = self.brk.is_some() && !atomic && Self::mc_float(st);
+        let kept = if atomic || floated { self.brk.take() } else { None };
+        if floated {
+            self.brk = Some(Default::default());
+        }
         let axes = self.axes_of(node, st);
         if axes == self.styles.1 {
             self.box_steps(node, st, cx, opt, &mut out);
         } else {
             self.turned_box(node, st, cx, opt, axes, &mut out);
         }
-        if atomic {
+        if floated {
+            let inner = core::mem::replace(&mut self.brk, kept).unwrap_or_default();
+            if let Some(b) = self.brk.as_deref_mut() {
+                b.floated(*inner);
+            }
+        } else if atomic {
             self.brk = kept;
             if Self::mc_in_flow_block(st) && let Some(b) = self.brk.as_deref_mut() {
                 b.boxed(out.y, out.y.saturating_add(out.h));
@@ -953,6 +965,7 @@ impl<'a> Lay<'a> {
             // block_flow が足す、この箱自身の下の余白と枠は数えない
             extra: if g.bfc { 0 } else { -(g.pad[2] + g.bw[2]) },
         };
+        let kids = self.mark().r;
         let mut max = if lines > 0 { lines } else { u32::MAX };
         let mut r;
         if let Some(l) = limit {
@@ -965,7 +978,6 @@ impl<'a> Lay<'a> {
                 self.release(snap);
                 return r;
             }
-        let kids = self.mark().r;
             self.rewind(&snap);
         }
         self.clamp = Some(Box::new(new(max, None)));
@@ -976,6 +988,16 @@ impl<'a> Lay<'a> {
             self.clamp = Some(Box::new(new(max, ellipsis)));
             r = self.block_flow(node, st, g, opt, cx0, cy0);
             self.clamp = None;
+        }
+        if more {
+            // 切った所より下は、回り込みの箱も見えない
+            let end = cy0.saturating_add(r.h).saturating_add(g.pad[2]);
+            for f in self.floats.get_mut(g.fmark as usize..).unwrap_or(&mut []) {
+                f.y1 = f.y1.min(end.max(f.y0));
+            }
+            if let Some(i) = self.inc.as_deref_mut() {
+                i.cut_floats(kids as usize, px_of(end));
+            }
         }
         self.release(snap);
         r
@@ -989,16 +1011,6 @@ impl<'a> Lay<'a> {
         let (pad, bw) = (g.pad, g.bw);
         let hx = pad[1] + pad[3] + bw[1] + bw[3];
         let vx = pad[0] + pad[2] + bw[0] + bw[2];
-        if more {
-            // 切った所より下は、回り込みの箱も見えない
-            let end = cy0.saturating_add(r.h).saturating_add(g.pad[2]);
-            for f in self.floats.get_mut(g.fmark as usize..).unwrap_or(&mut []) {
-                f.y1 = f.y1.min(end.max(f.y0));
-            }
-            if let Some(i) = self.inc.as_deref_mut() {
-                i.cut_floats(kids as usize, px_of(end));
-            }
-        }
         let cy0 = y0 + bw[0] + pad[0];
         let mut content_h = inner.h;
         if g.bfc {
@@ -1032,6 +1044,10 @@ impl<'a> Lay<'a> {
         let (ox, oy) = self.overflow(node, st);
         let scroller = g.clip_at != NONE && g.repl.is_none() && !g.is_table && (scrolls(ox) || scrolls(oy)) && !crate::tree::is_generated(node);
         let mut over = crate::incr::NO_OVER;
+        // スクロールしても届かない側だけにある箱は、数えない
+        let (left, right, top) = (px_of(bx + bw[3]), px_of(bx + bwid - bw[1]), px_of(y0 + bw[0]));
+        let rtl = crate::turn::rtl(&st.text);
+        let reachable = |o: &[i32; 4]| !(o[1] < top && o[3] <= top || !rtl && o[0] < left && o[2] <= left || rtl && o[2] > right && o[0] >= right);
         let r0 = self.mark().r;
         if scroller && let Some(i) = self.inc.as_ref() {
             over = crate::incr::around(i.over(), i.kids_extent(from.r as usize, reachable));
@@ -1044,10 +1060,6 @@ impl<'a> Lay<'a> {
                 let x1 = if x1 <= px_of(r + 32) { px_of(r + pad[1]) } else { x1 + px_of(pad[1]) };
                 over = crate::incr::around(over, [x0, i32::MAX, x1, i32::MIN]);
             }
-        // スクロールしても届かない側だけにある箱は、数えない
-        let (left, right, top) = (px_of(bx + bw[3]), px_of(bx + bwid - bw[1]), px_of(y0 + bw[0]));
-        let rtl = crate::turn::rtl(&st.text);
-        let reachable = |o: &[i32; 4]| !(o[1] < top && o[3] <= top || !rtl && o[0] < left && o[2] <= left || rtl && o[2] > right && o[0] >= right);
             if matches!(st.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
                 let y1 = i.flow_bottom(from.r as usize).max(i.over()[3]);
                 let y1 = if y1 <= px_of(b + 32) { px_of(b + pad[2]) } else { y1.saturating_add(px_of(pad[2])) };
@@ -1079,6 +1091,10 @@ impl<'a> Lay<'a> {
             self.gap = [0; 2];
         }
         let gap = self.box_images(node, st, g, from, frame, &fbw, &pad);
+        if h > content_h && let Some(b) = self.brk.as_deref_mut() {
+            // 中身より高い箱は、中身の後ろの空いた所で段に分けられる（中身がなければ、箱のどこでも）
+            b.room(if content_h > 0 { cy0 + content_h } else { y0 }, y0 + bh);
+        }
         if g.clip_at == NONE && g.repl.is_none() && content_h > h + 64 {
             // 中身が箱からはみ出している。ページの高さに数えるため、下端に見えない印を置く
             let bottom = px_of(cy0.saturating_add(content_h));
@@ -1093,6 +1109,9 @@ impl<'a> Lay<'a> {
                 let st = s.styles.get(node).unwrap_or(st);
                 let (r, bw, pad) = (turn.quad([bx, y0, bwid, bh]), sides(axes, Axes::Down, bw), sides(axes, Axes::Down, pad));
                 let tf = s.box_transform(node, st, r, &bw, &pad);
+                if axes == Axes::Down && let (Some((m, ..)), Some(i)) = (&tf, s.inc.as_deref_mut()) {
+                    i.transformed(m);
+                }
                 s.fade_end(from.e as usize, node, st, (px_of(r[0]), px_of(r[1])), Some(r), tf);
                 if s.masked(node, st) { s.mask_end(from.e as usize, node, st, &BgBoxes::new(r, bw, pad)) } else { 0 }
             });
@@ -1109,9 +1128,6 @@ impl<'a> Lay<'a> {
             self.mute -= 1;
         }
 
-                if axes == Axes::Down && let (Some((m, ..)), Some(i)) = (&tf, s.inc.as_deref_mut()) {
-                    i.transformed(m);
-                }
         // position: relative はずらすだけ
         if st.boxs.position == Position::Relative {
             let sz = st.size;

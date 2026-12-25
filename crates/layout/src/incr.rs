@@ -1202,6 +1202,12 @@ impl Layouter {
         Some(Rect { x: r.x + at.0, y: r.y + at.1, ..r })
     }
 
+    /// 段に分かれた箱の、分ける前の大きさ（画素）。分かれていなければ None
+    pub fn unbroken(&self, node: NodeId) -> Option<(i32, i32)> {
+        let r = self.place_of(node)?.0;
+        (self.frag_rects(node).len() > 1).then_some((r.w, r.h))
+    }
+
     /// multicol の中の箱が、段ごとに分かれた場所（ページの左上からの画素）。分かれていなければ空
     pub fn frag_rects(&self, node: NodeId) -> Vec<Rect> {
         let Some(store) = &self.store else { return Vec::new() };
@@ -1568,13 +1574,13 @@ impl Layouter {
             pct: false,
             rel: (0, 0),
             over: NO_OVER,
+            moved: None,
             turn: (0, 0, 0),
         });
         let mut kids = core::mem::take(&mut self.kids);
         kids.clear();
         let mut undo = core::mem::take(&mut self.undo);
         undo.clear();
-            moved: None,
         if let Some(sp) = self.spare.take() {
             l.out.entries = sp.entries;
             l.out.text = sp.text;

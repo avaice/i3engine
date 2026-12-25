@@ -19,19 +19,39 @@ const PAD: i32 = 4096;
 /// 1 つのブロックの先頭と末尾に残す行の数の下限（orphans / widows の初期値）
 const KEEP: u32 = 2;
 
-/// 切れ目で分けない、ひとかたまり（行か、分けない箱）
+/// 段に分けるときの、ひとかたまり
 pub(crate) struct Unit {
     top: i32,
     bottom: i32,
     /// 同じブロックの行は同じ番号
     blk: u32,
-    atomic: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// 行。中では分けない
+    Line,
+    /// 中で分けない箱
+    Atomic,
+    /// 箱の、中身のない所。どこでも分けられる
+    Room,
+}
+
+/// 段の始まり
+struct Start {
+    /// 始まりの y（1 本に並べたときの）
+    top: i32,
+    /// 前の段の終わりの y
+    end: i32,
 }
 
 /// multicol の中身を 1 本に並べている間の、切れ目の候補
 #[derive(Default)]
 pub(crate) struct BreakSt {
     units: Vec<Unit>,
+    /// 奥に column-span: all の箱がある
+    spanned: bool,
     pub(crate) blk: u32,
     next: u32,
 }
@@ -45,14 +65,36 @@ impl BreakSt {
 
     pub(crate) fn line(&mut self, top: i32, bottom: i32) {
         if self.units.len() < MAX_UNITS {
-            self.units.push(Unit { top, bottom, blk: self.blk, atomic: false });
+            self.units.push(Unit { top, bottom, blk: self.blk, kind: Kind::Line });
         }
     }
 
     pub(crate) fn boxed(&mut self, top: i32, bottom: i32) {
         if self.units.len() < MAX_UNITS {
             self.next += 1;
-            self.units.push(Unit { top, bottom, blk: self.next, atomic: true });
+            self.units.push(Unit { top, bottom, blk: self.next, kind: Kind::Atomic });
+        }
+    }
+
+    /// 奥の column-span: all は、段をまたがせずに並べる。そのまわりの空いた所では分けない
+    pub(crate) fn spanned(&mut self) {
+        self.spanned = true;
+    }
+
+    /// 回り込みの箱の中の切れ目を加える。中身のない箱だけが、段に分かれる
+    pub(crate) fn floated(&mut self, inner: BreakSt) {
+        if inner.units.iter().all(|u| u.kind == Kind::Room) {
+            for u in inner.units {
+                self.room(u.top, u.bottom);
+            }
+        }
+    }
+
+    /// 箱の、中身のない所
+    pub(crate) fn room(&mut self, top: i32, bottom: i32) {
+        if self.units.len() < MAX_UNITS && bottom > top {
+            self.next += 1;
+            self.units.push(Unit { top, bottom, blk: self.next, kind: Kind::Room });
         }
     }
 
@@ -90,14 +132,19 @@ impl<'a> Lay<'a> {
     /// 切れ目を数える中で、中を 1 つのかたまりとして扱う箱か
     pub(crate) fn mc_atomic(&self, node: NodeId, st: Style<'a>) -> bool {
         let b = &st.boxs;
-        b.float != Float::None
-            || matches!(b.position, Position::Absolute | Position::Fixed)
+        matches!(b.position, Position::Absolute | Position::Fixed)
             || !matches!(b.display, Display::Block | Display::ListItem | Display::FlowRoot)
             || st.flex.avoid_inside
             || Self::is_multicol(st)
+            || Self::size_contained(st).1
             || scrolls(self.overflow(node, st).0)
             || scrolls(self.overflow(node, st).1)
             || self.replaced_kind(node).is_some()
+    }
+
+    /// 段に分かれるかもしれない、回り込みの箱か
+    pub(crate) fn mc_float(st: Style<'a>) -> bool {
+        st.boxs.float != Float::None
     }
 
     /// 流れの中の、ブロックレベルの箱か（行の中に置かれる箱は行が数える）
@@ -127,7 +174,7 @@ impl<'a> Lay<'a> {
         Cols { n: n as usize, w: w as i32, gap: gap as i32 }
     }
 
-    fn spans_all(&self, node: NodeId) -> bool {
+    pub(crate) fn spans_all(&self, node: NodeId) -> bool {
         if self.doc.kind(node) != NodeKind::Element {
             return false;
         }
@@ -163,7 +210,7 @@ impl<'a> Lay<'a> {
             }
             if child != stop || (first && child.is_none()) {
                 let avail = limit.map(|l| (l - (y - cy0)).max(64));
-                y = self.mc_segment(node, st, g, &cols, child, stop, first, cx0, y, avail);
+                y = self.mc_segment(node, st, g, &cols, child, stop, first, (cx0, cy0), y, avail);
             }
             first = false;
             let Some(sp) = stop else { break };
@@ -181,7 +228,7 @@ impl<'a> Lay<'a> {
 
     /// 列に分ける区間 [first, stop) を並べて、終わりの y を返す。avail は列の高さの上限
     #[allow(clippy::too_many_arguments)]
-    fn mc_segment(&mut self, node: NodeId, st: Style<'a>, g: &Geo, cols: &Cols, first: Option<NodeId>, stop: Option<NodeId>, whole: bool, cx0: i32, y0: i32, avail: Option<i32>) -> i32 {
+    fn mc_segment(&mut self, node: NodeId, st: Style<'a>, g: &Geo, cols: &Cols, first: Option<NodeId>, stop: Option<NodeId>, whole: bool, (cx0, cy0): (i32, i32), y0: i32, avail: Option<i32>) -> i32 {
         let outer = self.brk.replace(Box::new(BreakSt::default()));
         let from = self.mark();
         let over0 = self.inc.as_deref().map(|i| i.over());
@@ -194,7 +241,11 @@ impl<'a> Lay<'a> {
             tall_end = tall_end.max(f.y1);
         }
         self.floats.truncate(g.fmark as usize);
-        let mut units = self.brk.take().map(|b| b.units).unwrap_or_default();
+        let done = self.brk.take().unwrap_or_default();
+        let mut units = done.units;
+        if done.spanned {
+            units.retain(|u| u.kind != Kind::Room);
+        }
         self.brk = outer;
         let to = self.mark();
         units.sort_by_key(|u| u.top);
@@ -203,7 +254,7 @@ impl<'a> Lay<'a> {
         // 列の高さ
         let span = (tall_end - y0).max(0);
         let fill_auto = st.flex.col_fill_auto;
-        let mut starts: Vec<usize> = Vec::new();
+        let mut starts: Vec<Start> = Vec::new();
         let h = match (fill_auto, avail) {
             (true, Some(a)) => a,
             (true, None) => span + 64,
@@ -225,19 +276,22 @@ impl<'a> Lay<'a> {
         pack(&units, &info, h, MAX_COLS, &mut starts);
         let k = starts.len().max(1);
         // 各列の始まりの y（長い列での）と、描く範囲
-        let mut tops: Vec<i32> = (0..k).map(|i| if i == 0 { y0 } else { units[starts[i]].top }).collect();
+        let mut tops: Vec<i32> = (0..k).map(|i| if i == 0 { y0 } else { starts[i].top }).collect();
         if units.is_empty() {
             tops = alloc::vec![y0];
         }
         let mut used = 0;
         for i in 0..k {
-            let end = if i + 1 == k { tall_end } else { units[starts[i + 1] - 1].bottom };
+            let end = if i + 1 == k { tall_end } else { starts[i + 1].end };
             used = used.max(end - tops[i]);
         }
         let used = used.max(0);
         let pitch = cols.w + cols.gap;
         self.mc_slice(from, to, &tops, y0, pitch, over0, cx0, used);
-        self.mc_rules(st, cols, k, cx0, y0, used);
+        // 最後の段の線は、箱の下の端まで届く
+        let floor = if g.spec_h != UNSET { g.spec_h.max(g.min_h) } else { g.min_h };
+        let ruled = if stop.is_none() { used.max(cl(cy0.saturating_add(floor).saturating_sub(y0))) } else { used };
+        self.mc_rules(st, cols, k, cx0, y0, ruled);
         y0 + used
     }
 
@@ -496,49 +550,72 @@ fn classify(t: i32, b: i32, lo: i32, hi: i32) -> u8 {
     }
 }
 
-/// 行ごとの (ブロックの中での位置, ブロックの行数)。続く同じブロックの行を 1 まとまりとする
+/// 行ごとの (ブロックの中での位置, ブロックの行数)。続く同じブロックの行を 1 まとまりとする（間の空いた所は数えない）
 fn run_info(units: &[Unit]) -> Vec<(u32, u32)> {
     let mut v = alloc::vec![(0u32, 1u32); units.len()];
     let mut i = 0;
     while i < units.len() {
+        if units[i].kind != Kind::Line {
+            i += 1;
+            continue;
+        }
+        let mut lines = alloc::vec![i];
         let mut j = i + 1;
-        while j < units.len() && units[j].blk == units[i].blk && !units[j].atomic && !units[i].atomic {
+        while j < units.len() && (units[j].kind == Kind::Room || units[j].blk == units[i].blk && units[j].kind == Kind::Line) {
+            if units[j].kind == Kind::Line {
+                lines.push(j);
+            }
             j += 1;
         }
-        for (k, e) in v[i..j].iter_mut().enumerate() {
-            *e = (k as u32, (j - i) as u32);
+        for (k, &l) in lines.iter().enumerate() {
+            v[l] = (k as u32, lines.len() as u32);
         }
         i = j;
     }
     v
 }
 
-/// 高さ h の列に詰めたときの、各列の最初の行の番号を starts に入れて、列の数を返す
-fn pack(units: &[Unit], info: &[(u32, u32)], h: i32, cap: usize, starts: &mut Vec<usize>) -> usize {
+/// 高さ h の列に詰めたときの、各列の始まりを starts に入れて、列の数を返す
+fn pack(units: &[Unit], info: &[(u32, u32)], h: i32, cap: usize, starts: &mut Vec<Start>) -> usize {
     starts.clear();
     let k = units.len();
     if k == 0 {
-        starts.push(0);
+        starts.push(Start { top: 0, end: 0 });
         return 1;
     }
-    let ok = |c: usize| {
-        let same = units[c].blk == units[c - 1].blk && !units[c].atomic && !units[c - 1].atomic;
-        !same || (info[c].0 >= KEEP && info[c].1 - info[c].0 >= KEEP)
-    };
-    let mut i = 0;
+    let ok = |c: usize| info[c].0 == 0 || (info[c].0 >= KEEP && info[c].1 - info[c].0 >= KEEP);
+    // 次に置くものと、ここまでに置いた空いた所のいちばん下
+    let (mut next, mut room) = (0, i32::MIN);
+    let (mut top, mut end) = (units[0].top, units[0].top);
     loop {
-        starts.push(i);
+        starts.push(Start { top, end });
         if starts.len() >= cap {
             return cap;
         }
-        let top = units[i].top;
-        let mut j = i + 1;
-        while j < k && units[j].bottom - top <= h {
+        let limit = top.saturating_add(h);
+        let mut j = next;
+        let empty = room <= top;
+        while let Some(u) = units.get(j) {
+            // 段の先頭にあるものは、収まらなくても置く
+            let first = u.top <= top || j == next && empty;
+            if u.kind == Kind::Room && limit > top && u.top < limit {
+                room = room.max(u.bottom);
+            } else if u.bottom > limit && !first {
+                break;
+            }
             j += 1;
         }
-        if j >= k {
+        if j == k && (room <= limit || limit <= top) {
             return starts.len();
         }
-        i = (i + 1..=j).rev().find(|&c| ok(c)).unwrap_or(j);
+        let c = (next + 1..=j).rev().find(|&c| c == k || ok(c)).unwrap_or(j);
+        if room > limit && units.get(c).is_none_or(|u| u.top > limit) {
+            // 空いた所を、段の終わりで分ける
+            (next, top, end) = (c, limit, limit);
+        } else {
+            let Some(u) = units.get(c) else { return starts.len() };
+            (next, top) = (c, u.top);
+            end = if room > top || c == 0 { top } else { units[c - 1].bottom };
+        }
     }
 }

@@ -1594,6 +1594,94 @@ fn columns_balance_lines() {
     assert!((32..=64).contains(&n.y), "{n:?}");
 }
 
+// 中身のない高い箱は、段の高さで切れて、次の段に続く
+#[test]
+fn columns_split_tall_boxes() {
+    let place = |html: &str, css: &str| {
+        let dl = lay(html, &format!("#m {{ columns: 3; column-gap: 0; width: 300px; height: 100px; column-fill: auto }} p {{ margin: 0; background: red }} {css}"));
+        let mut depth = Vec::new();
+        let mut out = Vec::new();
+        for e in &dl.entries {
+            match e.item {
+                Item::PushClip { rect } => depth.push(rect),
+                Item::PopClip => _ = depth.pop(),
+                Item::Rect { rect, color } if color == RED => {
+                    let (y0, y1) = depth.iter().fold((rect.y, rect.y + rect.h), |v, c| (v.0.max(c.y), v.1.min(c.y + c.h)));
+                    out.push((rect.x, y0, y1 - y0));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let all = [(0, 0, 100), (100, 0, 100), (200, 0, 50)];
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 250px }"), all);
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 250px; float: left; width: 100px }"), all);
+    // 高さの指定がなければ、同じ高さに分ける
+    assert_eq!(place("<div id=m><p></p></div>", "p { height: 240px } #m { height: auto; column-fill: balance }"), [(0, 0, 80), (100, 0, 80), (200, 0, 80)]);
+    // 分けない箱は、次の段へ送る
+    assert_eq!(place("<div id=m><i></i><p></p></div>", "i { display: block; height: 50px } p { height: 80px; break-inside: avoid }"), [(100, 0, 80)]);
+    assert_eq!(place("<div id=m><i></i><p></p></div>", "i { display: block; height: 50px } p { height: 80px; contain: size }"), [(100, 0, 80)]);
+}
+
+// 段に分かれた箱の大きさは、つないだもの
+#[test]
+fn unbroken_size_of_a_split_box() {
+    let doc = engine::parse(b"<!doctype html><div id=m><p></p></div>");
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { margin: 0 } #m { columns: 3; column-gap: 0; width: 300px } p { margin: 0; height: 240px }", Origin::Author, None);
+    let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let mut l = Layouter::new();
+    l.layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+    let p = doc.descendants(doc.root()).find(|&n| doc.is_html(n, engine::names::P)).unwrap();
+    assert_eq!((l.frag_rects(p).len(), l.unbroken(p)), (3, Some((100, 240))));
+    assert_eq!(l.unbroken(doc.parent(p).unwrap()), None);
+}
+
+// スクロールできる範囲と、スクロールしたあとの場所
+#[test]
+fn scrolled_boxes() {
+    let run = |html: &str, css: &str| {
+        let doc = engine::parse(html.as_bytes());
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add("body, p { margin: 0 } #s { overflow: auto; width: 100px; height: 100px } i { display: block }", Origin::Author, None);
+        sheets.add(css, Origin::Author, None);
+        let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+        let view = Viewport { width: 800, height: 600, scale: 64 };
+        let mut l = Layouter::new();
+        l.layout(&doc, &styles, view, &mut Fixed);
+        let find = |tag| doc.descendants(doc.root()).find(|&n| doc.is_html(n, tag)).unwrap();
+        let (s, p) = (find(engine::names::DIV), find(engine::names::P));
+        l.scroll_node(s, (1000, 1000));
+        l.layout(&doc, &styles, view, &mut Fixed);
+        let r = l.rect(p).unwrap();
+        (l.scroller(s).unwrap().max, (r.x, r.y))
+    };
+    // 外を基準に置く絶対配置の箱は動かない
+    assert_eq!(run("<div id=s><p>a</p><i></i></div>", "p { position: absolute } i { height: 300px }"), ((0, 200), (0, 0)));
+    assert_eq!(run("<div id=s><p>a</p><i></i></div>", "#s { position: relative } p { position: absolute } i { height: 300px }"), ((0, 200), (0, -200)));
+    // 変換した箱は、変換したあとの場所まで
+    let css = "#s { position: relative } p { position: absolute; left: 100px; width: 100px; height: 10px; transform: translateX(-100px) }";
+    assert_eq!(run("<div id=s><p></p></div>", css).0, (0, 0));
+    assert_eq!(run("<div id=s><p></p></div>", "p { height: 10px; transform: translate(30px, 200px) }").0, (30, 110));
+    assert_eq!(run("<div id=s><p></p></div>", "p { height: 10px; transform: translate(30px, -200px) }").0, (0, 0));
+    // Grid は、トラックの端まで
+    let css = "#s { display: grid; grid-template: 110px 10px / 120px 20px; padding: 10px; box-sizing: border-box } p { height: 5px }";
+    assert_eq!(run("<div id=s><p></p></div>", css).0, (60, 40));
+    // 高さ 0 でも中身のある箱の、下の余白
+    assert_eq!(run("<div id=s><p><i></i></p></div>", "p { height: 0; margin: 90px 0 } i { height: 10px }").0, (0, 80));
+}
+
+// filter を掛けた行内の要素は、中の fixed と absolute の基準になる
+#[test]
+fn filtered_inlines_contain_fixed_boxes() {
+    let css = "i { display: block; height: 50px } span { filter: blur(0) } b { position: fixed; left: 20px; top: 5px; width: 10px; height: 10px; background: red }";
+    let dl = lay("<i></i><div><span>a<b></b></span></div>", css);
+    assert_eq!(rect(&dl, RED), r(20, 55, 10, 10));
+    let group = dl.entries.iter().find_map(|e| if let Item::PushOpacity { rect, .. } = e.item { Some(rect) } else { None }).unwrap();
+    assert!(group.x + group.w >= 30 && group.y + group.h >= 65, "{group:?}");
+}
+
 // multicol の中の箱は、段に分けたあとの場所で当たる
 #[test]
 fn columns_hit_test() {
@@ -1856,6 +1944,20 @@ fn combined_text_is_one_upright_glyph() {
     assert_eq!((a.0 - b.0, b.0 - c.0), (16, 16));
 }
 
+// コメントなどで分かれた文字列は、1 つの枠にまとまる
+#[test]
+fn combined_text_joins_adjacent_text_nodes() {
+    let css = "div { writing-mode: vertical-rl; float: left; background: red } span { text-combine-upright: all }";
+    let dl = lay("<div><span>1<!----><!---->２</span>字</div>", css);
+    assert_eq!((turned(&dl, "12").1, turned(&dl, "字").1), (0, 16));
+    assert_eq!(rect(&dl, RED), r(0, 0, 16, 32));
+    let from: Vec<_> = dl.sources.iter().map(|s| (s.src, s.len)).collect();
+    assert_eq!(from, [(0, 1), (0, 1), (0, 3)]);
+    // 間に要素があれば、まとめない
+    let dl = lay("<div><span>12<b>34</b>56</span></div>", css);
+    assert_eq!(rect(&dl, RED).h, 48);
+}
+
 #[test]
 fn vertical_percentages_and_margins_use_the_inline_size() {
     let css = "div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 0; padding-left: 10%; width: 50px; height: 50%; background: red }";
@@ -1944,20 +2046,6 @@ fn pages_reach_the_side_where_their_content_overflows() {
     };
     assert_eq!(sides(""), (0, 900));
     assert_eq!(sides("body { writing-mode: vertical-lr }"), (0, 900));
-// コメントなどで分かれた文字列は、1 つの枠にまとまる
-#[test]
-fn combined_text_joins_adjacent_text_nodes() {
-    let css = "div { writing-mode: vertical-rl; float: left; background: red } span { text-combine-upright: all }";
-    let dl = lay("<div><span>1<!----><!---->２</span>字</div>", css);
-    assert_eq!((turned(&dl, "12").1, turned(&dl, "字").1), (0, 16));
-    assert_eq!(rect(&dl, RED), r(0, 0, 16, 32));
-    let from: Vec<_> = dl.sources.iter().map(|s| (s.src, s.len)).collect();
-    assert_eq!(from, [(0, 1), (0, 1), (0, 3)]);
-    // 間に要素があれば、まとめない
-    let dl = lay("<div><span>12<b>34</b>56</span></div>", css);
-    assert_eq!(rect(&dl, RED).h, 48);
-}
-
     assert_eq!(sides("body { writing-mode: vertical-rl }"), (-500, 400));
     assert_eq!(sides("html { direction: rtl }"), (-500, 400));
     assert_eq!(sides("html { contain: layout } body { writing-mode: vertical-rl }"), (0, 900));
