@@ -239,12 +239,38 @@ impl Heap {
         let size = align8(size.max(8));
         let off = if size >= LARGE_MIN { self.take_large(size)? } else { self.take(size)? };
         self.allocated += size;
-        unsafe { core::ptr::write_bytes(self.base.add(off), 0, size) };
+        unsafe {
+            let p = self.base.add(off);
+            // よく使う大きさは、長さを決め打ちにして memset を呼ばずに済ませる
+            match size {
+                16 => core::ptr::write_bytes(p, 0, 16),
+                24 => core::ptr::write_bytes(p, 0, 24),
+                32 => core::ptr::write_bytes(p, 0, 32),
+                40 => core::ptr::write_bytes(p, 0, 40),
+                _ => core::ptr::write_bytes(p, 0, size),
+            }
+        }
         self.set_start(off);
         self.w32(off as u32, head);
         Some(Value::from_off(off as u32))
     }
 
+    /// Number のセルを確保する。GC の時期か、空きがなければ None
+    #[inline]
+    pub fn alloc_number(&mut self, x: f64) -> Option<Value> {
+        if self.wants_gc() {
+            return None;
+        }
+        let off = self.take(16)?;
+        self.allocated += 16;
+        self.set_start(off);
+        self.w32(off as u32, header(Kind::Number, 0));
+        self.w32(off as u32 + 4, 0);
+        self.wf64(off as u32 + 8, x);
+        Some(Value::from_off(off as u32))
+    }
+
+    #[inline]
     pub fn wants_gc(&self) -> bool {
         self.allocated >= self.next_gc
     }
