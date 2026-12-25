@@ -51,8 +51,14 @@ fn run(html: &str, context: Context) -> Vec<String> {
     out
 }
 
+// Vm は 1 つのプロセスに 1 つずつしか動かせないので、テストは 1 つにまとめる
 #[test]
 fn noscript() {
+    stopped();
+    csp();
+}
+
+fn stopped() {
     for context in [Context { noscript: true, ..Context::default() }, Context { sandbox: Sandbox::parse("allow-same-origin"), ..Context::default() }] {
         // 要素の既定の動作（details の開閉）は動く
         assert_eq!(run(PAGE, context), ["fetch https://a.test/lazy.png", "fetch https://a.test/none.png", "object true false true false"]);
@@ -64,7 +70,6 @@ fn noscript() {
 }
 
 // 文書を開いたあとに決める CSP が、body の onload にも効く
-#[test]
 fn csp() {
     let html = "<body onload=\"console.log('load')\">";
     assert_eq!(run(html, Context::default()), ["load"]);
