@@ -97,11 +97,15 @@ if (typeof DOMQuad === 'undefined') {
     if (rects.length === 0) return [];
     const cs = getComputedStyle(el);
     const g = n => px(cs.getPropertyValue(n));
-    const line = cs.display === 'inline', last = rects.length - 1;
+    const last = rects.length - 1, mode = cs.writingMode, rtl = cs.direction === 'rtl';
+    // 最初と最後の断片にだけある端。行で分かれた箱は行の向き、段で分かれた箱は行の進む向き
+    const across = mode === 'horizontal-tb' ? ['top', 'bottom'] : mode === 'vertical-lr' || mode === 'sideways-lr' ? ['left', 'right'] : ['right', 'left'];
+    const along = mode === 'horizontal-tb' ? ['left', 'right'] : mode === 'sideways-lr' ? ['bottom', 'top'] : ['top', 'bottom'];
+    const [start, end] = cs.display !== 'inline' ? across : rtl ? along.reverse() : along;
     return rects.map((r, i) => {
       let l = r.left, t = r.top, rt = r.right, b = r.bottom;
       // 分かれた所の端には、枠も余白もない
-      const side = (name, k) => ((line ? name === 'top' || name === 'bottom' : name === 'left' || name === 'right') || i === (name === 'left' || name === 'top' ? 0 : last)) ? k(name) : 0;
+      const side = (name, k) => (name !== start || i === 0) && (name !== end || i === last) ? k(name) : 0;
       const grow = k => { l -= side('left', k); t -= side('top', k); rt += side('right', k); b += side('bottom', k); };
       if (box === 'margin') grow(s => g('margin-' + s));
       else if (box !== 'border') {

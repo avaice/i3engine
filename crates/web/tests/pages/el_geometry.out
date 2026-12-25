@@ -25,3 +25,8 @@ true false
 -2 1 2 6
 10 10
 5 0 false
+horizontal-tb ltr 96,99,110,153 80,99,92,123
+horizontal-tb rtl 100,99,112,153 76,99,90,123
+vertical-rl ltr 96,99,112,150 76,100,92,123
+vertical-lr rtl 96,100,112,153 76,99,92,120
+sideways-lr ltr 96,100,112,153 76,99,92,120
