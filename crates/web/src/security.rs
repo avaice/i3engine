@@ -43,6 +43,8 @@ pub struct Context {
     pub space: Space,
     pub storage: Storage,
     pub permissions: Permissions,
+    /// 利用者が、このサイトのスクリプトを止めている
+    pub noscript: bool,
 }
 
 /// 通信の要求元
@@ -60,6 +62,11 @@ pub struct Client {
 }
 
 impl Context {
+    /// ページのスクリプトを動かすか
+    pub fn scripting(&self) -> bool {
+        !self.noscript && !self.sandbox.blocks(Sandbox::SCRIPTS)
+    }
+
     /// この文書が Cookie と localStorage を使えるか
     pub fn may_store(&self) -> bool {
         match self.storage {
@@ -646,6 +653,7 @@ impl crate::Page {
             }
         }
         page(vm).security = context;
+        crate::events::forget_window_attrs(vm);
     }
 
     /// 要素の nonce（内部スロット。なければ属性）

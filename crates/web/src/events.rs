@@ -1738,7 +1738,7 @@ fn find_handler(vm: &Vm, l: Value, ty: Value) -> Option<Value> {
 
 /// 内容属性の本文を関数にする（失敗は null）
 fn compile_attr_handler(vm: &mut Vm, tyname: &str, body: &str, window_like: bool) -> Value {
-    if !crate::security::inline_handler(vm, body) {
+    if !crate::security::context(vm).scripting() || !crate::security::inline_handler(vm, body) {
         return Value::NULL;
     }
     let params = if tyname == "error" && window_like { "event, source, lineno, colno, error" } else { "event" };
@@ -1805,6 +1805,19 @@ fn sync_attr_handler(vm: &mut Vm, obj: Value, src: Option<NodeId>, ty: Value, ty
                     }
                 }
             }
+        }
+    }
+}
+
+/// window のハンドラの内容属性を、次に使うときに読み直させる（文書の決まりが変わったとき）
+pub(crate) fn forget_window_attrs(vm: &mut Vm) {
+    let window = vm.global;
+    let Some(l) = list_get(vm, window) else { return };
+    for i in 0..list_len(vm, l) {
+        let e = list_at(vm, l, i);
+        if ent_flags(vm, e) & L_ATTR != 0 {
+            vm.array_set(e, 0, Value::NULL);
+            vm.array_set(e, 3, Value::UNDEFINED);
         }
     }
 }
