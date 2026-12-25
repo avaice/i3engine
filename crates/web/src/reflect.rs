@@ -1239,7 +1239,11 @@ impl crate::Page {
 fn focus(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
     if focusable(vm, el) {
-        move_focus(vm, Some(el), false);
+        crate::frames::claim_focus(vm);
+        // 外の文書のリスナーが、この要素を外していることがある
+        if focusable(vm, el) {
+            move_focus(vm, Some(el), false);
+        }
     }
     Ok(Value::UNDEFINED)
 }

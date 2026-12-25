@@ -313,3 +313,38 @@ fn released() {
     inner.run("console.log(made, freed > 1900);");
     check(&log, "2000 true");
 }
+
+// 中の要素に focus() すると、外の文書のフォーカスは iframe に移る。出どころの違う文書からは移せない
+#[test]
+fn focus_moves_through_frames() {
+    let (_turn, log) = start();
+    let watch = "for (const type of ['focus', 'blur']) document.addEventListener(type, (e) => { console.log(document.title, type, e.target.id); Promise.resolve().then(() => console.log(document.title, 'settled')); }, true);";
+    let open = |url: &str| {
+        let mut outer = log.open("<title>outer</title><body><input id=o><iframe id=f src=/in></iframe>", "https://example.com/", Context::default());
+        let mut inner = log.open("<title>inner</title><body><input id=i>", url, Context::default());
+        outer.hold(&mut inner, &[SITE]);
+        outer.run(watch);
+        inner.run(watch);
+        (outer, inner)
+    };
+    let (mut outer, mut inner) = open("https://example.com/in");
+    outer.run("o.focus(); f.contentDocument.getElementById('i').focus(); console.log(document.activeElement.id, f.contentDocument.activeElement.id)");
+    check(&log, "outer focus o\nouter blur o\nouter focus f\ninner focus i\nf i\nouter settled\nouter settled\nouter settled\ninner settled");
+    // 中の要素にフォーカスが残っていても、外のフォーカスは戻ってくる
+    outer.run("o.focus()");
+    log.take();
+    inner.run("i.focus()");
+    check(&log, "outer blur o\nouter focus f\nouter settled\nouter settled");
+    // 途中で外されたら、移さない
+    outer.run("o.focus(); i = f.contentDocument.getElementById('i'); i.blur(); f.onfocus = () => i.remove()");
+    log.take();
+    inner.run("i.focus(); console.log(document.activeElement.tagName)");
+    check(&log, "outer blur o\nouter focus f\nBODY\nouter settled\nouter settled");
+
+    let (mut outer, mut inner) = open("https://other.example/in");
+    outer.run("o.focus()");
+    log.take();
+    inner.run("i.focus()");
+    outer.run("console.log(document.activeElement.id)");
+    check(&log, "inner focus i\ninner settled\no");
+}
