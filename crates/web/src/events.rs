@@ -1359,14 +1359,23 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// 内容属性のハンドラの順番を、足すリスナーより前に決める。文書の決まりがまだ決まっていないことがあるので、
+/// 属性を関数にするのは、使うときにする
 fn sync_for_add(vm: &mut Vm, t: Value, ty: Value) {
     let tyname = vm.to_rust(ty);
     let tg = classify(vm, t);
     let reflected = BODY_REFLECTED.contains(&tyname.as_str());
     let Some(atom) = attr_atom(vm, &tyname) else { return };
     let src = attr_source(vm, tg, reflected);
-    if src.is_some() {
-        sync_attr_handler(vm, t, src, ty, &tyname, Some(atom), matches!(tg, Target::Window));
+    if src.is_none_or(|n| page(vm).doc.attr(n, atom).is_none()) {
+        return;
+    }
+    let l = list_ensure(vm, t);
+    if find_handler(vm, l, ty).is_none() {
+        let e = new_entry(vm, Value::NULL, ty, L_HANDLER | L_ATTR, Value::UNDEFINED);
+        vm.roots.push(e);
+        vm.array_push(l, e);
+        vm.roots.pop();
     }
 }
 
@@ -1805,19 +1814,6 @@ fn sync_attr_handler(vm: &mut Vm, obj: Value, src: Option<NodeId>, ty: Value, ty
                     }
                 }
             }
-        }
-    }
-}
-
-/// window のハンドラの内容属性を、次に使うときに読み直させる（文書の決まりが変わったとき）
-pub(crate) fn forget_window_attrs(vm: &mut Vm) {
-    let window = vm.global;
-    let Some(l) = list_get(vm, window) else { return };
-    for i in 0..list_len(vm, l) {
-        let e = list_at(vm, l, i);
-        if ent_flags(vm, e) & L_ATTR != 0 {
-            vm.array_set(e, 0, Value::NULL);
-            vm.array_set(e, 3, Value::UNDEFINED);
         }
     }
 }

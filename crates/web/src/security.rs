@@ -653,7 +653,6 @@ impl crate::Page {
             }
         }
         page(vm).security = context;
-        crate::events::forget_window_attrs(vm);
     }
 
     /// 要素の nonce（内部スロット。なければ属性）

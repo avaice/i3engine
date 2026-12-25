@@ -146,7 +146,7 @@ let imageCandidate; // link rel=preload as=image の imagesrcset から選ぶ
     const vw100 = () => N.env()[0];
     if (text === null || text === undefined) return vw100();
     // loading=lazy の img は、sizes が auto で始まれば、表示される幅を使う
-    if (el && isLazy(el) && /^auto\s*(,|$)/i.test(text.trim())) {
+    if (el && hasLazy(el) && /^auto\s*(,|$)/i.test(text.trim())) {
       const r = renderedBox(el);
       if (r) return Math.max(0, r[0]);
       const w = attrInt(el, 'width');
@@ -351,7 +351,9 @@ let imageCandidate; // link rel=preload as=image の imagesrcset から選ぶ
   };
 
   // update the image data
-  const isLazy = (el) => (el.getAttribute('loading') || '').toLowerCase() === 'lazy';
+  const hasLazy = (el) => (el.getAttribute('loading') || '').toLowerCase() === 'lazy';
+  // スクリプトを止めた文書では、読んだ所がサーバーに伝わらないように、すぐに読む
+  const isLazy = (el) => hasLazy(el) && N.env()[12];
   // loading=lazy: 表示領域（の周り 1250px）に入るまで読まない。レイアウトの変化は受け取れないので、間隔を空けて調べる
   const lazyList = new Set();
   let lazyTimer = false;
