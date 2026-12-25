@@ -1,11 +1,14 @@
 //! iframe。中の文書は別の Page（別の Vm）で動き、ここは読み込みの印と、フレームの間の知らせを持つ
 //!
 //! JS から見える所（contentWindow・parent・postMessage）は prelude の js/frame.js が作る。
-//! 中の文書は、出どころが同じでも、別の出どころのものとして扱う
+//! 出どころが同じ文書のオブジェクトは、js/remote.js が Proxy で見せる。相手の Vm は Link で指し、出どころはここで確かめる
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use engine::{NodeId, names};
 use i3engine_js::builtins::{self, arg};
@@ -35,8 +38,51 @@ pub struct Packet {
     pub port: u32,
 }
 
+/// 別の Page の Vm を指すもの。Page が捨てられたら、何も指さなくなる
+#[derive(Clone)]
+pub struct Link {
+    vm: Rc<Cell<*mut Vm>>,
+    serial: u32,
+}
+
+impl Link {
+    fn peek(&self) -> Option<&Vm> {
+        // SAFETY: 指す先は link の約束で生きている
+        unsafe { self.vm.get().as_ref() }
+    }
+}
+
+/// 相手の Vm で f をする。相手から戻って来たスクリプトがこの Vm を触れるように、f の間は、今の借用から作ったポインタで自分を指す。
+/// 相手がもうなければ None
+fn visit<T>(vm: &mut Vm, link: &Link, f: impl FnOnce(&mut Vm) -> T) -> Option<T> {
+    let own = page(vm).frames.anchor.as_ref()?.0.vm.clone();
+    let before = own.replace(vm);
+    // SAFETY: 指す先は link の約束で生きている。相手が途中まで動いていれば、相手の visit が入れたポインタなので、
+    // 相手の借用から分かれたものになる。f の間は vm を使わない
+    let out = unsafe { link.vm.get().as_mut() }.map(f);
+    own.set(before);
+    out
+}
+
+/// この Page の Link。Page と一緒に捨てる
+struct Anchor(Link);
+
+impl Drop for Anchor {
+    fn drop(&mut self) {
+        self.0.vm.set(core::ptr::null_mut());
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    anchor: Option<Anchor>,
+    /// 中を出している iframe → 中の文書
+    children: BTreeMap<u32, Link>,
+    /// 外の文書と、その中の、この文書を出している iframe
+    parent: Option<(Link, NodeId)>,
+    /// 呼んだ相手。こちらの microtask を回し終えたあとで、相手の microtask も回す
+    called: Vec<Link>,
+    settling: bool,
     hook: Option<Value>,
     /// 読み込みの途中の iframe（文書の load を待たせる）
     loading: BTreeSet<u32>,
@@ -204,6 +250,118 @@ pub fn set_parent(vm: &mut Vm, referrer: &str, name: &str, origins: &[String]) {
     vm.roots.truncate(base);
 }
 
+/// この文書を指すもの
+///
+/// # Safety
+/// Page を捨てるまで、Vm を捨てず、場所も変えないこと（Box に入れたまま使う）。
+/// この文書か、link でつながった文書のスクリプトが動いている間は、Page も捨てないこと。つながった文書は同じスレッドで動かすこと
+pub unsafe fn link(vm: &mut Vm) -> Link {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let ptr: *mut Vm = vm;
+    page(vm).frames.anchor.get_or_insert_with(|| Anchor(Link { vm: Rc::new(Cell::new(ptr)), serial: NEXT.fetch_add(1, Ordering::Relaxed) })).0.clone()
+}
+
+/// この文書を、parent の iframe el の中に出すものにする（スクリプトを動かす前に呼ぶ）
+///
+/// # Safety
+/// link と同じ
+pub unsafe fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
+    let own = unsafe { link(vm) };
+    if let Some(outer) = parent.peek() {
+        page(outer).frames.children.insert(el.index() as u32, own);
+        page(vm).frames.parent = Some((parent.clone(), el));
+    }
+}
+
+// to（iframe の番号か PARENT）の文書。出どころが違えば None
+fn peer(vm: &Vm, to: u32) -> Option<&Link> {
+    let state = &page(vm).frames;
+    let link = if to == PARENT { &state.parent.as_ref()?.0 } else { state.children.get(&to)? };
+    let other = link.peek()?;
+    let own = crate::security::origin(vm);
+    (own != "null" && own == crate::security::origin(other) && page(vm).security.app == page(other).security.app).then_some(link)
+}
+
+/// N.framePeer(iframe か 1) → 中を触ってよい文書の番号。なければ 0
+fn peer_serial(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let to = target(vm, arg(args, 0))?;
+    Ok(vm.number(peer(vm, to).map_or(0, |link| link.serial) as f64))
+}
+
+/// N.frameCall(iframe か 1, 頼むこと) → 答え。触ってよい文書でなければ undefined
+fn remote_call(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let to = target(vm, arg(args, 0))?;
+    let text = vm.to_rust(arg(args, 1));
+    let Some(link) = peer(vm, to).cloned() else { return Ok(Value::UNDEFINED) };
+    let from = page(vm).frames.parent.as_ref().filter(|_| to == PARENT).map(|(_, el)| *el);
+    if !page(vm).frames.called.iter().any(|old| old.serial == link.serial) {
+        page(vm).frames.called.push(link.clone());
+    }
+    let stack_base = vm.stack_base;
+    match visit(vm, &link, |other| serve(other, stack_base, from, &text)) {
+        Some(Ok(Some(answer))) => Ok(vm.new_str(&answer)),
+        // 相手の中で打ち切られたら、呼んだ側も打ち切る
+        Some(Err(e)) if Vm::is_abort(e) => Err(vm.abort()),
+        Some(Err(_)) => Err(vm.range_error("Maximum call stack size exceeded")),
+        Some(Ok(None)) | None => Ok(Value::UNDEFINED),
+    }
+}
+
+// 頼まれた側。from は頼んだ iframe（None なら親）
+fn serve(vm: &mut Vm, stack_base: usize, from: Option<NodeId>, text: &str) -> R<Option<String>> {
+    let Some(hook) = page(vm).frames.hook else { return Ok(None) };
+    // 使えるスタックは、2 つの Vm で合わせて数える
+    vm.stack_base = vm.stack_base.max(stack_base);
+    let base = vm.roots.len();
+    let from = match from {
+        Some(el) => crate::binding::wrap(vm, el),
+        None => Value::smi(1),
+    };
+    vm.roots.push(from);
+    let text = vm.new_str(text);
+    vm.roots.push(text);
+    let global = vm.global;
+    let answer = vm.call(hook, global, &[Value::smi(2), from, text]);
+    vm.roots.truncate(base);
+    let answer = answer?;
+    Ok((answer != Value::UNDEFINED).then(|| vm.to_rust(answer)))
+}
+
+/// 呼んだ相手の microtask を回す
+pub(crate) enum Settled {
+    /// 回す相手がない
+    Idle,
+    /// 回した（こちらに足されたかもしれない）
+    Ran,
+    /// 相手の中で打ち切られた。残りの相手は次に回す
+    Aborted,
+}
+
+pub(crate) fn settle(vm: &mut Vm) -> Settled {
+    if page(vm).frames.settling || page(vm).frames.called.is_empty() {
+        return Settled::Idle;
+    }
+    page(vm).frames.settling = true;
+    let mut out = Settled::Ran;
+    let mut links = core::mem::take(&mut page(vm).frames.called).into_iter();
+    for link in links.by_ref() {
+        let aborted = visit(vm, &link, |other| {
+            if page(other).frames.settling {
+                return false;
+            }
+            other.note_stack();
+            crate::events::drain(other)
+        });
+        if aborted == Some(true) {
+            out = Settled::Aborted;
+            break;
+        }
+    }
+    page(vm).frames.called.extend(links);
+    page(vm).frames.settling = false;
+    out
+}
+
 /// 知らせが届いた。from は出した iframe（None なら親から、Some(None) なら分からない）
 pub fn message(vm: &mut Vm, from: Option<Option<NodeId>>, packet: &Packet) {
     // 届いてよい出どころの検査。受け取る側のスクリプトには任せない
@@ -329,6 +487,8 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "frameAt", 1, at);
     builtins::method(vm, n, "frameBlank", 1, blank);
     builtins::method(vm, n, "frameDoc", 2, set_doc);
+    builtins::method(vm, n, "framePeer", 1, peer_serial);
+    builtins::method(vm, n, "frameCall", 2, remote_call);
     builtins::method(vm, n, "frameNamed", 1, named);
     builtins::method(vm, n, "openWindow", 3, open);
 }

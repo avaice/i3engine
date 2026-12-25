@@ -24,6 +24,7 @@ const SOURCE: &str = concat!(
     include_str!("js/message.js"),
     include_str!("js/websocket.js"),
     include_str!("js/frame.js"),
+    include_str!("js/remote.js"),
     include_str!("js/worker.js"),
     include_str!("js/fonts.js"),
     include_str!("js/idb.js"),
