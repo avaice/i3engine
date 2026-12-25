@@ -18,8 +18,10 @@ use crate::url::{Url, percent_decode};
 
 /// 応答の頭の長さの上限
 const MAX_HEAD: usize = 64 << 10;
-/// 1 通の長さの上限
-const MAX_MESSAGE: usize = 128 << 20;
+/// 1 通の長さの上限。受け取り終わるまで JS のヒープの外にためるので、開く本数を掛けても足りる大きさにする
+const MAX_MESSAGE: usize = 16 << 20;
+/// 渡したものの記録を、この長さまでは 1 つにまとめる
+const MERGE: usize = 4096;
 /// close で「状態コードなし」「手順を踏まずに切れた」を表す番号
 const UNAVAILABLE: &str = "WebSocket is not available";
 const NO_STATUS: u16 = 1005;
@@ -51,10 +53,20 @@ struct Socket {
     at: usize,
     /// 分けて届いている途中の 1 通（文字か、中身）
     partial: Option<(bool, Vec<u8>)>,
-    /// close を送った
+    /// close を渡した
     closing: bool,
+    /// close を渡したか、そのあと最後に送るのが進んだ時刻
+    moved: f64,
     /// 渡して、まだ送られていないもの（全体の長さ、そのうちのページの中身の長さ）
     queue: VecDeque<(usize, usize)>,
+    /// queue の全体の長さ
+    unsent: usize,
+    /// 渡した pong が送られるまでの長さ。0 なら、待っている pong はない
+    ponging: usize,
+    /// その次に送る pong。溜めずに、最後の ping への 1 つだけにする（RFC 6455 の 5.5.3）
+    pong: Option<Vec<u8>>,
+    /// 溜めておけないものを頼まれた。もう何も渡さず、error で終わる（仕様の full）
+    full: bool,
 }
 
 /// 届いたものから 1 つ読み取った結果
@@ -297,8 +309,12 @@ fn send_frame(vm: &Vm, id: u32, op: u8, body: &[u8], payload: usize) {
 }
 
 fn send(vm: &Vm, id: u32, data: Vec<u8>, payload: usize) {
-    if let Some(socket) = find(vm, id) {
-        socket.queue.push_back((data.len(), payload));
+    if let Some(socket) = find(vm, id).filter(|socket| !socket.full) {
+        socket.unsent += data.len();
+        match socket.queue.back_mut() {
+            Some(last) if last.0.max(last.1) + data.len() <= MERGE => *last = (last.0 + data.len(), last.1 + payload),
+            _ => socket.queue.push_back((data.len(), payload)),
+        }
         page(vm).embedder.socket_send(id, data);
     }
 }
@@ -316,7 +332,7 @@ fn call(vm: &mut Vm, args: &[Value]) {
 fn finish(vm: &mut Vm, id: u32, code: u16, reason: &str, clean: bool, failed: bool) {
     let Some(socket) = remove(vm, id) else { return };
     let reason = vm.new_str(reason);
-    call(vm, &[Value::smi(3), Value::smi(id as i32), Value::smi(i32::from(code)), reason, Value::bool(clean), Value::bool(failed), Value::smi(socket.buffered() as i32)]);
+    call(vm, &[Value::smi(3), Value::smi(id as i32), Value::smi(i32::from(code)), reason, Value::bool(clean), Value::bool(failed || socket.full), Value::smi(socket.buffered() as i32)]);
 }
 
 /// fail the WebSocket connection
@@ -348,10 +364,10 @@ pub fn opened(vm: &mut Vm, id: u32, headers: &[(String, String)]) {
 /// データが届いた
 pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
     vm.note_stack();
-    let Some(socket) = find(vm, id) else { return };
+    let Some(socket) = find(vm, id).filter(|socket| !socket.full) else { return };
     socket.input.extend_from_slice(data);
     // JS を呼ぶたびに、閉じられているかもしれない
-    while let Some(step) = find(vm, id).and_then(Socket::step) {
+    while let Some(step) = find(vm, id).filter(|socket| !socket.full).and_then(Socket::step) {
         match step {
             Step::Head(cookies, checked) => {
                 if !cookies.is_empty() {
@@ -377,8 +393,9 @@ pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
                 Err(_) => fail(vm, id, "Out of memory"),
             },
             Step::Ping(body) => {
-                if find(vm, id).is_some_and(|socket| !socket.closing) {
-                    send_frame(vm, id, PONG, &body, 0);
+                if let Some(socket) = find(vm, id).filter(|socket| !socket.closing) {
+                    socket.pong = Some(body);
+                    pong(vm, id);
                 }
             }
             Step::Close(close) => {
@@ -395,20 +412,43 @@ pub fn received(vm: &mut Vm, id: u32, data: &[u8]) {
     }
     if let Some(socket) = find(vm, id) {
         socket.input.drain(..core::mem::take(&mut socket.at));
+        if socket.full {
+            (socket.input, socket.partial) = (Vec::new(), None); // もう読まない
+        }
     }
+}
+
+/// 前の pong が送られていれば、次の pong を送る
+fn pong(vm: &Vm, id: u32) {
+    let Some(socket) = find(vm, id).filter(|socket| socket.ponging == 0 && !socket.closing) else { return };
+    let Some(body) = socket.pong.take() else { return };
+    send_frame(vm, id, PONG, &body, 0);
+    socket.ponging = socket.unsent;
 }
 
 /// `socket_send` で渡したもののうち、n バイトを送った
 pub fn sent(vm: &mut Vm, id: u32, mut n: usize) {
     let Some(socket) = find(vm, id) else { return };
+    socket.unsent = socket.unsent.saturating_sub(n);
+    if socket.closing {
+        socket.moved = page(vm).embedder.now();
+    }
+    socket.ponging = socket.ponging.saturating_sub(n);
     while let Some((left, _)) = socket.queue.front_mut() {
         if *left > n {
             *left -= n;
-            return;
+            break;
         }
         n -= *left;
         socket.queue.pop_front();
     }
+    pong(vm, id);
+}
+
+/// アプリの都合で続けられない（送るのを待つものが多すぎるなど）。つながった後でも error が起きる
+pub fn failed(vm: &mut Vm, id: u32, why: &str) {
+    vm.note_stack();
+    fail(vm, id, why);
 }
 
 /// つながらなかったか、切れた
@@ -452,7 +492,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let refused = security::check(&client, Kind::Connect, None, false, &url, false).err();
     let busy = connecting(vm, &url);
     let p = page(vm);
-    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, queue: VecDeque::new() });
+    p.sockets.list.push(Socket { id, url: url.clone(), protocols, key, waiting: (busy && refused.is_none()).then(|| client.clone()), open: false, input: Vec::new(), at: 0, partial: None, closing: false, moved: 0.0, queue: VecDeque::new(), unsent: 0, ponging: 0, pong: None, full: false });
     let why = match refused {
         None if busy || p.embedder.socket_open(id, &url, &client) => return Ok(Value::TRUE),
         why => why.unwrap_or(UNAVAILABLE),
@@ -467,11 +507,13 @@ fn send_message(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let Some(data) = bytes_of(vm, arg(args, 1)) else { return Ok(Value::FALSE) };
     let op = if vm.to_boolean(arg(args, 2)) { TEXT } else { BINARY };
-    let ready = find(vm, id).is_some_and(|socket| socket.open && !socket.closing);
-    if ready {
+    let Some(socket) = find(vm, id).filter(|socket| socket.open && !socket.closing && !socket.full) else { return Ok(Value::FALSE) };
+    // フレームを作る（写しができる）前に調べる
+    socket.full = !page(vm).embedder.socket_room(id, data.len());
+    if !socket.full {
         send_frame(vm, id, op, data, data.len());
     }
-    Ok(Value::bool(ready))
+    Ok(Value::bool(!socket.full))
 }
 
 /// N.socketClose(id, code か undefined, 理由) → 閉じる手順に入ったか。つながる前なら、やめて false。もう閉じていれば何もしない
@@ -497,17 +539,23 @@ fn close(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     if !socket.closing {
         send_frame(vm, id, CLOSE, &close_body(code, &reason), 0);
-        socket.closing = true;
+        (socket.closing, socket.moved) = (true, page(vm).embedder.now());
     }
     Ok(Value::TRUE)
 }
 
-/// N.socketDrop(id): 相手が close に答えない
+/// N.socketDrop(id, wait): 送るのが wait ミリ秒進まず、相手も close に答えなければ切る → まだなら、残りの時間
 fn drop_socket(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
+    let wait = vm.to_number(arg(args, 1))?;
+    let Some(socket) = find(vm, id) else { return Ok(Value::smi(0)) };
+    let left = socket.moved + wait - page(vm).embedder.now();
+    if left > 0.0 {
+        return Ok(Value::smi(left as i32 + 1));
+    }
     page(vm).embedder.socket_close(id);
     finish(vm, id, ABNORMAL, "", false, false);
-    Ok(Value::UNDEFINED)
+    Ok(Value::smi(0))
 }
 
 /// N.socketBuffered(id) → まだ送られていないページの中身の長さ
@@ -528,7 +576,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "socketOpen", 3, open);
     builtins::method(vm, n, "socketSend", 3, send_message);
     builtins::method(vm, n, "socketClose", 3, close);
-    builtins::method(vm, n, "socketDrop", 1, drop_socket);
+    builtins::method(vm, n, "socketDrop", 2, drop_socket);
     builtins::method(vm, n, "socketBuffered", 1, buffered);
 }
 

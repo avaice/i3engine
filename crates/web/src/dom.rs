@@ -219,6 +219,9 @@ pub(crate) fn remove_children(vm: &mut Vm, parent: NodeId) {
 }
 
 pub fn set_attr(vm: &mut Vm, el: NodeId, name: Atom, value: &str) {
+    if name == names::MUTED {
+        crate::media::muted_will_change(vm, el);
+    }
     let p = page(vm);
     let watch = mutation::active(vm);
     let ce = custom::watches_attrs(vm, el);
@@ -256,6 +259,9 @@ pub(crate) fn src_changed(vm: &mut Vm, el: NodeId, removed: bool) {
 }
 
 pub fn remove_attr(vm: &mut Vm, el: NodeId, name: Atom) {
+    if name == names::MUTED {
+        crate::media::muted_will_change(vm, el);
+    }
     let p = page(vm);
     let watch = mutation::active(vm);
     let ce = custom::watches_attrs(vm, el);

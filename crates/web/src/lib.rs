@@ -96,6 +96,10 @@ pub trait Embedder {
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
+    /// 利用者の操作なしで、音の出る動画や音声を再生してよいか
+    fn autoplay(&mut self) -> media::Autoplay {
+        media::Autoplay::Allowed
+    }
 
     // ---- WebSocket（結果は websocket::opened / received / sent / closed で返す） ----
     /// WebSocket を使えるか。false なら、ページから見えないままにする
@@ -105,6 +109,10 @@ pub trait Embedder {
     /// url へ TCP（wss なら TLS）でつなぎ始める。client は要求元（cookie の扱いに使う）。できなければ false
     fn socket_open(&mut self, _id: u32, _url: &url::Url, _client: &security::Client) -> bool {
         false
+    }
+    /// ページが送る len バイトの 1 通を、溜めておけるか。false なら、以後は `socket_send` で何も渡さない。アプリはあとで `websocket::failed` を呼ぶ
+    fn socket_room(&mut self, _id: u32, _len: usize) -> bool {
+        true
     }
     fn socket_send(&mut self, _id: u32, _data: Vec<u8>) {}
     /// 渡してあるものを送ってから閉じる。以後その id の結果は返さなくてよい
@@ -116,6 +124,10 @@ pub trait Embedder {
     /// ページがクリップボードに文字を書く（利用者の操作の中だけ）。書けたら true
     fn clipboard_write(&mut self, _text: &str) -> bool {
         false
+    }
+    /// このページで clipboard_write が使えるか（navigator.permissions の答え）。決めないアプリでは prompt と答える
+    fn has_clipboard_write(&mut self) -> Option<bool> {
+        None
     }
     fn cookie_get(&mut self, _url: &str) -> alloc::string::String {
         alloc::string::String::new()
@@ -212,6 +224,13 @@ pub trait Embedder {
     }
     /// url（http か https）を新しいウィンドウで開く。開いた側とはつながらない。referrer が false なら Referer を送らない
     fn open_window(&mut self, _url: &str, _referrer: bool) {}
+    /// 利用者が、このページに新しいウィンドウを許しているか（has_windows が true のとき）。スクリプトとリンクが開く直前に聞く
+    fn allows_windows(&mut self) -> bool {
+        true
+    }
+    /// 許していないときに利用者が押した _blank のリンクを、一番上の文書の場所で開く。
+    /// iframe の中なら、一番上の文書を移してよいかをアプリが確かめる
+    fn open_in_place(&mut self, _url: &str, _referrer: bool) {}
 
     // ---- 環境 ----
     fn environment(&mut self) -> location::Environment {

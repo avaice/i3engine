@@ -280,7 +280,16 @@
   // ---- navigator のこまごま ----
   const NP = Object.getPrototypeOf(navigator);
   const nav = (name, v) => { if (!(name in navigator)) Object.defineProperty(NP, name, { get() { return v; }, enumerable: true, configurable: true }); };
-  nav('permissions', { query(d) { return Promise.resolve(Object.assign(new EventTarget(), { name: d && d.name, state: 'prompt', onchange: null })); } });
+  const permissions = ['accelerometer', 'background-sync', 'camera', 'clipboard-read', 'clipboard-write', 'geolocation', 'gyroscope', 'magnetometer', 'microphone', 'midi', 'notifications', 'persistent-storage', 'push', 'screen-wake-lock', 'storage-access'];
+  nav('permissions', {
+    async query(descriptor) {
+      if (Object(descriptor) !== descriptor || descriptor.name === undefined) throw new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined.");
+      const name = String(descriptor.name);
+      if (!permissions.includes(name)) throw new TypeError(`Failed to execute 'query' on 'Permissions': '${name}' is not a supported permission.`);
+      const allowed = name === 'clipboard-write' ? N.hasClipboardWrite() : undefined;
+      return Object.assign(new EventTarget(), { name, state: allowed === undefined ? 'prompt' : allowed ? 'granted' : 'denied', onchange: null });
+    },
+  });
   class MediaMetadata {
     constructor(init = {}) {
       this.title = String(init.title || ''); this.artist = String(init.artist || ''); this.album = String(init.album || '');

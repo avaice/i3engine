@@ -137,6 +137,14 @@ pub(crate) fn clipboard_write(vm: &mut Vm, _this: Value, args: &[Value]) -> i3en
     Ok(Value::bool(ok))
 }
 
+/// N.hasClipboardWrite() → 操作の直後なら書けるか（分からなければ undefined）
+pub(crate) fn has_clipboard_write(vm: &mut Vm, _this: Value, _args: &[Value]) -> i3engine_js::R<Value> {
+    if crate::security::client(vm).third_party {
+        return Ok(Value::FALSE);
+    }
+    Ok(page(vm).embedder.has_clipboard_write().map_or(Value::UNDEFINED, Value::bool))
+}
+
 /// 利用者がコピー（cut なら切り取り）した。text は選んでいる字。クリップボードに書く文字列（書かないなら None）と、
 /// ページがキャンセルしたかを返す。編集できる要素の切り取りは済ませる。キャンセルされなければ、入力欄の切り取りは呼び出し側がする
 pub fn copy(vm: &mut Vm, cut: bool, text: &str) -> (Option<String>, bool) {

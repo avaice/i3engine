@@ -23,6 +23,13 @@ impl web::Embedder for Host {
     fn has_frames(&mut self) -> bool {
         true
     }
+    fn session_load(&mut self, origin: &str) -> Vec<(String, String)> {
+        self.0.borrow_mut().push(format!("load {origin}"));
+        vec![("saved".into(), "0".into())]
+    }
+    fn session_save(&mut self, origin: &str, items: &[(String, String)]) {
+        self.0.borrow_mut().push(format!("save {origin} {items:?}"));
+    }
 }
 
 struct Tab {
@@ -85,6 +92,46 @@ fn pair(log: &Log) -> (Tab, Tab) {
 
 fn check(log: &Log, want: &str) {
     assert_eq!(log.take(), want.trim().lines().map(str::trim).collect::<Vec<_>>().join("\n"));
+}
+
+// iframe の中と外で、出どころが同じなら同じ Storage の中身を使う
+#[test]
+fn storage() {
+    let (_turn, log) = start();
+    let (mut outer, mut inner) = pair(&log);
+    let mut nested = log.open(INNER, "https://other.test/", Context::default());
+    let mut boxed = log.open(INNER, "https://example.com/in", Context { sandbox: Sandbox::parse("allow-scripts"), ..Context::default() });
+    outer.hold(&mut nested, &[SITE]);
+    outer.hold(&mut boxed, &[SITE]);
+
+    outer.run("sessionStorage.a = 1; localStorage.a = 2");
+    inner.run("console.log(Object.keys(sessionStorage), sessionStorage.a, localStorage.a); sessionStorage.a = 3; sessionStorage.b = 4; delete localStorage.a");
+    outer.run("console.log(sessionStorage.a, sessionStorage.length, localStorage.a); sessionStorage.removeItem('saved')");
+    nested.run("console.log(sessionStorage.a, localStorage.a); sessionStorage.a = 5");
+    boxed.run("try { console.log(sessionStorage.a) } catch (e) { console.log(e.name) }");
+    for tab in [&mut outer, &mut inner, &mut nested, &mut boxed] {
+        Page::flush_storage(&mut tab.vm);
+    }
+    // 先に読んだ文書がなくなっても、中身は残る
+    drop(outer);
+    inner.run("console.log(sessionStorage.a); sessionStorage.clear(); console.log(sessionStorage.length)");
+    Page::flush_storage(&mut inner.vm);
+    check(
+        &log,
+        r##"
+        load https://example.com
+        ['saved', 'a'] 1 2
+        3 3 undefined
+        load https://other.test
+        undefined undefined
+        SecurityError
+        save https://example.com [("a", "3"), ("b", "4")]
+        save https://other.test [("saved", "0"), ("a", "5")]
+        3
+        0
+        save https://example.com []
+        "##,
+    );
 }
 
 #[test]

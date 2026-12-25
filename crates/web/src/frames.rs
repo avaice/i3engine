@@ -114,8 +114,14 @@ fn may_open(vm: &Vm) -> bool {
 
 /// リンクの行き先を新しいウィンドウで開く。利用者の操作でなければ開かない。開いたら、その操作でほかのウィンドウは開けない
 pub(crate) fn follow(vm: &mut Vm, url: &str, referrer: bool, trusted: bool) {
-    if may_open(vm) && (crate::input::consume(vm) || trusted) {
+    if !may_open(vm) || !(trusted || crate::input::active(vm)) {
+        return;
+    }
+    if page(vm).embedder.allows_windows() {
+        crate::input::consume(vm);
         page(vm).embedder.open_window(url, referrer);
+    } else if trusted {
+        page(vm).embedder.open_in_place(url, referrer);
     }
 }
 
@@ -129,6 +135,9 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let ready = if reserved { page(vm).frames.reserved } else { crate::input::consume(vm) };
     if !ready {
         page(vm).embedder.console(1, "Blocked opening a new window: a user gesture is required.");
+        return Ok(Value::FALSE);
+    }
+    if !page(vm).embedder.allows_windows() {
         return Ok(Value::FALSE);
     }
     page(vm).frames.reserved = url.is_empty();
@@ -270,6 +279,7 @@ pub unsafe fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
     if let Some(outer) = parent.peek() {
         page(outer).frames.children.insert(el.index() as u32, own);
         page(vm).frames.parent = Some((parent.clone(), el));
+        page(vm).storage.shelf = page(outer).storage.shelf.clone();
     }
 }
 
