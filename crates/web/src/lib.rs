@@ -96,6 +96,10 @@ pub trait Embedder {
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
+    /// 利用者の操作なしで、音の出る動画や音声を再生してよいか
+    fn autoplay(&mut self) -> media::Autoplay {
+        media::Autoplay::Allowed
+    }
 
     // ---- WebSocket（結果は websocket::opened / received / sent / closed で返す） ----
     /// WebSocket を使えるか。false なら、ページから見えないままにする
@@ -115,6 +119,10 @@ pub trait Embedder {
     /// document.cookie の読み取り（url は文書の URL）
     /// ページがクリップボードに文字を書く（利用者の操作の中だけ）。書けたら true
     fn clipboard_write(&mut self, _text: &str) -> bool {
+        false
+    }
+    /// このページで clipboard_write が使えるか（navigator.permissions の答え）
+    fn has_clipboard_write(&mut self) -> bool {
         false
     }
     fn cookie_get(&mut self, _url: &str) -> alloc::string::String {
