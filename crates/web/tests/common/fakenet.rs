@@ -6,10 +6,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[path = "wssocket.rs"]
+mod wssocket;
+
 pub enum Ev {
     Response { id: u32, status: u16, text: String, headers: Vec<(String, String)>, url: String },
     Data { id: u32, bytes: Vec<u8> },
     Done { id: u32, err: Option<String> },
+    /// WebSocket: つながった（要求に足すヘッダー）、届いた、送った、切れた
+    SocketOpen { id: u32, headers: Vec<(String, String)> },
+    SocketData { id: u32, bytes: Vec<u8> },
+    SocketSent { id: u32, n: usize },
+    SocketEnd { id: u32 },
 }
 
 #[derive(Default)]
@@ -23,6 +31,36 @@ pub struct Shared {
     pub saved: Vec<(String, String)>,
     /// 実通信中のリクエスト（LIVE_HOSTS）
     pub live: Vec<Live>,
+    sockets: wssocket::Server,
+}
+
+impl Shared {
+    pub fn push(&mut self, at: f64, ev: Ev) {
+        self.seq += 1;
+        self.events.push((at, self.seq, ev));
+    }
+
+    pub fn socket_open(&mut self, now: f64, id: u32, headers: Vec<(String, String)>) {
+        self.sockets.open(id);
+        self.push(now + 5.0, Ev::SocketOpen { id, headers });
+    }
+
+    pub fn socket_send(&mut self, now: f64, id: u32, data: &[u8]) {
+        self.push(now + 1.0, Ev::SocketSent { id, n: data.len() });
+        for (after, out) in self.sockets.feed(id, now, data) {
+            let at = now + 2.0 + after;
+            match out {
+                // 届く切れ目がどこでもよいことも確かめる
+                wssocket::Out::Data(bytes) if bytes.len() < 1000 => bytes.chunks(7).for_each(|part| self.push(at, Ev::SocketData { id, bytes: part.to_vec() })),
+                wssocket::Out::Data(bytes) => self.push(at, Ev::SocketData { id, bytes }),
+                wssocket::Out::End => self.push(at, Ev::SocketEnd { id }),
+            }
+        }
+    }
+
+    pub fn socket_close(&mut self, id: u32) {
+        self.sockets.close(id);
+    }
 }
 
 /// curl に任せた 1 件
@@ -467,6 +505,20 @@ impl web::Embedder for Fake {
     fn navigate(&mut self, url: &str, replace: bool) {
         self.console(0, &format!("[navigate{}] {}", if replace { " replace" } else { "" }, url));
     }
+    fn socket_open(&mut self, id: u32, url: &web::url::Url, _client: &web::security::Client) -> bool {
+        self.console(0, &format!("[socket] {}", url.href()));
+        self.shared.borrow_mut().socket_open(self.clock.get(), id, vec![("Cookie".into(), "a=1".into())]);
+        true
+    }
+    fn socket_send(&mut self, id: u32, data: Vec<u8>) {
+        self.shared.borrow_mut().socket_send(self.clock.get(), id, &data);
+    }
+    fn socket_close(&mut self, id: u32) {
+        self.shared.borrow_mut().socket_close(id);
+    }
+    fn socket_cookies(&mut self, _id: u32, cookies: &[String]) {
+        self.console(0, &format!("[socket cookies] {cookies:?}"));
+    }
     fn reload(&mut self) {
         self.console(0, "[reload]");
     }
@@ -497,6 +549,7 @@ pub fn run_due(vm: &mut i3engine_js::Vm, clock: &Rc<Cell<f64>>, shared: &Rc<RefC
         };
         let id = match &ev {
             Ev::Response { id, .. } | Ev::Data { id, .. } | Ev::Done { id, .. } => *id,
+            _ => 0,
         };
         if shared.borrow().aborted.contains(&id) {
             continue;
@@ -508,6 +561,10 @@ pub fn run_due(vm: &mut i3engine_js::Vm, clock: &Rc<Cell<f64>>, shared: &Rc<RefC
             }
             Ev::Data { id, bytes } => web::net::net_data(vm, id, &bytes),
             Ev::Done { id, err } => web::net::net_done(vm, id, err.as_deref()),
+            Ev::SocketOpen { id, headers } => web::websocket::opened(vm, id, &headers),
+            Ev::SocketData { id, bytes } => web::websocket::received(vm, id, &bytes),
+            Ev::SocketSent { id, n } => web::websocket::sent(vm, id, n),
+            Ev::SocketEnd { id } => web::websocket::closed(vm, id, "Connection closed before receiving a handshake response"),
         }
     }
 }

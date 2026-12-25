@@ -98,7 +98,7 @@ fn digest(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 }
 
 /// SHA-1（FIPS 180-4）
-fn sha1(data: &[u8]) -> [u8; 20] {
+pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h = [0x6745_2301u32, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
     let whole = data.len() / 64 * 64;
     let mut tail = data[whole..].to_vec();

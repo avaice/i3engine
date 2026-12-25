@@ -418,12 +418,12 @@ impl Server {
         (Resp::new(0, "", Vec::new()), url)
     }
 
-    fn cookie_header(&self, host: &str) -> String {
+    pub fn cookie_header(&self, host: &str) -> String {
         let v: Vec<String> = self.cookies.iter().filter(|c| c.host == host || (c.domain && host.ends_with(&format!(".{}", c.host)))).map(|c| format!("{}={}", c.name, c.value)).collect();
         v.join("; ")
     }
 
-    fn store_cookie(&mut self, host: &str, v: &str) {
+    pub fn store_cookie(&mut self, host: &str, v: &str) {
         let mut parts = v.split(';');
         let Some((name, value)) = parts.next().and_then(|p| p.split_once('=')) else { return };
         let (name, value) = (name.trim().to_string(), value.trim().to_string());

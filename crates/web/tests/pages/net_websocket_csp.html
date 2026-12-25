@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' wss://ok.example">
+<script>
+for (const u of ['ws://test/echo', 'wss://test/echo', 'ws://other/echo', 'ws://ok.example/echo', 'wss://ok.example/echo']) {
+  const ws = new WebSocket(u);
+  console.log(u, 'made', ws.readyState);
+  ws.onopen = () => { console.log(u, 'open'); ws.close(); };
+  ws.onclose = (e) => console.log(u, e.code);
+}
+</script>

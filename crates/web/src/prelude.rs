@@ -22,6 +22,7 @@ const SOURCE: &str = concat!(
     include_str!("js/link.js"),
     include_str!("js/env.js"),
     include_str!("js/message.js"),
+    include_str!("js/websocket.js"),
     include_str!("js/frame.js"),
     include_str!("js/worker.js"),
     include_str!("js/fonts.js"),
@@ -53,6 +54,7 @@ pub(crate) fn init(vm: &mut Vm) {
     crate::style::natives(vm, n);
     crate::effect::natives(vm, n);
     crate::net::natives(vm, n);
+    crate::websocket::natives(vm, n);
     crate::link::natives(vm, n);
     crate::frames::natives(vm, n);
     crate::prompts::natives(vm, n);

@@ -155,12 +155,22 @@ pub struct ScriptMeta {
     pub parser_inserted: bool,
 }
 
+/// ほかのサービスに HTTP を送りつけないよう、止めるポート（Fetch の bad port）
+const BAD_PORTS: [u16; 83] = [
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
+    179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+    6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+];
+
 /// 要求元が url を取ってよいか。cors は CORS で取る通信（file: を読めるのはアプリの文書だけ）
 pub fn check(client: &Client, kind: Kind, script: Option<&ScriptMeta>, cors: bool, url: &Url, redirected: bool) -> Result<(), &'static str> {
     if url.scheme == "file" && (redirected || !client.is_file() || cors && !client.app) {
         return Err("net::ERR_UNKNOWN_URL_SCHEME");
     }
-    if client.secure && url.scheme == "http" && !trustworthy(url) {
+    if matches!(url.scheme.as_str(), "http" | "https" | "ws" | "wss") && url.port.is_some_and(|port| BAD_PORTS.contains(&port)) {
+        return Err("net::ERR_UNSAFE_PORT");
+    }
+    if client.secure && matches!(url.scheme.as_str(), "http" | "ws") && !trustworthy(url) {
         return Err("net::ERR_BLOCKED_BY_CLIENT");
     }
     if !client.csp.allows(kind, script, url, redirected) {
@@ -175,6 +185,9 @@ pub fn upgrade(client: &Client, kind: Kind, url: &mut Url) {
     let mixed = client.secure && matches!(kind, Kind::Image | Kind::Media) && url.host.as_deref().is_some_and(|host| !ip(host));
     if url.scheme == "http" && (client.csp.upgrades() || mixed && !trustworthy(url)) {
         url.set_protocol("https");
+    }
+    if url.scheme == "ws" && client.csp.upgrades() {
+        url.set_protocol("wss");
     }
 }
 

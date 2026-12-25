@@ -1,0 +1,90 @@
+[socket] ws://test/echo
+9
+0
+2
+2
+0 open1:echo "こん�" close3 3000 "終" true
+[socket] ws://test/echo-cookie
+0 open1 "a=1" close3 1000 "" true
+[socket] ws://test/origin
+0 open1 "http://test" close3 1000 "" true
+[socket] ws://test/set-cookie_http?q
+[socket cookies] ["ws_test_q=test; Path=/; HttpOnly"]
+0 open1 close3 1005 "" true
+[socket] ws://test/echo
+2,3
+0 open1 [object ArrayBuffer] close3 1000 "" true
+[socket] ws://test/echo
+big 70300
+[socket] ws://test/fragments
+0 open1 "あい" close3 1005 "" true
+[socket] ws://test/bad-frame?masked
+[error] WebSocket connection to 'ws://test/bad-frame?masked' failed: A server must not mask any frames that it sends to the client
+masked 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?reserved
+[error] WebSocket connection to 'ws://test/bad-frame?reserved' failed: One or more reserved bits are on
+reserved 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?opcode
+[error] WebSocket connection to 'ws://test/bad-frame?opcode' failed: Unrecognized frame opcode
+opcode 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?continue
+[error] WebSocket connection to 'ws://test/bad-frame?continue' failed: Received unexpected continuation frame
+continue 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?utf8
+[error] WebSocket connection to 'ws://test/bad-frame?utf8' failed: Could not decode a text frame as UTF-8
+utf8 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?ping
+[error] WebSocket connection to 'ws://test/bad-frame?ping' failed: Invalid control frame
+ping 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?code
+[error] WebSocket connection to 'ws://test/bad-frame?code' failed: Received a broken close frame containing a reserved status code
+code 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?long
+[error] WebSocket connection to 'ws://test/bad-frame?long' failed: Message is too large
+long 0 open1 error3 close3 1006 "" false
+[socket] ws://test/remote-close
+remote-close 0 open1 close3 1005 "" true
+[socket] ws://test/remote-close?code=4000&reason=bye
+remote-close?code=4000&reason=bye 0 open1 close3 4000 "bye" true
+[socket] ws://test/remote-close?abrupt=1
+remote-close?abrupt=1 0 open1 close3 1006 "" false
+[socket] ws://test/invalid
+[error] WebSocket connection to 'ws://test/invalid' failed: Error during WebSocket handshake: Invalid status line
+invalid 0 error3 close3 1006 "" false
+[socket] ws://test/wrong_accept_key
+[error] WebSocket connection to 'ws://test/wrong_accept_key' failed: Error during WebSocket handshake: Incorrect 'Sec-WebSocket-Accept' header value
+wrong_accept_key 0 error3 close3 1006 "" false
+[socket] ws://test/handshake_protocol
+[error] WebSocket connection to 'ws://test/handshake_protocol' failed: Error during WebSocket handshake: 'Sec-WebSocket-Protocol' header value in response does not match any of sent values
+handshake_protocol 0 error3 close3 1006 "" false
+[socket] ws://test/simple_handshake
+simple_handshake 0 open1 close3 1001 "PASS" true
+[socket] ws://test/echo
+[error] WebSocket connection to 'ws://test/echo' failed: Error during WebSocket handshake: Sent non-empty 'Sec-WebSocket-Protocol' header but no response was received
+0 error3 close3 1006 "" false
+[socket] ws://test/echo
+[error] WebSocket connection to 'ws://test/echo' failed: WebSocket is closed before the connection is established.
+connecting InvalidStateError,2,error,1006,false
+[socket] ws://test/handshake_sleep_2
+[socket] ws://test/handshake_sleep_2
+1:2,2:4
+[error] WebSocket connection to 'ws://test:25/echo' failed: net::ERR_UNSAFE_PORT
+port 0 error3 close3 1006 "" false
+echo#a SyntaxError
+ftp://test/ SyntaxError
+ws://a b/ SyntaxError
+[socket] ws://test/x?y
+[error] WebSocket connection to 'ws://test/x?y' failed: WebSocket is closed before the connection is established.
+http://test/x?y ws://test/x?y
+[socket] ws://test/x
+[error] WebSocket connection to 'ws://test/x' failed: WebSocket is closed before the connection is established.
+/x ws://test/x
+"a b" SyntaxError
+["a","A"] SyntaxError
+"" SyntaxError
+[socket] ws://test/echo
+[error] WebSocket connection to 'ws://test/echo' failed: WebSocket is closed before the connection is established.
+{"protocols":["a"]} ok
+[socket] ws://test/echo
+InvalidAccessError SyntaxError TypeError 1 3 true blob [object WebSocket]
+[error] WebSocket connection to 'ws://test/echo' failed: WebSocket is closed before the connection is established.
