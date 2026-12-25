@@ -602,12 +602,11 @@ fn delta(lo: f64, size: f64, view: f64, how: u8, flip: bool) -> f64 {
         1 => lo + size / 2.0 - view / 2.0,
         2 => lo + size - view,
         _ => {
-            if lo >= 0.0 && lo + size <= view {
+            // nearest。両端が中にあるか、両端がはみ出していれば、動かさない（CSSOM View §6.1）
+            let (before, after) = (lo < 0.0, lo + size > view);
+            if before == after {
                 0.0
-            } else if lo < 0.0 && lo + size > view || size > view && lo > 0.0 {
-                // 見える範囲より大きい
-                if lo > 0.0 { lo } else { lo + size - view }
-            } else if lo < 0.0 {
+            } else if before == (size <= view) {
                 lo
             } else {
                 lo + size - view
@@ -905,4 +904,26 @@ pub(crate) fn init(vm: &mut Vm) {
     method(vm, g, "scrollTo", 0, win_scroll_to);
     method(vm, g, "scroll", 0, win_scroll_to);
     method(vm, g, "scrollBy", 0, win_scroll_by);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delta;
+
+    // 大きさ size の箱を、幅 100 の範囲にいちばん近い端で合わせる
+    #[test]
+    fn nearest() {
+        for (lo, size, want) in [
+            (10.0, 50.0, 0.0),
+            (-10.0, 50.0, -10.0),
+            (80.0, 50.0, 30.0),
+            // 広い箱。始まりが見えていれば動かさず、右だけはみ出していれば始まりに、左だけなら終わりに合わせる
+            (0.0, 300.0, 0.0),
+            (-50.0, 300.0, 0.0),
+            (40.0, 300.0, 40.0),
+            (-250.0, 300.0, -50.0),
+        ] {
+            assert_eq!(delta(lo, size, 100.0, 3, false), want, "{lo} {size}");
+        }
+    }
 }
