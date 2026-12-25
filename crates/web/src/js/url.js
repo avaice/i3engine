@@ -122,9 +122,7 @@ class URL {
   static createObjectURL(obj) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present.");
     if (typeof obj !== 'object' || obj === null) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-    const b = new Uint8Array(16); N.random(b);
-    const id = [...b].map((x) => (x + 256).toString(16).slice(1)).join('');
-    const url = 'blob:' + N.origin() + '/' + id.slice(0, 8) + '-' + id.slice(8, 12) + '-' + id.slice(12, 16) + '-' + id.slice(16, 20) + '-' + id.slice(20);
+    const url = 'blob:' + N.origin() + '/' + newUUID();
     blobURLs.set(url, obj);
     return url;
   }

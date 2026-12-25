@@ -8595,8 +8595,8 @@ websockets/opening-handshake/003.html?default OK 1/1
 websockets/opening-handshake/003.html?wss OK 1/1
 websockets/opening-handshake/005.html?default OK 1/1
 websockets/opening-handshake/005.html?wss OK 1/1
-websockets/opening-handshake/006.html?default TIMEOUT 0/1
-websockets/opening-handshake/006.html?wss TIMEOUT 0/1
+websockets/opening-handshake/006.html?default OK 1/1
+websockets/opening-handshake/006.html?wss OK 1/1
 websockets/opening-handshake/received-301-code.html OK 1/1
 websockets/referrer.any.js?default OK 1/1
 websockets/remove-own-iframe-during-onerror.window.js?default TIMEOUT 0/1

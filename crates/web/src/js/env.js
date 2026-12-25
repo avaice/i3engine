@@ -397,6 +397,14 @@ defG('matchMedia', function matchMedia(q) {
 });
 
 // ---- crypto ----
+// generate a random UUID（blob: の URL にも使う）
+function newUUID() {
+  const b = new Uint8Array(16);
+  N.random(b);
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => (x + 256).toString(16).slice(1));
+  return h.slice(0, 4).join('') + '-' + h.slice(4, 6).join('') + '-' + h.slice(6, 8).join('') + '-' + h.slice(8, 10).join('') + '-' + h.slice(10).join('');
+}
 class Crypto {
   constructor(t) { if (t !== tok) illegal(); }
   getRandomValues(a) {
@@ -405,13 +413,7 @@ class Crypto {
     N.random(a);
     return a;
   }
-  randomUUID() {
-    const b = new Uint8Array(16);
-    N.random(b);
-    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
-    const h = [...b].map((x) => (x + 256).toString(16).slice(1));
-    return h.slice(0, 4).join('') + '-' + h.slice(4, 6).join('') + '-' + h.slice(6, 8).join('') + '-' + h.slice(8, 10).join('') + '-' + h.slice(10).join('');
-  }
+  randomUUID() { return newUUID(); }
 }
 Object.defineProperty(Crypto.prototype, Symbol.toStringTag, { value: 'Crypto', configurable: true });
 defG('Crypto', Crypto);

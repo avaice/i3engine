@@ -140,6 +140,9 @@ impl Reply {
     }
 }
 
+/// 答える道（WPT の websockets/handlers と、tests/pages で使う bad-frame・fragments）。ほかは 404
+const PATHS: &[&str] = &["bad-frame", "basic_auth", "delayed-passive-close", "echo", "echo-cookie", "echo-query", "echo-query_v13", "echo_close_data", "echo_exit", "echo_raw", "empty-message", "fragments", "handshake_no_extensions", "handshake_no_protocol", "handshake_protocol", "handshake_sleep_2", "invalid", "msg_channel", "origin", "passive-close-abort", "protocol", "protocol_array", "receive-backpressure", "receive-many-with-backpressure", "referrer", "remote-close", "send-backpressure", "set-cookie", "set-cookie-secure", "set-cookie_http", "set-cookies-samesite", "simple_handshake", "sleep_10_v13", "stash_responder", "stash_responder_blocking", "wrong_accept_key"];
+
 impl Conn {
     fn shake(&mut self, head: &str, out: &mut Reply) {
         let mut lines = head.split("\r\n");
@@ -172,6 +175,10 @@ impl Conn {
             }
             "invalid" => {
                 out.raw(b"FOO BAR BAZ\r\n\r\n".to_vec());
+                return out.end();
+            }
+            path if !PATHS.contains(&path) => {
+                out.raw(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec());
                 return out.end();
             }
             _ => {}
