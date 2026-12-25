@@ -349,6 +349,12 @@ fn focus_moves_through_frames() {
     log.take();
     inner.run("i.focus(); console.log('end')");
     check(&log, "change\nouter blur o\nouter focus f\ninner focus i\nend\ninner settled\nchanged\nouter settled\nouter settled");
+    // リスナーが例外を投げても同じ
+    outer.run("onerror = () => { console.log('error'); return true; }; o.focus(); f.addEventListener('focus', () => { Promise.resolve().then(() => console.log('thrown')); throw 1; })");
+    inner.run("i.blur()");
+    log.take();
+    inner.run("i.focus(); console.log('end')");
+    check(&log, "outer blur o\nouter focus f\nerror\ninner focus i\nend\ninner settled\nouter settled\nouter settled\nthrown");
 
     let (mut outer, mut inner) = open("https://other.example/in");
     outer.run("o.focus()");

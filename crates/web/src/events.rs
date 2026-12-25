@@ -2100,7 +2100,7 @@ pub fn checkpoint(vm: &mut Vm) {
 
 /// checkpoint の中身。途中で打ち切られたら true（残りは次の checkpoint で回す）
 pub(crate) fn drain(vm: &mut Vm) -> bool {
-    if !vm.frames.is_empty() {
+    if !vm.frames.is_empty() || page(vm).frames.visited {
         return false;
     }
     if checkpoint_jobs(vm) {

@@ -83,6 +83,8 @@ pub(crate) struct State {
     /// 呼んだ相手。こちらの microtask を回し終えたあとで、相手の microtask も回す
     called: Vec<Link>,
     settling: bool,
+    /// ほかの文書のスクリプトの途中から動かされている。戻るまで microtask を回さない
+    pub(crate) visited: bool,
     hook: Option<Value>,
     /// 読み込みの途中の iframe（文書の load を待たせる）
     loading: BTreeSet<u32>,
@@ -349,7 +351,9 @@ pub(crate) fn claim_focus(vm: &mut Vm) -> R<()> {
         let focus = i3engine_js::builtins::native(outer, "focus", 0, crate::reflect::focus);
         outer.roots.push(focus);
         // 途中のリスナーで打ち切られたことが残るよう、全体を 1 つの呼び出しにする
+        let visited = core::mem::replace(&mut page(outer).frames.visited, true);
         let moved = outer.call(focus, el, &[]);
+        page(outer).frames.visited = visited;
         outer.roots.truncate(base);
         moved
     });
