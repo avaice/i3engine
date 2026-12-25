@@ -18,8 +18,8 @@ use crate::url::{Url, percent_decode};
 
 /// 応答の頭の長さの上限
 const MAX_HEAD: usize = 64 << 10;
-/// 1 通の長さの上限
-const MAX_MESSAGE: usize = 128 << 20;
+/// 1 通の長さの上限。受け取り終わるまで JS のヒープの外にためるので、開く本数を掛けても足りる大きさにする
+const MAX_MESSAGE: usize = 32 << 20;
 /// close で「状態コードなし」「手順を踏まずに切れた」を表す番号
 const UNAVAILABLE: &str = "WebSocket is not available";
 const NO_STATUS: u16 = 1005;
