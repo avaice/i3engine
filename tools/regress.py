@@ -17,19 +17,9 @@ SUITES = {  # クレート、結果、悪くなったものの行
 RETRIES = 2  # 時間切れなど、たまに落ちるものを除く
 # 確かめて、項目の数が変わってよいとしたテストと、変更後の項目の数。全項目が合格のときだけ認める。
 # main に入ったら、次の変更で消す
-RECOUNTED = {
-    "wpt": {
-        # 縦書きが効くと、作られる項目が減る
-        "css/css-text/text-spacing-trim/text-spacing-trim-combinations-001.html?class=vrl&test=MO:FH": 30,
-    },
-}
+RECOUNTED = {}
 # 前は両方の画像が真っ白で合格になっていたテスト。main に入ったら、次の変更で消す
-BLANK = {
-    "reftest": {
-        # 要素のスクロールが画像に映るようになった。CSS のアニメーションの getAnimations() がまだない
-        "css/css-backgrounds/animations/background-color-scroll-into-viewport.html",
-    },
-}
+BLANK = {}
 MANY = 500  # これより多ければ、流し直さない
 
 
