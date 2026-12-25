@@ -67,6 +67,11 @@ pub fn active(vm: &Vm) -> bool {
     page(vm).input.activation.is_some_and(|t| now - t < ACTIVATION_MS)
 }
 
+/// 利用者の操作が 1 度でもあったか
+pub fn has_been_active(vm: &Vm) -> bool {
+    page(vm).input.has_been_active
+}
+
 /// N.userActivation() -> bit0 hasBeenActive, bit1 isActive
 fn user_activation(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let has = page(vm).input.has_been_active;

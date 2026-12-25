@@ -13,7 +13,7 @@ use core::cell::RefCell;
 use engine::NodeId;
 use i3engine_js::builtins::{arg, method};
 use i3engine_js::{R, Value, Vm};
-use ::media::{EndOfStreamError, Error, MediaSource, Player, PlayerConfig, PlayerError, SourceBufferId, TimeRanges};
+use ::media::{EndOfStreamError, Error, MediaEvent, MediaSource, Player, PlayerConfig, PlayerError, SourceBufferId, TimeRanges};
 
 use crate::binding::{js_str, node_of, wrap};
 use crate::encoding::{bytes_of, dom_error};
@@ -22,9 +22,24 @@ use crate::page;
 
 pub use ::media::{Converter, Filter, Limits, PixelLayout, VideoFrame};
 
+/// 音の出る再生に、利用者の操作が要るか。音を消した動画は、いつでも再生できる
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Autoplay {
+    Allowed,
+    /// この文書が操作を 1 度でも受けたあと。
+    /// 同じサイトの前の文書や、出どころが同じ外の文書が受けた操作は、エンジンからは見えない。Chrome のようにそれも数えるアプリは、そのとき Allowed を返す
+    AfterActivation,
+    /// 操作の直後と、そのとき再生した要素だけ
+    Blocked,
+}
+
 struct Slot {
     node: NodeId,
     player: Player,
+    /// 利用者の操作で再生したか、音を出した
+    unlocked: bool,
+    /// 仕様の can autoplay flag
+    can_autoplay: bool,
     /// つながっている MediaSource の番号
     source: Option<u32>,
 }
@@ -130,6 +145,8 @@ pub enum ControlAction {
     SeekBy(f64),
 }
 
+/// 利用者がコントロールを使った。マウスのように、その入力を `input::pointer_down` に渡していないときは、
+/// 文書への操作として数えるように、前に `input::activate` を呼ぶ
 pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
     let p = page(vm);
     if !has_video_controls(&p.doc, node) {
@@ -142,11 +159,19 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
     }
     match action {
         ControlAction::TogglePlayback if player.paused() => {
+            s.unlocked = true;
+            s.can_autoplay = false;
             player.set_loop(p.doc.attr(node, engine::names::LOOP).is_some());
             player.play();
         }
-        ControlAction::TogglePlayback => player.pause(),
-        ControlAction::ToggleMute => player.set_muted(!player.muted()),
+        ControlAction::TogglePlayback => {
+            s.can_autoplay = false;
+            player.pause();
+        }
+        ControlAction::ToggleMute => {
+            player.set_muted(!player.muted());
+            s.unlocked |= !silent(s);
+        }
         ControlAction::SeekFraction(position) => {
             let duration = player.duration();
             if !duration.is_finite() || duration <= 0.0 {
@@ -178,6 +203,9 @@ pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output
         // 音声の機器は、最初の再生中の要素が使う
         let a = if s.player.paused() { None } else { audio.take() };
         let t = s.player.tick(now_ms, a);
+        if s.can_autoplay && s.player.paused() && t.events.contains(&MediaEvent::CanPlayThrough) && p.doc.attr(node, engine::names::AUTOPLAY).is_some() && may_play(vm, node) {
+            start(vm, node);
+        }
         if let Some(id) = source {
             flush_source_events(vm, id);
         }
@@ -227,15 +255,58 @@ fn sb_id(vm: &mut Vm, v: Value) -> R<SourceBufferId> {
 /// 要素のプレーヤー（なければ作る）
 fn slot(vm: &mut Vm, v: Value) -> R<&'static mut Slot> {
     let Some(node) = node_of(vm, v) else { return Err(vm.type_error("Illegal invocation")) };
-    let m = &mut page(vm).media;
+    Ok(slot_of(vm, node))
+}
+
+/// muted 属性の付け外しの前に呼ぶ。属性が効くのは、要素ができたときだけ
+pub(crate) fn muted_will_change(vm: &mut Vm, el: NodeId) {
+    let doc = &page(vm).doc;
+    if doc.is_html(el, engine::names::VIDEO) || doc.is_html(el, engine::names::AUDIO) {
+        slot_of(vm, el);
+    }
+}
+
+fn slot_of(vm: &mut Vm, node: NodeId) -> &'static mut Slot {
+    let p = page(vm);
+    let m = &mut p.media;
     let i = match m.players.iter().position(|s| s.node == node) {
         Some(i) => i,
         None => {
-            m.players.push(Slot { node, player: Player::new(PlayerConfig::default()), source: None });
+            let mut player = Player::new(PlayerConfig::default());
+            if p.doc.attr(node, engine::names::MUTED).is_some() {
+                player.set_muted(true);
+            }
+            m.players.push(Slot { node, player, unlocked: false, can_autoplay: true, source: None });
             m.players.len() - 1
         }
     };
-    Ok(&mut m.players[i])
+    &mut m.players[i]
+}
+
+fn silent(s: &Slot) -> bool {
+    s.player.muted() || s.player.volume() == 0.0
+}
+
+/// 今の音量で再生してよいか（HTML の allowed to play）
+fn may_play(vm: &mut Vm, node: NodeId) -> bool {
+    let policy = page(vm).embedder.autoplay();
+    let used = match policy {
+        Autoplay::Allowed => return true,
+        Autoplay::AfterActivation => crate::input::has_been_active(vm),
+        Autoplay::Blocked => crate::input::active(vm),
+    };
+    let video = page(vm).doc.is_html(node, engine::names::VIDEO);
+    let s = slot_of(vm, node);
+    used || s.unlocked || video && silent(s)
+}
+
+/// 再生を始める。直前に may_play を確かめる
+fn start(vm: &mut Vm, node: NodeId) {
+    let active = crate::input::active(vm);
+    let s = slot_of(vm, node);
+    s.unlocked |= active;
+    s.can_autoplay = false;
+    s.player.play();
 }
 
 fn ranges(vm: &mut Vm, r: &TimeRanges) -> Value {
@@ -365,6 +436,7 @@ fn attach(vm: &mut Vm, el: Value, ms: MediaSource) -> R<Value> {
         }
     } as u32;
     s.player.attach(rc);
+    s.can_autoplay = true;
     s.source = Some(id);
     Ok(Value::smi(id as i32))
 }
@@ -379,13 +451,26 @@ fn me_detach(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::smi(id as i32))
 }
 
+/// meMayPlay(要素) → 再生してよいか
+fn me_may_play(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let node = slot(vm, arg(args, 0))?.node;
+    Ok(Value::bool(may_play(vm, node)))
+}
+
+/// mePlay(要素) → 再生したか。meMayPlay のあとでページのコードが音を出せるので、始める直前にも確かめる
 fn me_play(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    slot(vm, arg(args, 0))?.player.play();
-    Ok(Value::UNDEFINED)
+    let node = slot(vm, arg(args, 0))?.node;
+    let ok = may_play(vm, node);
+    if ok {
+        start(vm, node);
+    }
+    Ok(Value::bool(ok))
 }
 
 fn me_pause(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    slot(vm, arg(args, 0))?.player.pause();
+    let s = slot(vm, arg(args, 0))?;
+    s.can_autoplay = false;
+    s.player.pause();
     Ok(Value::UNDEFINED)
 }
 
@@ -417,7 +502,9 @@ fn me_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let v = arg(args, 2);
     let n = if which <= 10 { vm.to_number(v)? } else { 0.0 };
     let b = vm.to_boolean(v);
-    let p = &mut slot(vm, arg(args, 0))?.player;
+    let s = slot(vm, arg(args, 0))?;
+    let node = s.node;
+    let p = &mut s.player;
     let r = match which {
         0 => {
             p.seek(n);
@@ -435,6 +522,16 @@ fn me_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         }
         _ => Ok(()),
     };
+    // 音を消して再生を始めた動画は、操作なしで音を出すと止まる
+    if matches!(which, 10 | 11) && !p.paused() {
+        if may_play(vm, node) {
+            let active = crate::input::active(vm);
+            let s = slot_of(vm, node);
+            s.unlocked |= active && !silent(s);
+        } else {
+            slot_of(vm, node).player.pause();
+        }
+    }
     match r {
         Ok(()) => Ok(Value::UNDEFINED),
         Err(PlayerError::IndexSize) => Err(dom_error(vm, "The volume provided is outside the range [0, 1].", "IndexSizeError")),
@@ -634,6 +731,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
         ("meAttach", 1, me_attach),
         ("meLoadFile", 2, me_load_file),
         ("meDetach", 1, me_detach),
+        ("meMayPlay", 1, me_may_play),
         ("mePlay", 1, me_play),
         ("mePause", 1, me_pause),
         ("meGet", 2, me_get),

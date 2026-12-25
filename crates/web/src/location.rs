@@ -306,6 +306,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "ua", 0, user_agent);
     crate::input::register_activation(vm, n);
     crate::security::natives(vm, n);
+    builtins::method(vm, n, "hasClipboardWrite", 0, crate::editing::has_clipboard_write);
     builtins::method(vm, n, "cookieGet", 0, cookie_get);
     builtins::method(vm, n, "cookieSet", 1, cookie_set);
     builtins::method(vm, n, "setDispatch", 1, crate::net::set_dispatch);

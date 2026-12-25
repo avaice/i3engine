@@ -7,6 +7,7 @@ use web::security::{Context, Sandbox};
 struct Host {
     out: Rc<RefCell<Vec<String>>>,
     windows: bool,
+    allowed: bool,
 }
 impl web::Embedder for Host {
     fn console(&mut self, level: u8, m: &str) {
@@ -26,15 +27,21 @@ impl web::Embedder for Host {
     fn open_window(&mut self, url: &str, referrer: bool) {
         self.out.borrow_mut().push(format!("window {url} {referrer}"));
     }
+    fn allows_windows(&mut self) -> bool {
+        self.allowed
+    }
+    fn open_in_place(&mut self, url: &str, referrer: bool) {
+        self.out.borrow_mut().push(format!("in place {url} {referrer}"));
+    }
 }
 
 const PAGE: &str = "<body><a id=a href=/a target=_blank>a</a><a id=b href=/b target=x rel='nofollow NoReferrer'>b</a><a id=c href=mailto:a@b target=_blank>c</a><label id=l for=o>l</label><a href=/o target=_blank><output id=o>o</output></a>";
 
 // 利用者が要素 a を clicks 回押すたびに、code を動かす（0 なら、操作なしで 1 回動かす）
-fn run(windows: bool, sandbox: Option<&str>, clicks: usize, code: &str) -> String {
+fn run(windows: bool, allowed: bool, sandbox: Option<&str>, clicks: usize, code: &str) -> String {
     let out = Rc::new(RefCell::new(Vec::new()));
     let mut vm = i3engine_js::Vm::new(64 << 20);
-    let mut page = web::Page::new(&mut vm, engine::parse(PAGE.as_bytes()), Box::new(Host { out: out.clone(), windows }));
+    let mut page = web::Page::new(&mut vm, engine::parse(PAGE.as_bytes()), Box::new(Host { out: out.clone(), windows, allowed }));
     web::Page::set_url(&mut vm, "https://example.com/");
     if let Some(words) = sandbox {
         web::Page::set_security(&mut vm, Context { sandbox: Sandbox::parse(words), ..Context::default() });
@@ -53,10 +60,10 @@ fn run(windows: bool, sandbox: Option<&str>, clicks: usize, code: &str) -> Strin
 }
 
 // 利用者が要素 id を押して離したあと、code を動かす
-fn press(id: &str, code: &str) -> String {
+fn press(allowed: bool, id: &str, code: &str) -> String {
     let out = Rc::new(RefCell::new(Vec::new()));
     let mut vm = i3engine_js::Vm::new(64 << 20);
-    let mut page = web::Page::new(&mut vm, engine::parse(PAGE.as_bytes()), Box::new(Host { out: out.clone(), windows: true }));
+    let mut page = web::Page::new(&mut vm, engine::parse(PAGE.as_bytes()), Box::new(Host { out: out.clone(), windows: true, allowed }));
     web::Page::set_url(&mut vm, "https://example.com/");
     let node = page.doc.element_by_id(page.doc.root(), id).unwrap();
     web::input::pointer_down(&mut vm, node, 1.0, 1.0, 0, 1, &Mods::default());
@@ -97,17 +104,24 @@ fn popups() {
         (0, "l.click()", ""),
         (1, "l.click(); l.click()", "window https://example.com/o true"),
     ] {
-        assert_eq!(run(true, None, clicks, code), want, "{code}");
+        assert_eq!(run(true, true, None, clicks, code), want, "{code}");
     }
     // 利用者がリンクかラベルを押したら、その操作でほかのウィンドウは開けない
     for (id, want) in [("a", "window https://example.com/a true\nnull"), ("l", "window https://example.com/o true\nnull")] {
-        assert_eq!(press(id, "setTimeout(() => console.log(open('/x')))"), want, "{id}");
+        assert_eq!(press(true, id, "setTimeout(() => console.log(open('/x')))"), want, "{id}");
     }
     // 開けないアプリ
-    assert_eq!(run(false, None, 1, "console.log(open('/x')); a.click()"), "null\nhere https://example.com/a");
+    assert_eq!(run(false, true, None, 1, "console.log(open('/x')); a.click()"), "null\nhere https://example.com/a");
+    // 利用者が断っている。リンクは、利用者が押したときだけ同じ場所で開く
+    for (clicks, code, want) in [(1, "console.log(open('/x'))", "null"), (1, "a.click()", ""), (0, "a.click()", ""), (1, "l.click()", "")] {
+        assert_eq!(run(true, false, None, clicks, code), want, "{code}");
+    }
+    for (id, want) in [("a", "in place https://example.com/a true"), ("b", "in place https://example.com/b false"), ("l", "in place https://example.com/o true")] {
+        assert_eq!(press(false, id, ""), want, "{id}");
+    }
     // sandbox
     let code = "console.log(open('/x') !== null); a.click()";
-    assert_eq!(run(true, Some("allow-scripts"), 1, code), "false");
-    assert_eq!(run(true, Some("allow-scripts allow-popups"), 1, code), "false");
-    assert_eq!(run(true, Some("allow-scripts allow-popups allow-popups-to-escape-sandbox"), 1, code), "window https://example.com/x true\ntrue");
+    assert_eq!(run(true, true, Some("allow-scripts"), 1, code), "false");
+    assert_eq!(run(true, true, Some("allow-scripts allow-popups"), 1, code), "false");
+    assert_eq!(run(true, true, Some("allow-scripts allow-popups allow-popups-to-escape-sandbox"), 1, code), "window https://example.com/x true\ntrue");
 }
