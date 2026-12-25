@@ -63,7 +63,7 @@ pub struct State {
     pub(crate) sel_get: Value,
     pub(crate) sel_set: Value,
     /// contenteditable を編集する JS の関数（edit.js が返す。host::editing の番号で引く）
-    pub(crate) edits: [Value; 7],
+    pub(crate) edits: [Value; 9],
     /// 変換中の文字列（日本語入力など）のある入力欄
     pub(crate) composing: Option<NodeId>,
     /// 文書の選択が変わるたびに増える
@@ -1169,7 +1169,7 @@ pub(crate) fn focusable(vm: &Vm, el: NodeId) -> bool {
     if doc.kind(el) != NodeKind::Element || !crate::shadow::is_connected(doc, el) || is_disabled_control(vm, el) || crate::dialog::blocked(vm, el) {
         return false;
     }
-    doc.attr(el, names::TABINDEX).and_then(parse_int).is_some() || natively_focusable(vm, el) || is_editable(vm, el)
+    doc.attr(el, names::TABINDEX).and_then(parse_int).is_some() || natively_focusable(vm, el) || editable_attr(vm, el) == Some(true)
 }
 
 fn fire_focus_event(vm: &mut Vm, target: NodeId, ty: &str, related: Option<NodeId>, host: bool) {

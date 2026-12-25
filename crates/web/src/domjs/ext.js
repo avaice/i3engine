@@ -556,6 +556,7 @@ class StaticRange extends AbstractRange {
 function sr(sn, so, en, eo) { const o = Object.create(StaticRange.prototype); def(o, kG, { sn, so, en, eo }); return o; }
 tag(StaticRange, 'StaticRange');
 defG('StaticRange', StaticRange);
+const elementRect = Element.prototype.getBoundingClientRect; // ページが要素に置いた関数は使わない
 class Range extends AbstractRange {
   constructor() {
     const o = Object.create(new.target.prototype);
@@ -675,7 +676,7 @@ class Range extends AbstractRange {
   getBoundingClientRect() {
     let n = this.commonAncestorContainer;
     if (n.nodeType !== ELEMENT) n = n.parentElement || document.documentElement;
-    return n ? n.getBoundingClientRect() : new DOMRect();
+    return n ? elementRect.call(n) : new DOMRect();
   }
   getClientRects() { return new DOMRectList(tok, [this.getBoundingClientRect()]); }
 }

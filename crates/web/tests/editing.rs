@@ -51,6 +51,12 @@ function show() {{
         let (kind, data) = step.split_once('=').map_or((*step, None), |(a, b)| (a, Some(b)));
         match kind {
             "type" => data.unwrap().chars().for_each(|c| assert!(web::host::edit(&mut vm, "insertText", Some(&c.to_string())))),
+            "copy" | "cut" => {
+                if let (Some(text), _) = web::host::copy(&mut vm, kind == "cut", data.unwrap()) {
+                    out.borrow_mut().push(format!("write {text}"));
+                }
+            }
+            "paste" => assert!(web::host::paste(&mut vm, data.unwrap(), &[]), "{:?}", out.borrow()),
             "compose" => assert!(web::host::compose(&mut vm, data.unwrap())),
             "commit" => assert!(web::host::commit(&mut vm, data.unwrap())),
             "left" => assert!(web::host::move_caret(&mut vm, true, false, false)),
@@ -67,7 +73,13 @@ function show() {{
     lines
 }
 
+// Vm は 1 プロセスに同時に 1 つの前提なので、順に動かす
 #[test]
+fn contenteditable() {
+    editing();
+    clipboard();
+}
+
 fn editing() {
     let back = "deleteContentBackward";
     let ahead = "deleteContentForward";
@@ -153,4 +165,23 @@ fn editing() {
         bad.push(format!("events:\n{events}"));
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+fn clipboard() {
+    let log = "js=for (const t of ['copy','cut','paste','beforeinput']) h.addEventListener(t, e => console.log(t, e.inputType, e.data, (e.clipboardData || e.dataTransfer)?.types.join(), (e.clipboardData || e.dataTransfer)?.getData('text')));";
+    let own = "js=h.addEventListener('copy', e => { e.clipboardData.setData('text', 'T'); e.clipboardData.setData('text/html', '<b>T</b>'); e.preventDefault(); });";
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("a[b]c", &[log, "copy=b", "paste=x\ny"], "copy undefined undefined  \nwrite b\npaste undefined undefined text/plain x\ny\nbeforeinput insertFromPaste null text/plain x\ny\nax<div>y|c</div>"),
+        ("a[b]c", &["cut=b"], "write b\na|c"),
+        ("a[b]c", &[own, "copy=b", log, "paste=T"], "write T\npaste undefined undefined text/plain,text/html T\nbeforeinput insertFromPaste null text/plain,text/html T\naT|c"),
+        ("a[b]c", &["js=h.onpaste = e => e.preventDefault()", "paste=x"], "a|bc"),
+        ("a|", &["js=console.log(document.execCommand('copy'))"], "false\na|"),
+        // フォーカスは編集できる要素にだけ移る。中の要素には移らない
+        ("<p>a|</p>", &["js=h.blur(); h.firstChild.focus(); console.log(document.activeElement.nodeName); h.focus(); console.log(document.activeElement.id)", "type=b"], "BODY\nh\n<p>ab|</p>"),
+        // 要素に置いた getBoundingClientRect を、Range が呼ばない
+        ("<p>a|</p>", &["js=const r = getSelection().getRangeAt(0); h.firstChild.getBoundingClientRect = r.getBoundingClientRect.bind(r); console.log(r.getBoundingClientRect().constructor.name)"], "DOMRect\n<p>a|</p>"),
+    ];
+    for (html, steps, want) in cases {
+        assert_eq!(run(html, "", steps), *want, "{html} {steps:?}");
+    }
 }

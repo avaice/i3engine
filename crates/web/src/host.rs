@@ -346,7 +346,7 @@ pub fn select_start(vm: &mut Vm, node: NodeId) -> bool {
     ok
 }
 
-pub use crate::editing::{commit, compose, composition, edit, edit_key, editing_host, move_caret, text_before};
+pub use crate::editing::{commit, copy, paste, compose, composition, edit, edit_key, editing_host, move_caret, text_before};
 pub use crate::input::{Mods, focus_element, key_down, key_up, pointer_down, pointer_move, pointer_up, wheel};
 
 /// モーダルの dialog や inert のために、ポインタ操作を受けない要素か

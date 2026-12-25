@@ -13,6 +13,8 @@ const COMPOSITION: usize = 3;
 const MOVE: usize = 4;
 const HOST: usize = 5;
 const TEXT: usize = 6;
+const COPY: usize = 7;
+const PASTE: usize = 8;
 
 fn call(vm: &mut Vm, which: usize, args: &[Value]) -> Value {
     vm.note_stack();
@@ -119,4 +121,46 @@ pub fn edit_key(vm: &mut Vm, key: &str, shift: bool, ctrl: bool) -> bool {
         _ if !ctrl && key.chars().count() == 1 => edit(vm, "insertText", Some(key)),
         _ => false,
     }
+}
+
+/// N.clipboardWrite(text) → 書けたか。別サイトの iframe には書かせない（Permissions Policy の既定）
+pub(crate) fn clipboard_write(vm: &mut Vm, _this: Value, args: &[Value]) -> i3engine_js::R<Value> {
+    let text = vm.to_rust_string(i3engine_js::builtins::arg(args, 0))?;
+    let ok = !crate::security::client(vm).third_party && page(vm).embedder.clipboard_write(&text);
+    Ok(Value::bool(ok))
+}
+
+/// 利用者がコピー（cut なら切り取り）した。text は選んでいる字。クリップボードに書く文字列（書かないなら None）と、
+/// ページがキャンセルしたかを返す。編集できる要素の切り取りは済ませる。キャンセルされなければ、入力欄の切り取りは呼び出し側がする
+pub fn copy(vm: &mut Vm, cut: bool, text: &str) -> (Option<String>, bool) {
+    let text = vm.new_str(text);
+    vm.roots.push(text);
+    let out = call(vm, COPY, &[Value::bool(cut), text]);
+    vm.roots.pop();
+    let mut found = (None, false);
+    if vm.heap_is_object(out) {
+        vm.roots.push(out);
+        let list = vm.elems(out);
+        let (text, prevented) = (vm.array_get(list, 0), vm.array_get(list, 1));
+        found = (if text == Value::NULL { None } else { vm.to_rust_string(text).ok() }, vm.to_boolean(prevented));
+        vm.roots.pop();
+    }
+    events::checkpoint(vm);
+    found
+}
+
+/// 利用者が text と画像 png を貼り付けた。入力欄への貼り付けを、呼び出し側がするなら false
+pub fn paste(vm: &mut Vm, text: &str, png: &[u8]) -> bool {
+    let text = vm.new_str(text);
+    vm.roots.push(text);
+    let image = match i3engine_js::builtins::typed::new_uint8(vm, png.len()) {
+        Ok((array, data)) if !png.is_empty() => {
+            i3engine_js::builtins::typed::mem_mut(data, png.len()).copy_from_slice(png);
+            array
+        }
+        _ => Value::NULL,
+    };
+    let done = act(vm, PASTE, &[text, image]);
+    vm.roots.pop();
+    done
 }

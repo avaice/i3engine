@@ -93,6 +93,10 @@ pub trait Embedder {
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
     /// document.cookie の読み取り（url は文書の URL）
+    /// ページがクリップボードに文字を書く（利用者の操作の中だけ）。書けたら true
+    fn clipboard_write(&mut self, _text: &str) -> bool {
+        false
+    }
     fn cookie_get(&mut self, _url: &str) -> alloc::string::String {
         alloc::string::String::new()
     }

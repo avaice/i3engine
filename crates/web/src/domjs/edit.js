@@ -495,8 +495,8 @@ function deleteRange(host, back, unit) {
 }
 
 // ---- 編集 ----
-function fire(host, name, inputType, data, isComposing, ranges) {
-  const e = new InputEvent(name, { bubbles: true, composed: true, cancelable: name === 'beforeinput' && inputType !== 'insertCompositionText', data, inputType, isComposing });
+function fire(host, name, inputType, data, isComposing, ranges, dataTransfer = null) {
+  const e = new InputEvent(name, { dataTransfer, bubbles: true, composed: true, cancelable: name === 'beforeinput' && inputType !== 'insertCompositionText', data, inputType, isComposing });
   if (ranges) targets.set(e, ranges.map(([a, b]) => sr(...a, ...b)));
   N.markTrusted(e);
   return host.dispatchEvent(e);
@@ -512,19 +512,22 @@ function fireText(host, data) {
   N.markTrusted(e);
   return host.dispatchEvent(e);
 }
-// 編集を 1 つする。編集できる所にフォーカスがなければ false。quiet なら beforeinput を出さない（execCommand）
-function edit(inputType, data = null, quiet = false) {
+// 編集を 1 つする。編集できる所にフォーカスがなければ false。quiet なら beforeinput を出さない（execCommand）。
+// 貼り付けの中身 dt は、書式を持てる要素では data の代わりに dataTransfer で伝える
+function edit(inputType, data = null, quiet = false, dt = null) {
   const host = current();
   if (!host) return false;
   if (composing) commit(composing.text);
   const [back, unit] = deletes[inputType] || [];
   if (inputType === 'deleteByCut' && theSelection.isCollapsed) return true;
+  if (dt && plainOnly(host)) dt = null;
+  const told = dt ? null : data;
   const s = theSelection;
   const now = () => { const r = s.getRangeAt(0); return [[r.startContainer, r.startOffset], [r.endContainer, r.endOffset]]; };
   let gone = unit ? deleteRange(host, back, unit) : null;
   if (!quiet) {
     const range = !unit ? now() : Array.isArray(gone) ? gone : now();
-    if (!fire(host, 'beforeinput', inputType, data, false, inputType.startsWith('history') ? [] : [range])) return true;
+    if (!fire(host, 'beforeinput', inputType, told, false, inputType.startsWith('history') ? [] : [range], dt)) return true;
     const text = inputType === 'insertParagraph' || inputType === 'insertLineBreak' ? '\n' : inputType.startsWith('insert') ? data || '' : null;
     if (text !== null && !fireText(host, text)) return true;
     // ページが文書か選択を変えたら、変えた後の所を編集する
@@ -541,7 +544,7 @@ function edit(inputType, data = null, quiet = false) {
       else lines(host, data || '');
     });
   }
-  fire(host, 'input', inputType, data, false);
+  fire(host, 'input', inputType, told, false, null, dt);
   return true;
 }
 
@@ -650,13 +653,15 @@ function fieldCommand(el, name, v) {
 const isField = el => !!el && (el.localName === 'textarea' || (el.localName === 'input' && el.selectionStart !== null));
 def(D, 'execCommand', function execCommand(name, ui, value = '') {
   name = String(name).toLowerCase();
+  if (name === 'copy' || name === 'cut') return copyCommand(name === 'cut');
   if (!Object.hasOwn(commands, name)) return false;
   const el = document.activeElement;
   return isField(el) ? fieldCommand(el, name, String(value)) : commands[name](String(value));
 });
-def(D, 'queryCommandSupported', function queryCommandSupported(name) { return Object.hasOwn(commands, String(name).toLowerCase()); });
+def(D, 'queryCommandSupported', function queryCommandSupported(name) { return /^(copy|cut)$/i.test(name) || Object.hasOwn(commands, String(name).toLowerCase()); });
 def(D, 'queryCommandEnabled', function queryCommandEnabled(name) {
+  if (/^(copy|cut)$/i.test(name)) return navigator.userActivation.isActive;
   return Object.hasOwn(commands, String(name).toLowerCase()) && (isField(document.activeElement) || !!hostOf(document.activeElement));
 });
 
-return { edit, compose, commit, composition, caretMove, editHost: n => hostOf(n), editText: () => { if (composing && composing.t) return composing.t.data.slice(0, composing.at); const s = theSelection; const [n, o] = settle([s.focusNode, s.focusOffset]); return isText(n) ? n.data.slice(0, o) : ''; } };
+return { edit, copy, paste, compose, commit, composition, caretMove, editHost: n => hostOf(n), editText: () => { if (composing && composing.t) return composing.t.data.slice(0, composing.at); const s = theSelection; const [n, o] = settle([s.focusNode, s.focusOffset]); return isText(n) ? n.data.slice(0, o) : ''; } };

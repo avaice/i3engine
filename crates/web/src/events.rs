@@ -155,7 +155,7 @@ const SPECS: &[Spec] = &[
         ],
     },
     Spec { name: "FocusEvent", parent: UI, members: &[("relatedTarget", Null)] },
-    Spec { name: "InputEvent", parent: UI, members: &[("data", Null), ("isComposing", B), ("inputType", S)] },
+    Spec { name: "InputEvent", parent: UI, members: &[("data", Null), ("isComposing", B), ("inputType", S), ("dataTransfer", Null)] },
     Spec {
         name: "PointerEvent",
         parent: MOUSE,
@@ -198,6 +198,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "DeviceOrientationEvent", parent: EVENT, members: &[("alpha", Null), ("beta", Null), ("gamma", Null), ("absolute", B)] },
     Spec { name: "DragEvent", parent: MOUSE, members: &[("dataTransfer", Null)] },
     Spec { name: "TextEvent", parent: UI, members: &[("data", S)] },
+    Spec { name: "ClipboardEvent", parent: EVENT, members: &[("clipboardData", Null)] },
 ];
 
 /// initXxxEvent の引数（type・bubbles・cancelable の後ろ）: (インターフェース名, メソッド名, メンバー)

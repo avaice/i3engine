@@ -22,6 +22,7 @@ const SOURCE: &str = concat!(
     include_str!("domjs/forms.js"),
     "\n})();\n",
     "\nconst editing = (function() {\n",
+    include_str!("domjs/clipboard.js"),
     include_str!("domjs/edit.js"),
     "\n})();\n",
     "return { ...editing, outputReset, selGet, selSet, rect: (x, y, w, h) => new DOMRect(x, y, w, h), rectList: (a) => new DOMRectList(tok, a), submitForm: forms.submitForm, cloneSteps: forms.cloneSteps, lateInstall: forms.lateInstall, restoreChecked: forms.restoreChecked, dialogCloseRequest, detailsToggled, ...pop };\n})"
@@ -523,6 +524,7 @@ pub(crate) fn init(vm: &mut Vm) {
     i3engine_js::builtins::method(vm, n, "focusedNode", 0, crate::dialog::focused_node);
     i3engine_js::builtins::method(vm, n, "flatParent", 1, crate::dialog::flat_parent);
     i3engine_js::builtins::method(vm, n, "fireSimple", 2, fire_simple);
+    i3engine_js::builtins::method(vm, n, "clipboardWrite", 1, crate::editing::clipboard_write);
     i3engine_js::builtins::method(vm, n, "dirty", 1, user_dirty);
     i3engine_js::builtins::method(vm, n, "clearDirty", 1, clear_dirty);
     i3engine_js::builtins::method(vm, n, "userValue", 1, user_value);
@@ -560,7 +562,7 @@ pub(crate) fn init(vm: &mut Vm) {
             page(vm).dialog.details_toggled = toggled;
             let calls = ["buttonActivated", "popoverPointer", "popoverCloseRequest", "popoverAttr", "topRemoved", "dialogSubmitted"].map(|n| fetch(vm, n));
             page(vm).dialog.calls = calls;
-            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText"].map(|n| fetch(vm, n));
+            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText", "copy", "paste"].map(|n| fetch(vm, n));
             let st = &mut page(vm).elems;
             st.edits = edits;
             st.sel_get = sel_get;
