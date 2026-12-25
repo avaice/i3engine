@@ -53,8 +53,8 @@ impl State {
 /// transient activation の続く時間（ミリ秒）
 const ACTIVATION_MS: f64 = 5000.0;
 
-/// activation を起こす入力イベントが来た
-fn activate(vm: &mut Vm) {
+/// activation を起こす入力イベントが来た（Escape のほかの keydown をアプリが自分で出すときは、その前に呼ぶ）
+pub fn activate(vm: &mut Vm) {
     let now = page(vm).embedder.now();
     let st = &mut page(vm).input;
     st.activation = Some(now);
@@ -75,9 +75,13 @@ fn user_activation(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 /// N.consumeActivation() -> 消費できたか
 fn consume_activation(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::bool(consume(vm)))
+}
+
+pub(crate) fn consume(vm: &mut Vm) -> bool {
     let active = active(vm);
     page(vm).input.activation = None;
-    Ok(Value::bool(active))
+    active
 }
 
 pub(crate) fn register_activation(vm: &mut Vm, n: Value) {
@@ -399,7 +403,7 @@ fn access_key(vm: &mut Vm, init: &KeyInit) -> bool {
         crate::Page::set_focus(vm, Some(el));
     }
     if activatable {
-        let _ = crate::reflect::click_node(vm, el);
+        let _ = crate::reflect::click_node(vm, el, true);
     }
     true
 }
@@ -452,7 +456,7 @@ pub fn key_up(vm: &mut Vm, init: &KeyInit) {
     if init.key == " " {
         if let Some(t) = page(vm).input.space.take() {
             if page(vm).doc.is_alive(t) && crate::Page::focused(vm) == Some(t) && space_activates(vm, t) {
-                let _ = crate::reflect::click_node(vm, t);
+                let _ = crate::reflect::click_node(vm, t, true);
             }
         }
     }
@@ -478,13 +482,13 @@ fn enter_default(vm: &mut Vm, target: NodeId) {
     let link = (doc.is_html(target, names::A) || doc.is_html(target, names::AREA)) && doc.attr(target, names::HREF).is_some();
     let button = doc.is_html(target, names::BUTTON) || doc.is_html(target, names::SUMMARY);
     if link || button {
-        let _ = crate::reflect::click_node(vm, target);
+        let _ = crate::reflect::click_node(vm, target, true);
         return;
     }
     if doc.is_html(target, names::INPUT) {
         match crate::form::input_type(vm, target) {
             "button" | "submit" | "reset" | "image" | "checkbox" | "radio" | "file" | "color" => {
-                let _ = crate::reflect::click_node(vm, target);
+                let _ = crate::reflect::click_node(vm, target, true);
             }
             "hidden" | "range" => {}
             _ => crate::form::implicit_submit(vm, target),

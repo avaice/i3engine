@@ -667,6 +667,14 @@ pub fn new_event(vm: &mut Vm, iface_name: &str, event_type: &str, bubbles: bool,
     new_event_i(vm, i, event_type, bubbles, cancelable)
 }
 
+/// スクリプトが出したことにする（isTrusted が false）
+pub(crate) fn distrust(vm: &mut Vm, ev: Value) {
+    if let Some(st) = event_state(vm, ev) {
+        let f = ev_flags(vm, st);
+        set_ev_flags(vm, st, f & !F_TRUSTED);
+    }
+}
+
 fn new_event_i(vm: &mut Vm, i: usize, event_type: &str, bubbles: bool, cancelable: bool) -> Value {
     let p = page(vm).events.ifaces[i].proto;
     let ev = alloc_event(vm, i, p);

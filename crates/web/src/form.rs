@@ -1071,7 +1071,7 @@ pub(crate) fn implicit_submit(vm: &mut Vm, el: NodeId) {
     let items = elements_of(vm, form);
     if let Some(&b) = items.iter().find(|&&n| is_submit_button(vm, n)) {
         if page(vm).doc.attr(b, names::DISABLED).is_none() {
-            let _ = crate::reflect::click_node(vm, b);
+            let _ = crate::reflect::click_node(vm, b, true);
         }
         return;
     }
@@ -1241,7 +1241,7 @@ pub(crate) fn activate(vm: &mut Vm, el: NodeId, target: Target, toggled: Option<
         crate::dialog::call(vm, crate::dialog::Call::Activated, el, Some(target));
     } else if is(vm, el, names::LABEL) {
         if let Some(c) = label_control(vm, el) {
-            crate::reflect::click_node(vm, c)?;
+            crate::reflect::click_node(vm, c, true)?;
         }
     } else if is(vm, el, names::SUMMARY) && crate::reflect::is_details_summary(vm, el) {
         let details = page(vm).doc.parent(el).unwrap_or(el);
