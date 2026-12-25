@@ -505,6 +505,9 @@ impl web::Embedder for Fake {
     fn navigate(&mut self, url: &str, replace: bool) {
         self.console(0, &format!("[navigate{}] {}", if replace { " replace" } else { "" }, url));
     }
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
     fn socket_open(&mut self, id: u32, url: &web::url::Url, _client: &web::security::Client) -> bool {
         self.console(0, &format!("[socket] {}", url.href()));
         self.shared.borrow_mut().socket_open(self.clock.get(), id, vec![("Cookie".into(), "a=1".into())]);

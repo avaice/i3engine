@@ -939,6 +939,9 @@ impl web::Embedder for Host {
     fn abort(&mut self, id: u32) {
         self.shared.borrow_mut().aborted.insert(id);
     }
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
     fn socket_open(&mut self, id: u32, url: &web::url::Url, _client: &web::security::Client) -> bool {
         let host = url.host.clone().unwrap_or_default();
         let mut shared = self.shared.borrow_mut();
