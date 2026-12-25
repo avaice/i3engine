@@ -220,6 +220,13 @@ pub trait Embedder {
     }
     /// url（http か https）を新しいウィンドウで開く。開いた側とはつながらない。referrer が false なら Referer を送らない
     fn open_window(&mut self, _url: &str, _referrer: bool) {}
+    /// 利用者が、このページに新しいウィンドウを許しているか（has_windows が true のとき）。スクリプトとリンクが開く直前に聞く
+    fn allows_windows(&mut self) -> bool {
+        true
+    }
+    /// 許していないときに利用者が押した _blank のリンクを、一番上の文書の場所で開く。
+    /// iframe の中なら、一番上の文書を移してよいかをアプリが確かめる
+    fn open_in_place(&mut self, _url: &str, _referrer: bool) {}
 
     // ---- 環境 ----
     fn environment(&mut self) -> location::Environment {
