@@ -70,6 +70,12 @@ const OUTER: &str = "<body><p id=o>outer</p><iframe id=f src=https://example.com
 const INNER: &str = "<title>inner</title><body><p id=a class=x>one</p><p>two</p></body>";
 const SITE: &str = "https://example.com";
 
+// Vm は 1 プロセスに同時に 1 つのスレッドからだけ使う前提なので、順に動かす
+fn start() -> (std::sync::MutexGuard<'static, ()>, Log) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    (TURN.lock().unwrap_or_else(|e| e.into_inner()), Log(Default::default()))
+}
+
 fn pair(log: &Log) -> (Tab, Tab) {
     let mut outer = log.open(OUTER, "https://example.com/", Context::default());
     let mut inner = log.open(INNER, "https://example.com/in", Context::default());
@@ -83,7 +89,7 @@ fn check(log: &Log, want: &str) {
 
 #[test]
 fn same_origin() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
 
     inner.run("var shared = { n: 1, list: [1, 2, 3], add(k) { return this.n += k; } }; function twice(f) { return f(f(2)); } var Box = class { constructor(v) { this.v = v; } };");
@@ -136,7 +142,7 @@ fn same_origin() {
 
 #[test]
 fn microtasks() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     inner.run("var later = (v) => new Promise((done) => Promise.resolve().then(() => done(v + 1)));");
     outer.run(r##"const w = document.querySelector("#f").contentWindow; (async () => { console.log("got", await w.later(1)); console.log("got", await w.later(5)); })(); console.log("first");"##);
@@ -145,7 +151,7 @@ fn microtasks() {
 
 #[test]
 fn deep_calls() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     inner.run("var back = (n) => parent.ping(n + 1);");
     outer.run(r##"function ping(n) { return document.querySelector("#f").contentWindow.back(n); } try { ping(0); } catch (e) { console.log(e.name); }"##);
@@ -155,7 +161,7 @@ fn deep_calls() {
 // 相手の中で打ち切られたら、呼んだ側も catch や finally を通らずに終わる
 #[test]
 fn aborts() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     outer.run(r##"
         var w = document.querySelector("#f").contentWindow;
@@ -176,7 +182,7 @@ fn aborts() {
 // 打ち切られた microtask の残りは、相手の中のものも含めて、同じ checkpoint では回さない
 #[test]
 fn aborts_microtasks() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     outer.run(r##"var w = document.querySelector("#f").contentWindow; w.document; for (let i = 0; i < 3; i++) Promise.resolve().then(() => { w.alert("stop"); console.log("went on"); });"##);
     check(&log, "alert stop");
@@ -194,7 +200,7 @@ fn aborts_microtasks() {
 // 出どころが違う文書や、出どころを持たない文書には触れない
 #[test]
 fn other_origins() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let look = r##"
         const f = document.querySelector("#f"), w = f.contentWindow;
         console.log(f.contentDocument);
@@ -218,7 +224,7 @@ fn other_origins() {
 // 文書が替わったら、前の文書のものには触れない
 #[test]
 fn replaced() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, inner) = pair(&log);
     outer.run(r##"var f = document.querySelector("#f"), old = f.contentDocument.querySelector("#a"); console.log(old.textContent);"##);
     drop(inner);
@@ -232,7 +238,7 @@ fn replaced() {
 // 親の親
 #[test]
 fn nested() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     inner.run(r##"document.body.innerHTML = "<iframe></iframe>"; document.querySelector("iframe").src = "https://example.com/deep";"##);
     let mut deep = log.open("<p>deep</p>", "https://example.com/deep", Context::default());
@@ -245,7 +251,7 @@ fn nested() {
 // 使わなくなったものは、相手の側でも離す
 #[test]
 fn released() {
-    let log = Log(Default::default());
+    let (_turn, log) = start();
     let (mut outer, mut inner) = pair(&log);
     inner.run("var made = 0, freed = 0; const watch = new FinalizationRegistry(() => freed++); function make() { const o = { big: 'x'.repeat(1000) }; watch.register(o, 0); made++; return o; }");
     outer.run(r##"var w = document.querySelector("#f").contentWindow; for (let i = 0; i < 2000; i++) w.make();"##);
