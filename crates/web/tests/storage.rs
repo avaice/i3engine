@@ -20,12 +20,6 @@ impl web::Embedder for Host {
     fn fetch(&mut self, id: u32, _req: &web::net::NetRequest) {
         self.0.borrow_mut().push(format!("fetch {id}"));
     }
-    fn storage_load(&mut self, _origin: &str) -> Vec<(String, String)> {
-        vec![("k".into(), "old".into())]
-    }
-    fn storage_save(&mut self, _origin: &str, items: &[(String, String)]) {
-        self.0.borrow_mut().push(format!("save {items:?}"));
-    }
 }
 
 fn run(storage: Storage, third_party: bool) -> String {
@@ -62,7 +56,7 @@ fn storage() {
     // Worker には、もともと localStorage がない。スクリプトの応答が届いたあとも同じ
     let out = Rc::new(RefCell::new(Vec::new()));
     let mut vm = i3engine_js::Vm::new(64 << 20);
-    let page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(out.clone())));
+    let _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(out.clone())));
     let url = "https://example.com/w.js";
     web::Page::set_url(&mut vm, url);
     web::Page::set_security(&mut vm, Context { storage: Storage::Blocked, ..Context::default() });
@@ -73,18 +67,4 @@ fn storage() {
     web::net::net_done(&mut vm, id, None);
     web::Page::run_timers(&mut vm);
     assert_eq!(out.borrow().join("\n"), "undefined undefined\nSecurityError");
-    drop(page);
-    drop(vm);
-
-    // 利用者がデータを消すと空になる。消す前の書き込みは、アプリに書き戻さない
-    let out = Rc::new(RefCell::new(Vec::new()));
-    let mut vm = i3engine_js::Vm::new(64 << 20);
-    let _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(out.clone())));
-    web::Page::set_url(&mut vm, "https://example.com/");
-    web::Page::run_script(&mut vm, "console.log(localStorage.k); localStorage.k = 'new'; sessionStorage.s = 1", "t");
-    web::Page::clear_storage(&mut vm);
-    web::Page::flush_storage(&mut vm);
-    web::Page::run_script(&mut vm, "console.log(localStorage.length + sessionStorage.length); localStorage.k = 'again'", "t");
-    web::Page::flush_storage(&mut vm);
-    assert_eq!(out.borrow().join("\n"), "old\n0\nsave [(\"k\", \"again\")]");
 }
