@@ -452,6 +452,11 @@ impl Sfnt {
         Shape::new(&self.data, &self.layout, coords, settings)
     }
 
+    /// 縦書きの字の形の規則
+    pub fn vertical(&self) -> Shape {
+        Shape::vertical(&self.data, &self.layout)
+    }
+
     pub fn data(&self) -> &[u8] {
         &self.data
     }

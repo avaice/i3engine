@@ -27,6 +27,7 @@ const LIGA: u32 = tag(b"liga");
 const CLIG: u32 = tag(b"clig");
 const KERN: u32 = tag(b"kern");
 const MARK: u32 = tag(b"mark");
+const VERT: u32 = tag(b"vert");
 const MKMK: u32 = tag(b"mkmk");
 
 // 1 つの lookup の中の表 (種類, 位置)
@@ -221,6 +222,12 @@ impl Shape {
         };
         let n = if pos.is_empty() && kern.is_empty() { 0 } else { SLOTS };
         Shape { subst, pos, marks, kern, store, seen: (0..n).map(|_| Cell::new((VACANT, 0))).collect() }
+    }
+
+    /// 縦書きの字の形（vert）だけの規則
+    pub fn vertical(d: &[u8], t: &Tables) -> Shape {
+        let subst = t.gsub.and_then(|t| lookups(d, t.at, |name| (name == VERT) as u32, &[1], 7)).unwrap_or_default();
+        Shape { subst, ..Shape::default() }
     }
 
     /// 何もしないか

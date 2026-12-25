@@ -685,6 +685,39 @@ impl Fonts {
         for e in self.shapes.iter_mut().filter(|e| e.outline == id) {
             e.shape = Shape::default();
         }
+        if let Some(v) = self.verts.get_mut(id.0 as usize) {
+            *v = None;
+        }
         self.forget_found();
+    }
+
+    /// c の縦書きの字の形があれば、横の真ん中を x（1/64 px）、基線を y（px）に置いて描く。なければ何も描かずに false
+    pub fn draw_vertical(&mut self, target: &mut Target, font: Font, x: i32, y: i32, color: u32, c: char) -> bool {
+        if font.0 as usize >= self.fonts.len() {
+            return false;
+        }
+        let (found, index, _) = self.find(font.0 as usize, c);
+        if index >= BLANK {
+            return false;
+        }
+        let instance = &self.fonts[found];
+        let Some(o) = instance.web.links.get(index >> 16).and_then(|l| l.outline).map(|o| o.0 as usize) else { return false };
+        if self.verts.len() <= o {
+            self.verts.resize_with(o + 1, || None);
+        }
+        let s = &self.outlines[o];
+        let rules = self.verts[o].get_or_insert_with(|| s.vertical());
+        let mut item = [Item { gid: index as u16, changed: false, count: 1, kern: 0, on: None }];
+        rules.run(s.data(), &mut item, false, false);
+        if !item[0].changed {
+            return false;
+        }
+        let gid = item[0].gid;
+        let advance = step_units(s.advance_at(gid, &instance.web.links[index >> 16].coords) as i32, instance.px as u32, s.upem);
+        let clip = target.clip.within(target);
+        if clip.x0 < clip.x1 && clip.y0 < clip.y1 {
+            self.draw_glyph(target, clip, found, key(index >> 16, gid), x.saturating_sub(advance / 2), y, color);
+        }
+        true
     }
 }

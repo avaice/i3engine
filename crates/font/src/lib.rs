@@ -144,6 +144,8 @@ pub struct Fonts {
     lacking: Cell<u8>, // 字が出てきたのに、まだ読んでいない EXTRAS（番号の bit）
     flat: bool,
     shapes: Vec<Entry>,
+    /// outlines と同じ並びの、縦書きの字の形の規則（まだ調べていないものは None）
+    verts: Vec<Option<shape::Shape>>,
     web_bytes: usize, // 作って覚えている字の大きさ
     fonts: Vec<Instance>,
     run: Vec<(usize, usize, i32)>, // 描く字（フォント・字の番号・送り幅）
@@ -157,7 +159,7 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { outlines: Vec::new(), builtin: [None; 2], wanted: None, extras: [None; EXTRAS.len()], lacking: Cell::new(0), flat: false, shapes: Vec::new(), web_bytes: 0, fonts: Vec::new(), run: Vec::new() }
+        Fonts { outlines: Vec::new(), builtin: [None; 2], wanted: None, extras: [None; EXTRAS.len()], lacking: Cell::new(0), flat: false, shapes: Vec::new(), verts: Vec::new(), web_bytes: 0, fonts: Vec::new(), run: Vec::new() }
     }
 
     /// 内蔵のフォントのファイルの中身を渡す。font() が Missing を返したら、そのファイルを読んで渡す
