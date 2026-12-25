@@ -62,6 +62,10 @@ pub struct State {
     /// 文書の選択を読む・書く JS の関数（ext.js が返す）
     pub(crate) sel_get: Value,
     pub(crate) sel_set: Value,
+    /// contenteditable を編集する JS の関数（edit.js が返す。host::editing の番号で引く）
+    pub(crate) edits: [Value; 7],
+    /// 変換中の文字列（日本語入力など）のある入力欄
+    pub(crate) composing: Option<NodeId>,
     /// 文書の選択が変わるたびに増える
     pub(crate) sel_version: u32,
     /// 基準 URL の覚え (DOM の版, 文書の URL, 基準)

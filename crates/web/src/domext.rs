@@ -21,7 +21,10 @@ const SOURCE: &str = concat!(
     "\nconst forms = (function() {\n",
     include_str!("domjs/forms.js"),
     "\n})();\n",
-    "return { outputReset, selGet, selSet, rect: (x, y, w, h) => new DOMRect(x, y, w, h), rectList: (a) => new DOMRectList(tok, a), submitForm: forms.submitForm, cloneSteps: forms.cloneSteps, lateInstall: forms.lateInstall, restoreChecked: forms.restoreChecked, dialogCloseRequest, detailsToggled, ...pop };\n})"
+    "\nconst editing = (function() {\n",
+    include_str!("domjs/edit.js"),
+    "\n})();\n",
+    "return { ...editing, outputReset, selGet, selSet, rect: (x, y, w, h) => new DOMRect(x, y, w, h), rectList: (a) => new DOMRectList(tok, a), submitForm: forms.submitForm, cloneSteps: forms.cloneSteps, lateInstall: forms.lateInstall, restoreChecked: forms.restoreChecked, dialogCloseRequest, detailsToggled, ...pop };\n})"
 );
 const XPATH: &str = concat!("(function(N){'use strict';\n", include_str!("domjs/xpath.js"), "\n})");
 const CSSOM: &str = concat!("(function(N){'use strict';\n", include_str!("domjs/cssom.js"), "\n})");
@@ -557,7 +560,9 @@ pub(crate) fn init(vm: &mut Vm) {
             page(vm).dialog.details_toggled = toggled;
             let calls = ["buttonActivated", "popoverPointer", "popoverCloseRequest", "popoverAttr", "topRemoved", "dialogSubmitted"].map(|n| fetch(vm, n));
             page(vm).dialog.calls = calls;
+            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText"].map(|n| fetch(vm, n));
             let st = &mut page(vm).elems;
+            st.edits = edits;
             st.sel_get = sel_get;
             st.sel_set = sel_set;
             st.make_rect = rect;

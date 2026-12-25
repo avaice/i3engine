@@ -20,6 +20,7 @@ pub mod dom;
 mod domext;
 mod form;
 pub mod geometry;
+mod editing;
 pub mod host;
 mod focus;
 pub mod frames;

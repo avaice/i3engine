@@ -1,0 +1,156 @@
+//! contenteditable の編集。期待値は Chromium の結果に合わせる
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[allow(dead_code)]
+#[path = "common/laytest.rs"]
+mod laytest;
+
+struct Cap(Rc<RefCell<Vec<String>>>, laytest::Lay);
+impl web::Embedder for Cap {
+    fn console(&mut self, _level: u8, m: &str) {
+        self.0.borrow_mut().push(m.to_string());
+    }
+    fn now(&mut self) -> f64 {
+        0.0
+    }
+    fn computed_style(&mut self, doc: &engine::Document, node: engine::NodeId, pseudo: &str, name: &str) -> String {
+        self.1.computed(doc, node, pseudo, name)
+    }
+}
+
+// html の | にカーソルを置いて編集し、結果をカーソルつきで返す。[ と ] は選択
+fn run(html: &str, attr: &str, steps: &[&str]) -> String {
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let page = format!(
+        r#"<body><div id="h" contenteditable{attr}>{html}</div><script>
+const h = document.getElementById('h');
+h.focus();
+{{
+  const find = c => {{ const w = document.createTreeWalker(h, 4); while (w.nextNode()) {{ const i = w.currentNode.data.indexOf(c); if (i >= 0) {{
+    const t = w.currentNode; t.deleteData(i, 1);
+    if (t.data) return [t, i];
+    const p = [t.parentNode, [...t.parentNode.childNodes].indexOf(t)]; t.remove(); return p;
+  }} }} }};
+  const s = getSelection(), a = find('|') || find('['), b = find(']') || a;
+  s.setBaseAndExtent(...a, ...b);
+}}
+function show() {{
+  const s = getSelection(), m = document.createComment('caret');
+  s.getRangeAt(0).insertNode(m);
+  const r = h.innerHTML.replace('<!--caret-->', '|').replaceAll('&nbsp;', '_');
+  console.log(r);
+}}
+</script></body>"#
+    );
+    let doc = engine::parse(page.as_bytes());
+    let _page = web::Page::new(&mut vm, doc, Box::new(Cap(out.clone(), laytest::Lay::new(std::path::Path::new("."), "test.html"))));
+    web::Page::run_inline_scripts(&mut vm);
+    for step in steps {
+        let (kind, data) = step.split_once('=').map_or((*step, None), |(a, b)| (a, Some(b)));
+        match kind {
+            "type" => data.unwrap().chars().for_each(|c| assert!(web::host::edit(&mut vm, "insertText", Some(&c.to_string())))),
+            "compose" => assert!(web::host::compose(&mut vm, data.unwrap())),
+            "commit" => assert!(web::host::commit(&mut vm, data.unwrap())),
+            "left" => assert!(web::host::move_caret(&mut vm, true, false, false)),
+            "right" => assert!(web::host::move_caret(&mut vm, false, false, false)),
+            "wordleft" => assert!(web::host::move_caret(&mut vm, true, true, false)),
+            "js" => {
+                web::Page::run_script(&mut vm, data.unwrap(), "test");
+            }
+            kind => assert!(web::host::edit(&mut vm, kind, data), "{kind}"),
+        }
+    }
+    web::Page::run_script(&mut vm, "show()", "test");
+    let lines = out.borrow().join("\n");
+    lines
+}
+
+#[test]
+fn editing() {
+    let back = "deleteContentBackward";
+    let ahead = "deleteContentForward";
+    let enter = "insertParagraph";
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("|", &["type=ab"], "ab|"),
+        ("<p>|<br></p>", &["type=ab"], "<p>ab|</p>"),
+        ("a|c", &["type=b"], "ab|c"),
+        ("a|", &["type=  b c "], "a _b c_|"),
+        ("a[bc]d", &["type=x"], "ax|d"),
+        ("<p>a[b</p><p>c</p><p>d]e</p>", &["type=x"], "<p>ax|e</p>"),
+        ("ab|", &[back], "a|"),
+        ("a|", &[back], "|<br>"),
+        ("a👨‍👩‍👧|b", &[back], "a|b"),
+        ("a|👨‍👩‍👧b", &[ahead], "a|b"),
+        ("foo bar|", &["deleteWordBackward"], "foo_|"),
+        ("<p>ab</p><p>|cd</p>", &[back], "<p>ab|cd</p>"),
+        ("<p>ab|</p><p>cd</p>", &[ahead], "<p>ab|cd</p>"),
+        ("<p>ab</p>\n  <p>|<br></p>", &[back], "<p>ab|</p>"),
+        ("<p>ab<b>c</b></p><p><i>|d</i>e</p>", &[back], "<p>ab<b>c|</b><i>d</i>e</p>"),
+        ("ab<br>|cd", &[back], "ab|cd"),
+        ("a<img>|b", &[back], "a|b"),
+        ("<p>a<b>b|</b></p>", &[back], "<p>a|</p>"),
+        ("ab|cd", &[enter], "ab<div>|cd</div>"),
+        ("ab|", &[enter, "type=c"], "ab<div>c|</div>"),
+        ("|", &[enter, "type=c"], "<div><br></div><div>c|</div>"),
+        ("<p>ab|cd</p>", &[enter], "<p>ab</p><p>|cd</p>"),
+        ("<p class=\"x\">a<b>b|c</b></p>", &[enter], "<p class=\"x\">a<b>b</b></p><p class=\"x\"><b>|c</b></p>"),
+        ("<h1>ab|</h1>", &[enter, "type=c"], "<h1>ab</h1><div>c|</div>"),
+        ("<ul><li>a|</li></ul>", &[enter, "type=b"], "<ul><li>a</li><li>b|</li></ul>"),
+        ("<ul><li>a</li><li>|<br></li></ul>", &[enter, "type=b"], "<ul><li>a</li></ul><div>b|</div>"),
+        ("<ul><li>|a</li><li>b</li></ul>", &[back], "<ul><li>|a</li><li>b</li></ul>"),
+        ("<p>x</p><ul><li>|a</li><li>b</li></ul>", &[back], "<p>x|a</p><ul><li>b</li></ul>"),
+        ("<ul><li>a</li><li>|<br></li></ul>", &[back], "<ul><li>a|</li></ul>"),
+        ("<ul><li>|<br></li></ul>", &[back, "type=b"], "<div>b|</div>"),
+        ("<div>x</div><ul><li>|<br></li><li>b</li></ul>", &[back, "type=c"], "<div>xc|</div><ul><li>b</li></ul>"),
+        ("<h1>a</h1><p>|<br></p>", &[back, "type=b"], "<h1>ab|</h1>"),
+        ("<p>|<br></p><h1>a</h1>", &[ahead, "type=b"], "<p>b|a</p>"),
+        ("<p>[ab</p><p>cd]</p>", &[back, "type=x"], "<p>x|</p>"),
+        ("<p>a<a href=\"#\">b|</a></p>", &["type=c"], "<p>a<a href=\"#\">b</a>c|</p>"),
+        ("<div>a<br>|<br></div>", &[back, "type=x"], "<div>ax|<br></div>"),
+        ("a<span contenteditable=\"false\">x</span>|b", &[back], "a|b"),
+        ("<div>a|<div>b</div></div>", &[enter, "type=x"], "<div>a</div><div>x|<div>b</div></div>"),
+        ("<blockquote>a|</blockquote>", &[enter, "type=x"], "<blockquote>a</blockquote><blockquote>x|</blockquote>"),
+        ("<p>one two|</p>", &["deleteSoftLineBackward", "type=x"], "<p>x|</p>"),
+        ("ab|", &["insertLineBreak"], "ab<br>|<br>"),
+        ("ab|cd", &["insertLineBreak", "type=x"], "ab<br>x|cd"),
+        ("ab|", &["insertLineBreak", "type=x"], "ab<br>x|"),
+        ("<p>|<br></p>", &["insertFromPaste=ab\ncd"], "<p>ab</p><p>cd|</p>"),
+        ("abc|", &["left", "left", "type=x"], "ax|bc"),
+        ("<p>ab</p><p>|cd</p>", &["left", "type=x"], "<p>abx|</p><p>cd</p>"),
+        ("<p>ab</p><p>|<br></p><p>cd</p>", &["right", "type=x"], "<p>ab</p><p><br></p><p>x|cd</p>"),
+        ("foo bar|", &["wordleft", "type=x"], "foo x|bar"),
+        ("a|", &["type=bc", "historyUndo"], "a|"),
+        ("a|", &["type=bc", "historyUndo", "historyRedo"], "abc|"),
+        ("<p>ab|cd</p>", &[enter, "historyUndo"], "<p>ab|cd</p>"),
+        ("<p>ab</p><p>|cd</p>", &[back, "historyUndo"], "<p>ab</p><p>|cd</p>"),
+        ("a|", &["compose=k", "compose=か", "commit=香"], "a香|"),
+        ("a|", &["compose=k", "compose=か", "commit=香", "historyUndo"], "a|"),
+        ("a|", &["compose=k", "compose="], "a|"),
+        ("|", &["js=document.execCommand('insertText', false, 'ab')"], "ab|"),
+        ("a|b", &["js=document.execCommand('insertHTML', false, '<b>x</b>')"], "a<b>x|</b>b"),
+        ("a|", &["js=h.onbeforeinput = e => { if (e.data === 'x') e.preventDefault(); }", "type=xyx"], "ay|"),
+    ];
+    let mut bad = Vec::new();
+    for (html, steps, want) in cases {
+        let got = run(html, "", steps);
+        if got != *want {
+            bad.push(format!("{html} {steps:?}\n   want {want}\n    got {got}"));
+        }
+    }
+    let plain = run("ab|", "=plaintext-only style='white-space:pre-wrap'", &[enter, "type=c  d"]);
+    if plain != "ab\nc  d|\n" {
+        bad.push(format!("plaintext-only: {plain:?}"));
+    }
+    let events = run(
+        "a|",
+        "",
+        &["js=for (const t of ['beforeinput','textInput','input','compositionstart','compositionupdate','compositionend']) h.addEventListener(t, e => console.log(t, e.inputType, e.data, e.isTrusted, e.isComposing, e.getTargetRanges?.().map(r => r.startOffset + '-' + r.endOffset).join()));", "type=b", "deleteContentBackward", "compose=k", "commit=か"],
+    );
+    let want = "beforeinput insertText b true false 1-1\ntextInput undefined b true undefined undefined\ninput insertText b true false \nbeforeinput deleteContentBackward null true false 1-2\ninput deleteContentBackward null true false \ncompositionstart undefined  true undefined undefined\nbeforeinput insertCompositionText k true true 1-1\ncompositionupdate undefined k true undefined undefined\ninput insertCompositionText k true true \nbeforeinput insertCompositionText か true true 1-2\ncompositionupdate undefined か true undefined undefined\ntextInput undefined か true undefined undefined\ninput insertCompositionText か true true \ncompositionend undefined か true undefined undefined\naか|";
+    if events != want {
+        bad.push(format!("events:\n{events}"));
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}

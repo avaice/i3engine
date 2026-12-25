@@ -2334,6 +2334,32 @@ pub fn fire_input(vm: &mut Vm, target: Target, event_type: &str, data: Option<&s
     r
 }
 
+/// 変換中の文字列の input / beforeinput（どちらもキャンセルできない）
+pub(crate) fn fire_composing(vm: &mut Vm, target: Target, event_type: &str, data: &str) {
+    vm.note_stack();
+    let ev = new_event_i(vm, INPUT, event_type, true, false);
+    vm.roots.push(ev);
+    set_member_str(vm, ev, "data", data);
+    set_member_str(vm, ev, "inputType", "insertCompositionText");
+    set_member(vm, ev, "isComposing", Value::TRUE);
+    fire_event(vm, target, ev);
+    vm.roots.pop();
+}
+
+/// compositionstart / compositionupdate / compositionend と、前からある textInput
+pub(crate) fn fire_text(vm: &mut Vm, target: Target, event_type: &str, data: &str) -> bool {
+    vm.note_stack();
+    let interface = if event_type == "textInput" { "TextEvent" } else { "CompositionEvent" };
+    let ev = new_event(vm, interface, event_type, true, matches!(event_type, "textInput" | "compositionstart"));
+    vm.roots.push(ev);
+    let view = vm.global;
+    set_member(vm, ev, "view", view);
+    set_member_str(vm, ev, "data", data);
+    let ok = fire_event(vm, target, ev);
+    vm.roots.pop();
+    ok
+}
+
 /// message（postMessage・WebSocket など）
 pub fn fire_message(vm: &mut Vm, target: Target, data: Value, origin: &str, source: Value) -> bool {
     vm.note_stack();

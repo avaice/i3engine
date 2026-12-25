@@ -958,7 +958,7 @@ getters(D, {
 });
 Object.defineProperty(D, 'designMode', { get() { return 'off'; }, set(v) {}, enumerable: true, configurable: true });
 
-for (const [k, v] of [['execCommand', false], ['queryCommandSupported', false], ['queryCommandEnabled', false], ['queryCommandState', false], ['queryCommandIndeterminate', false], ['queryCommandValue', '']]) {
+for (const [k, v] of [['queryCommandState', false], ['queryCommandIndeterminate', false], ['queryCommandValue', '']]) {
   def(D, k, function () { return v; });
 }
 
