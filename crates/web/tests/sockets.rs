@@ -18,7 +18,13 @@ impl web::Embedder for Host {
     }
 }
 
+// Vm は 1 プロセスに同時に 1 つの前提なので、順に動かす
 #[test]
+fn sockets() {
+    seen_only_when_supported();
+    pongs_and_failure();
+}
+
 fn seen_only_when_supported() {
     for (sockets, expected) in [(true, "true function"), (false, "false undefined")] {
         let out = Rc::new(RefCell::new(Vec::new()));
@@ -52,7 +58,6 @@ impl web::Embedder for Wire {
     }
 }
 
-#[test]
 fn pongs_and_failure() {
     let (out, sent) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
     let mut vm = i3engine_js::Vm::new(64 << 20);
