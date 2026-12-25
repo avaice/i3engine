@@ -71,7 +71,7 @@ pub trait Measure {
     fn advance(&mut self, font: FontSpec, c: char) -> i32;
     /// 文字列の幅（1/64 px）
     fn width(&mut self, font: FontSpec, text: &str) -> i32 {
-        text.chars().map(|c| self.advance(font, c)).sum()
+        text.chars().fold(0, |w: i32, c| w.saturating_add(self.advance(font, c)))
     }
     /// 合字やカーニングで、続けた字の幅が送り幅の合計と違うことのあるフォントか
     fn shapes(&mut self, _font: FontSpec) -> bool {
