@@ -260,7 +260,7 @@ impl<'a> Lay<'a> {
         let collapse = t.flags & F_COLLAPSE != 0;
         let wrap = t.flags & F_WRAP != 0;
         let nl = t.flags & F_NL != 0;
-        let shaped = self.shaped(t.font);
+        let shaped = self.shaped(t.font) || s.chars().any(text::complex);
         // 切れ目からここまでの字の並び（合字とカーニングを入れるとき）
         let mut run = String::new();
         // 切れ目をまたぐカーニングのための、直前の字
@@ -303,6 +303,11 @@ impl<'a> Lay<'a> {
                 continue;
             }
             if text::invisible(c) {
+                if acc.word > 0 && text::shapes_neighbors(acc.prev, c) {
+                    run.push(c);
+                    acc.prev = c;
+                    continue;
+                }
                 if matches!(c, '\u{2060}' | '\u{feff}') {
                     acc.prev = '\0';
                 }
@@ -317,7 +322,7 @@ impl<'a> Lay<'a> {
             }
             let c = transform(c, t.transform, acc.prev);
             let a = self.adv(t.font, c);
-            if wrap && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 || (acc.prev != '\0' && can_break(acc.prev, c, t.flags))) {
+            if wrap && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 && !text::glued(acc.prev, c) || (acc.prev != '\0' && can_break(acc.prev, c, t.flags))) {
                 if shaped {
                     self.measure_run(acc, t.font, &mut run, &mut tail);
                 }

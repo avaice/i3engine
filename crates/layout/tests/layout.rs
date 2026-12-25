@@ -1762,3 +1762,20 @@ fn zoom_scales_lengths_but_not_viewport_percentages() {
     assert_eq!(size(0xFF00_00FF), Some((40, 10)));
     assert_eq!(size(0xFF00_FF00).map(|s| s.1), Some(30));
 }
+
+#[test]
+fn right_to_left_text_is_reordered() {
+    let css = "body { margin: 0; width: 320px }";
+    let dl = lay("<div>ab אב גד cd</div>", css);
+    assert_eq!((text(&dl, "ab ").0, text(&dl, "אב גד").0, text(&dl, " cd").0), (0, 24, 64));
+    // 右から左の行は、右の端から並ぶ
+    let dl = lay("<div dir=rtl>אב <b>cd</b> גד</div>", css);
+    assert!(text(&dl, "גד").0 < text(&dl, "cd").0 || texts(&dl, " גד").iter().all(|t| t.0 < text(&dl, "cd").0));
+    assert_eq!(text(&dl, "cd").0 + 16, texts(&dl, "אב ").first().map_or(0, |t| t.0));
+}
+
+#[test]
+fn emoji_sequences_are_not_split() {
+    let dl = lay("<div>👍🏽👩\u{200d}🚀🇯🇵</div>", "body { margin: 0 } div { width: 1px }");
+    assert!(!texts(&dl, "👍🏽").is_empty() && !texts(&dl, "👩\u{200d}🚀").is_empty() && !texts(&dl, "🇯🇵").is_empty());
+}
