@@ -110,7 +110,7 @@ impl<'a> Lay<'a> {
 
     /// 文書の clipPath・mask を、area（箱）全体に掛けた絵として置く
     fn reference_layer(&mut self, node: NodeId, attr: &str, id: &str, area: [i32; 4]) {
-        let one = self.scale as f32;
+        let one = self.node_one(node) as f32;
         if let Some(src) = self.svg_reference(node, attr, id, area[2].max(0) as f32 / one, area[3].max(0) as f32 / one) {
             self.image_owned(src, area[0], area[1], area[2], area[3]);
         }

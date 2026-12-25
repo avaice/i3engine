@@ -476,7 +476,9 @@ impl Styles {
             grid: self.grid.intern(&w.grid),
             motion: self.motion.intern(&w.motion),
         };
-        self.ids.intern(&ids)
+        let id = self.ids.intern(&ids);
+        self.apply_zoom();
+        id
     }
 }
 

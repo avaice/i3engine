@@ -93,7 +93,7 @@ impl<'a> Lay<'a> {
     }
 
     /// 要素の 1 CSS px（zoom の分も掛ける）
-    fn node_one(&self, node: NodeId) -> i32 {
+    pub(crate) fn node_one(&self, node: NodeId) -> i32 {
         self.zoomed(self.styles.zoom(node))
     }
 

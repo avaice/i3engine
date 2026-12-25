@@ -230,6 +230,11 @@ impl<'a> TreeStyles<'a> {
         Some(if item == 0 { st } else { self.0.anonymous(st) })
     }
 
+    /// zoom で伸ばしていないスタイル。svg の中身は、絵にしてからまとめて伸ばす
+    pub fn plain(&self, n: NodeId) -> Option<Style<'a>> {
+        self.0.get(n)
+    }
+
     pub fn zoom(&self, n: NodeId) -> i32 {
         self.0.zoom(NodeId::from_index(host_of(n.index() as u32) as usize))
     }
