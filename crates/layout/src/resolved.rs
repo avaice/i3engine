@@ -196,7 +196,7 @@ impl Resolver<'_> {
         let rect = self.rect(node);
         match name {
             "width" | "height" => {
-                let r = rect.filter(|_| st.boxs.display != Display::Inline || self.doc.first_child(node).is_none())?;
+                let r = rect.filter(|_| !st.boxs.display.is_inline() || self.doc.first_child(node).is_none())?;
                 let (i, specified) = if name == "width" { (2, st.size.width) } else { (3, st.size.height) };
                 let border_box = st.boxs.box_sizing == engine::css::BoxSizing::BorderBox;
                 let v = if border_box { r[i] } else { self.inner(node, st, true)?[i] };

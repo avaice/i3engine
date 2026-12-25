@@ -195,7 +195,7 @@ impl<'a> Lay<'a> {
         let mut n = self.doc.flat_parent(node);
         while let Some(a) = n {
             let Some(p) = self.styles.get(a) else { return false };
-            if !matches!(p.boxs.display, Display::Inline | Display::Contents) {
+            if !p.boxs.display.is_inline() && p.boxs.display != Display::Contents {
                 return p.text.direction == Direction::Rtl
                     && !matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
             }
@@ -230,7 +230,7 @@ impl<'a> Lay<'a> {
             || st.boxs.contained() & (engine::css::CONTAIN_LAYOUT | engine::css::CONTAIN_PAINT) != 0
             || st.boxs.container_type & engine::css::CONTAINER_SIZE != 0
             || st.boxs.cont != engine::css::Continue::Normal
-            || !matches!(st.boxs.display, Display::Block | Display::ListItem | Display::Inline)
+            || !(st.boxs.display.is_inline() || matches!(st.boxs.display, Display::Block | Display::ListItem))
             || Self::is_multicol(st)
             || self.replaced_kind(node).is_some()
     }
@@ -1593,9 +1593,12 @@ impl<'a> Lay<'a> {
             return;
         }
         match st.text.list_style_string {
+            // 標準のフォントに ▸ と ▾ がないので、大きい三角を使う
+            0 if st.text.list_style_type == DisclosureOpen => out.push_str("\u{25BC} "),
+            0 if st.text.list_style_type == DisclosureClosed => out.push_str("\u{25B6} "),
             0 => {
                 crate::text::counter_str(st.text.list_style_type, ordinal, out);
-                if !matches!(st.text.list_style_type, None | Disc | Circle | Square | DisclosureOpen | DisclosureClosed) {
+                if !matches!(st.text.list_style_type, None | Disc | Circle | Square) {
                     out.push('.');
                 }
                 out.push(' ');

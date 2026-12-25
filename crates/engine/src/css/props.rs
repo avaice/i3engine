@@ -764,6 +764,7 @@ impl<'a, N: Names> DeclParser<'a, N> {
                     (k::INLINE, k::GRID) | (k::GRID, k::INLINE) => st::Display::InlineGrid,
                     (k::BLOCK, k::TABLE) | (k::TABLE, k::BLOCK) => st::Display::Table,
                     (k::INLINE, k::TABLE) | (k::TABLE, k::INLINE) => st::Display::InlineTable,
+                    (k::INLINE, k::RUBY) | (k::RUBY, k::INLINE) => st::Display::Ruby,
                     _ => return None,
                 };
                 Some(Val::kw(d as i32))

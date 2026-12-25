@@ -104,7 +104,7 @@ impl<'a> Lay<'a> {
     pub(crate) fn mc_in_flow_block(st: Style<'a>) -> bool {
         st.boxs.float == Float::None
             && !matches!(st.boxs.position, Position::Absolute | Position::Fixed)
-            && !matches!(st.boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::None | Display::Contents)
+            && !matches!(st.boxs.display, Display::Inline | Display::Ruby | Display::RubyText | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::None | Display::Contents)
     }
 
     fn mc_cols(&self, st: Style<'a>, cw: i32) -> Cols {

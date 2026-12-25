@@ -19,6 +19,7 @@ mod place;
 mod replaced;
 mod resolved;
 mod round;
+mod ruby;
 mod scroll;
 mod svg_inline;
 mod table;

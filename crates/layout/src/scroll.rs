@@ -185,7 +185,7 @@ impl<'a> Lay<'a> {
                 return None; // 変換した祖先を基準に並べてある
             }
             if s.cb.0 == NONE
-                && !matches!(p.boxs.display, Display::Inline | Display::Contents | Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup)
+                && !matches!(p.boxs.display, Display::Inline | Display::Ruby | Display::RubyText | Display::Contents | Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup)
             {
                 s.cb = (a.index() as u32, [0, 1, 2, 3].map(|i| border[i] + self.len(p.size.padding[i], self.vw).map_or(0, px_of)));
             }

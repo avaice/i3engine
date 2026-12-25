@@ -40,7 +40,8 @@ small { font-size: smaller; }
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
 sub, sup { line-height: normal; font-size: smaller; }
-rt { font-size: 50%; }
+ruby { display: ruby; }
+rt { display: ruby-text; font-size: 50%; line-height: 1; white-space: nowrap; text-emphasis: none; text-align: start; }
 :link { color: #0000ee; }
 :link { text-decoration: underline; cursor: pointer; }
 mark { background: mark; color: marktext; }

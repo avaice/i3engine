@@ -3139,9 +3139,9 @@ impl<'a> Computer<'a> {
                     ));
             if blockify {
                 boxs.was_inline = matches!(boxs.position, Position::Absolute | Position::Fixed)
-                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
+                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::Ruby | Display::RubyText);
                 boxs.display = match boxs.display {
-                    Display::Inline | Display::InlineBlock => Display::Block,
+                    Display::Inline | Display::InlineBlock | Display::Ruby | Display::RubyText => Display::Block,
                     Display::InlineFlex => Display::Flex,
                     Display::InlineGrid => Display::Grid,
                     Display::InlineTable => Display::Table,

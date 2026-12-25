@@ -328,7 +328,15 @@ keywords!(Display {
     TableColumnGroup = k::TABLE_COLUMN_GROUP,
     TableColumn = k::TABLE_COLUMN,
     TableCaption = k::TABLE_CAPTION,
+    Ruby = k::RUBY,
+    RubyText = k::RUBY_TEXT,
 });
+impl Display {
+    /// 行内の箱（中身が親の行に続く）か
+    pub fn is_inline(self) -> bool {
+        matches!(self, Display::Inline | Display::Ruby | Display::RubyText)
+    }
+}
 keywords!(Position {
     Static = k::STATIC,
     Relative = k::RELATIVE,
