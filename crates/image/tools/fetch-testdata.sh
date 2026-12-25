@@ -159,3 +159,4 @@ for f in "$OUT"/pngsuite/*.png "$OUT"/png/*.png "$OUT"/jpeg/*.jpg "$OUT"/photo/*
     esac
   fi
 done
+exit 0 # 道具がなくて作らなかったものがあっても、失敗にしない
