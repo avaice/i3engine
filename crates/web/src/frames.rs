@@ -45,8 +45,8 @@ pub(crate) struct State {
     inner: bool,
     /// iframe の中なら、一番上の文書の出どころ
     top: Option<String>,
-    /// window.open で場所だけ取り、まだ URL の決まっていない新しいウィンドウの数
-    reserved: u32,
+    /// window.open で場所だけ取り、まだ URL の決まっていない新しいウィンドウがある（ためて一度に開けないよう、1 つまで）
+    reserved: bool,
 }
 
 impl State {
@@ -80,17 +80,13 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     if !page(vm).embedder.has_windows() || !may_open(vm) || !(url.is_empty() || opens(&url)) {
         return Ok(Value::FALSE);
     }
-    let ready = if reserved { page(vm).frames.reserved > 0 } else { crate::input::consume(vm) };
+    let ready = if reserved { page(vm).frames.reserved } else { crate::input::consume(vm) };
     if !ready {
         page(vm).embedder.console(1, "Blocked opening a new window: a user gesture is required.");
         return Ok(Value::FALSE);
     }
-    if reserved {
-        page(vm).frames.reserved -= 1;
-    }
-    if url.is_empty() {
-        page(vm).frames.reserved += 1;
-    } else {
+    page(vm).frames.reserved = url.is_empty();
+    if !url.is_empty() {
         let referrer = vm.to_boolean(arg(args, 1));
         page(vm).embedder.open_window(&url, referrer);
     }
