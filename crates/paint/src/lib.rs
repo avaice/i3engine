@@ -729,13 +729,14 @@ impl Painter {
         };
 
         let mut changed = None;
+        let mut regions = Vec::new();
         if by != 0 {
             // 中身をずらして、新しく出た帯だけを描く
             let by = by as i32;
             raster::shift(pass.pixels, width, area, by);
             let band = if by > 0 { Bounds { y0: area.y1 - by, ..area } } else { Bounds { y1: area.y0 - by, ..area } };
             let (dx, dy) = pass.offset();
-            pass.paint(diff::cover(band.moved(-dx, -dy, Bounds::ALL), &self.backdrops).moved(dx, dy, area));
+            regions.push(diff::cover(band.moved(-dx, -dy, Bounds::ALL), &self.backdrops).moved(dx, dy, area));
             changed = Some(area);
         }
         // 選んでいるリンクが変わった所と、画像が届いた所
@@ -745,8 +746,10 @@ impl Painter {
             .filter(|_| old.focus != focus)
             .flat_map(|link| &link.rects)
             .map(|rect| Bounds::of(*rect).grown(FRAME));
-        let regions = frames.chain(stale).map(|bounds| diff::cover(bounds, &self.backdrops));
-        for region in regions.map(|bounds| bounds.moved(dx, dy, area)).filter(|region| !region.is_empty()) {
+        regions.extend(frames.chain(stale).map(|bounds| diff::cover(bounds, &self.backdrops).moved(dx, dy, area)));
+        regions.retain(|region| !region.is_empty());
+        diff::merge(&mut regions);
+        for region in regions {
             pass.paint(region);
             changed = Some(changed.map_or(region, |changed| region.around(changed)));
         }

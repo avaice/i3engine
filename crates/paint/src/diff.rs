@@ -344,6 +344,23 @@ pub fn backdrops(list: &DisplayList, index: &Index) -> Vec<Bounds> {
     out
 }
 
+/// 重なる範囲のうち、別々に描くより、囲む 1 つの範囲を描く方が狭いものをまとめる
+pub fn merge(regions: &mut Vec<Bounds>) {
+    let size = |b: Bounds| (b.x1 - b.x0) as i64 * (b.y1 - b.y0) as i64;
+    let mut at = 0;
+    while at < regions.len() {
+        let region = regions[at];
+        let near = |other: &Bounds| size(region.around(*other)) <= size(region) + size(*other);
+        match regions[at + 1..].iter().position(near) {
+            Some(next) => {
+                regions[at] = region.around(regions.swap_remove(at + 1 + next));
+                at = 0; // 広がったので、前のものとも比べ直す
+            }
+            None => at += 1,
+        }
+    }
+}
+
 /// 範囲が下の画素を使うものに掛かるなら、その全体まで広げる
 pub fn cover(mut b: Bounds, backdrops: &[Bounds]) -> Bounds {
     loop {
