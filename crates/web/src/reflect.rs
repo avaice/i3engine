@@ -1274,23 +1274,26 @@ fn has_focus(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
 
 fn click(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let el = this_element(vm, this)?;
-    click_node(vm, el)?;
+    click_node(vm, el, false)?;
     Ok(Value::UNDEFINED)
 }
 
-/// el.click(): click イベントを出し、キャンセルされなければ既定の動作をする
-pub(crate) fn click_node(vm: &mut Vm, el: NodeId) -> R<()> {
+/// click イベントを出し、キャンセルされなければ既定の動作をする。trusted は、利用者の操作からか（el.click() なら false）
+pub(crate) fn click_node(vm: &mut Vm, el: NodeId, trusted: bool) -> R<()> {
     if is_disabled_control(vm, el) || page(vm).elems.clicking.contains(&(el.index() as u32)) {
         return Ok(());
     }
     page(vm).elems.clicking.push(el.index() as u32);
-    let r = click_inner(vm, el);
+    let r = click_inner(vm, el, trusted);
     page(vm).elems.clicking.retain(|&x| x != el.index() as u32);
     r
 }
 
-fn click_inner(vm: &mut Vm, el: NodeId) -> R<()> {
+fn click_inner(vm: &mut Vm, el: NodeId, trusted: bool) -> R<()> {
     let ev = events::new_event(vm, "PointerEvent", "click", true, true);
+    if !trusted {
+        events::distrust(vm, ev);
+    }
     vm.roots.push(ev);
     events::set_member(vm, ev, "detail", Value::smi(1));
     events::set_member(vm, ev, "pointerId", Value::smi(-1));

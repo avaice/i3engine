@@ -260,7 +260,7 @@
   }
   defG('visualViewport', vv);
   const stub = (name, f) => { if (typeof gl[name] === 'undefined') defG(name, f); };
-  stub('open', function open() { return null; });
+  stub('open', function open(url = '', target = '_blank', features = '') { return openWindow(String(url), String(target), String(features)); });
   stub('close', function close() {});
   stub('focus', function focus() {});
   stub('blur', function blur() {});

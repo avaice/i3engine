@@ -83,7 +83,7 @@ pub enum Destination {
     Frame(NodeId),
     /// この文書の外（一番上の文書の場所になる）
     Outer,
-    /// 新しいタブ（ないので、iframe の中では一番上の文書の場所になる）
+    /// 新しいウィンドウ（開けないアプリでは、一番上の文書の場所になる）
     New,
 }
 
@@ -114,8 +114,14 @@ pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
         }
     };
     let Some(url) = crate::reflect::with_base(vm, |base| crate::url::Url::parse(raw.trim(), base)) else { return };
-    if (trusted && page(vm).embedder.handle_link(&url)) || page(vm).doc.attr(el, names::DOWNLOAD).is_some() {
+    if ((trusted || crate::input::active(vm)) && page(vm).embedder.handle_link(&url)) || page(vm).doc.attr(el, names::DOWNLOAD).is_some() {
         return;
+    }
+    let href = url.href();
+    if to == Destination::New && crate::frames::opens(&href) && page(vm).embedder.has_windows() {
+        let doc = &page(vm).doc;
+        let referrer = !doc.attr(el, names::REL).is_some_and(|rel| rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("noreferrer")));
+        return crate::frames::follow(vm, &href, referrer, trusted);
     }
     let away = match to {
         Destination::Here => None,
@@ -124,9 +130,9 @@ pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
         Destination::New => page(vm).frames.inner().then_some(crate::frames::POPUP),
     };
     if let Some(to) = away {
-        return page(vm).embedder.frame_navigate(to, &url.href());
+        return page(vm).embedder.frame_navigate(to, &href);
     }
-    let url = vm.new_str(&url.href());
+    let url = vm.new_str(&href);
     vm.roots.push(url);
     crate::location::call_prelude(vm, "followLink", &[url]);
     vm.roots.pop();

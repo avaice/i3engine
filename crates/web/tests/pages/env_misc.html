@@ -21,7 +21,7 @@ try { new ResizeObserver(); } catch (e) { log(e.name); }
 var ro = new ResizeObserver(function () { log("ro: no size, must not run"); });
 ro.observe(a);
 setTimeout(function () { ro.disconnect(); log("vv", visualViewport.width === innerWidth, visualViewport.scale, visualViewport instanceof EventTarget); }, 300);
-log("open", window.open("x"), confirm("?"), prompt("?"), typeof window.focus);
+log("open", window.open("https://a.test/"), confirm("?"), prompt("?"), typeof window.focus);
 navigator.permissions.query({ name: "notifications" }).then(function (s) { log("permission", s.state); });
 var m = new MediaMetadata({ title: "t", artwork: [{ src: "a.png" }] });
 log("meta", m.title, m.artist === "", m.artwork.length, m.artwork[0].src);

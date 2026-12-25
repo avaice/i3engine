@@ -12,6 +12,7 @@ use i3engine_js::builtins::{self, arg};
 use i3engine_js::{R, Value, Vm};
 
 use crate::page;
+use crate::security::Sandbox;
 
 /// 知らせの相手。iframe の番号のほかに、親と一番上
 pub const PARENT: u32 = u32::MAX;
@@ -44,6 +45,8 @@ pub(crate) struct State {
     inner: bool,
     /// iframe の中なら、一番上の文書の出どころ
     top: Option<String>,
+    /// window.open で場所だけ取り、まだ URL の決まっていない新しいウィンドウの数
+    reserved: u32,
 }
 
 impl State {
@@ -55,6 +58,55 @@ impl State {
     pub(crate) fn top(&self) -> Option<&str> {
         self.top.as_deref()
     }
+}
+
+/// この文書から新しいウィンドウを開いてよいか。sandbox を引き継いで開くことはできないので、抜けてよいときだけ開く
+fn may_open(vm: &Vm) -> bool {
+    let sandbox = page(vm).security.sandbox;
+    !sandbox.blocks(Sandbox::POPUPS) && !sandbox.blocks(Sandbox::ESCAPE)
+}
+
+/// リンクの行き先を新しいウィンドウで開く。利用者の操作でなければ開かない
+pub(crate) fn follow(vm: &mut Vm, url: &str, referrer: bool, trusted: bool) {
+    if may_open(vm) && (trusted || crate::input::consume(vm)) {
+        page(vm).embedder.open_window(url, referrer);
+    }
+}
+
+/// N.openWindow(URL, referrer, 場所を取ってあるか) → 開いたか。URL が空なら、場所だけ取る
+fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let url = vm.to_rust(arg(args, 0));
+    let reserved = vm.to_boolean(arg(args, 2));
+    if !page(vm).embedder.has_windows() || !may_open(vm) || !(url.is_empty() || opens(&url)) {
+        return Ok(Value::FALSE);
+    }
+    let ready = if reserved { page(vm).frames.reserved > 0 } else { crate::input::consume(vm) };
+    if !ready {
+        page(vm).embedder.console(1, "Blocked opening a new window: a user gesture is required.");
+        return Ok(Value::FALSE);
+    }
+    if reserved {
+        page(vm).frames.reserved -= 1;
+    }
+    if url.is_empty() {
+        page(vm).frames.reserved += 1;
+    } else {
+        let referrer = vm.to_boolean(arg(args, 1));
+        page(vm).embedder.open_window(&url, referrer);
+    }
+    Ok(Value::TRUE)
+}
+
+/// 新しいウィンドウで開ける URL か
+pub(crate) fn opens(url: &str) -> bool {
+    url.starts_with("http:") || url.starts_with("https:")
+}
+
+/// N.frameNamed(名前) → その名前の iframe
+fn named(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let name = vm.to_rust(arg(args, 0));
+    let found = list(vm).into_iter().find(|&n| page(vm).doc.attr(n, names::NAME) == Some(name.as_str()));
+    Ok(found.map_or(Value::UNDEFINED, |n| crate::binding::wrap(vm, n)))
 }
 
 /// 文書の木が変わるたびに変わる番号
@@ -281,4 +333,6 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "frameAt", 1, at);
     builtins::method(vm, n, "frameBlank", 1, blank);
     builtins::method(vm, n, "frameDoc", 2, set_doc);
+    builtins::method(vm, n, "frameNamed", 1, named);
+    builtins::method(vm, n, "openWindow", 3, open);
 }
