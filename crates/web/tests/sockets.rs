@@ -1,5 +1,5 @@
 //! WebSocket は、アプリが対応しているときだけページから見える
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct Host {
@@ -39,13 +39,14 @@ fn seen_only_when_supported() {
 struct Wire {
     out: Rc<RefCell<Vec<String>>>,
     sent: Rc<RefCell<Vec<Vec<u8>>>>,
+    now: Rc<Cell<f64>>,
 }
 impl web::Embedder for Wire {
     fn console(&mut self, _level: u8, m: &str) {
         self.out.borrow_mut().push(m.to_string());
     }
     fn now(&mut self) -> f64 {
-        0.0
+        self.now.get()
     }
     fn has_sockets(&mut self) -> bool {
         true
@@ -72,8 +73,9 @@ fn connect(vm: &mut i3engine_js::Vm, id: u32, sent: &RefCell<Vec<Vec<u8>>>) {
 
 fn pongs_and_failure() {
     let (out, sent) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let now = Rc::new(Cell::new(0.0));
     let mut vm = i3engine_js::Vm::new(64 << 20);
-    let _page = web::Page::new(&mut vm, engine::parse(b"<body>"), Box::new(Wire { out: out.clone(), sent: sent.clone() }));
+    let _page = web::Page::new(&mut vm, engine::parse(b"<body>"), Box::new(Wire { out: out.clone(), sent: sent.clone(), now: now.clone() }));
     web::Page::run_script(&mut vm, "const ws = new WebSocket('ws://a.test/'); for (const type of ['open', 'error', 'close']) ws.addEventListener(type, (event) => console.log(type, event.code))", "test");
     connect(&mut vm, 1, &sent);
 
@@ -116,4 +118,21 @@ fn pongs_and_failure() {
     web::Page::run_script(&mut vm, "cut.send('x'.repeat(1001))", "test");
     web::websocket::closed(&mut vm, 2, "");
     assert_eq!(out.borrow().join("\n"), "error undefined\nclose 1006");
+
+    // close のあとは、送るのが 10 秒進まないときだけ切る
+    out.borrow_mut().clear();
+    web::Page::run_script(&mut vm, "const slow = new WebSocket('ws://a.test/'); slow.onclose = (event) => console.log(event.code)", "test");
+    connect(&mut vm, 3, &sent);
+    web::Page::run_script(&mut vm, "slow.send('x'.repeat(1000)); slow.close()", "test");
+    for at in [9e3, 18e3, 27e3] {
+        now.set(at);
+        web::websocket::sent(&mut vm, 3, 100);
+        web::Page::run_timers(&mut vm);
+    }
+    now.set(36e3);
+    web::Page::run_timers(&mut vm);
+    assert!(out.borrow().is_empty());
+    now.set(38e3);
+    web::Page::run_timers(&mut vm);
+    assert_eq!(out.borrow().join("\n"), "1006");
 }
