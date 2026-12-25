@@ -1,7 +1,7 @@
 //! localStorage / sessionStorage
 //!
 //! Storage は exotic な Host オブジェクト（tag TAG_STORAGE、固定 1 = 領域の番号 0 local / 1 session）。
-//! 中身は Page の Rust 側の表。local は最初に触れたときにアプリから読み、変更は `Page::flush_storage` で書き戻す。
+//! 中身は Page の Rust 側の表。最初に触れたときにアプリから読み、変更は `Page::flush_storage` で書き戻す。
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,7 +22,7 @@ const QUOTA: usize = 5 * 1024 * 1024;
 pub(crate) struct Stores {
     pub items: [Vec<(String, String)>; 2],
     pub loaded: [bool; 2],
-    pub dirty: bool,
+    pub dirty: [bool; 2],
     /// 領域ごとの使用量（UTF-16 の長さの合計）。変わったら None にして数え直す
     pub size: [Option<usize>; 2],
     pub loaded_origin: String,
@@ -61,10 +61,9 @@ fn load(vm: &mut Vm, a: usize) {
     let o = origin(vm);
     let p = page(vm);
     p.storage.loaded[a] = true;
-    if a == 0 && o != "null" {
-        let items = p.embedder.storage_load(&o);
-        p.storage.items[0] = items;
-        p.storage.size[0] = None;
+    if o != "null" {
+        p.storage.items[a] = if a == 0 { p.embedder.storage_load(&o) } else { p.embedder.session_load(&o) };
+        p.storage.size[a] = None;
         p.storage.loaded_origin = o;
     }
 }
@@ -112,9 +111,7 @@ fn put(vm: &mut Vm, a: usize, k: String, v: String) -> R<()> {
             st.size[a] = Some(now + add);
         }
     }
-    if a == 0 {
-        st.dirty = true;
-    }
+    st.dirty[a] = true;
     Ok(())
 }
 
@@ -160,9 +157,7 @@ fn remove(vm: &mut Vm, a: usize, k: &str) {
         let st = &mut page(vm).storage;
         st.items[a].remove(i);
         st.size[a] = None;
-        if a == 0 {
-            st.dirty = true;
-        }
+        st.dirty[a] = true;
     }
 }
 
@@ -172,9 +167,7 @@ fn clear(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     if !st.items[a].is_empty() {
         st.items[a].clear();
         st.size[a] = Some(0);
-        if a == 0 {
-            st.dirty = true;
-        }
+        st.dirty[a] = true;
     }
     Ok(Value::UNDEFINED)
 }
@@ -295,18 +288,19 @@ pub(crate) fn init(vm: &mut Vm) {
 }
 
 impl crate::Page {
-    /// 変更があった localStorage をアプリに書き戻させる（アプリが適当な間隔で呼ぶ）
+    /// 変更があった localStorage と sessionStorage をアプリに書き戻す（アプリが適当な間隔で呼ぶ）
     pub fn flush_storage(vm: &mut Vm) {
         let p = page(vm);
-        if !p.storage.dirty {
-            return;
-        }
-        p.storage.dirty = false;
-        let o = p.storage.loaded_origin.clone();
-        if !o.is_empty() {
-            let items = core::mem::take(&mut p.storage.items[0]);
-            p.embedder.storage_save(&o, &items);
-            p.storage.items[0] = items;
+        for a in 0..2 {
+            if !core::mem::take(&mut p.storage.dirty[a]) || p.storage.loaded_origin.is_empty() {
+                continue;
+            }
+            let (origin, items) = (&p.storage.loaded_origin, &p.storage.items[a]);
+            if a == 0 {
+                p.embedder.storage_save(origin, items);
+            } else {
+                p.embedder.session_save(origin, items);
+            }
         }
     }
 }
