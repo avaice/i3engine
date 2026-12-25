@@ -1714,3 +1714,16 @@ fn thumb_over_contents() {
     // 入れ子では、外のつまみが手前
     assert_eq!(order(".c { position: relative } .s .s { height: 200px }", "<div class=s><div class=s><div class=c></div></div></div>"), "ctt");
 }
+
+#[test]
+fn closed_details_show_only_the_summary() {
+    let dl = lay("<details>aa<p>bb</p><summary>cc</summary>dd</details>ee", "");
+    for s in ["aa", "bb", "dd"] {
+        assert!(texts(&dl, s).is_empty(), "{s}");
+    }
+    // 開閉の印は summary の中に入り、続きは summary のすぐ下に並ぶ
+    assert_eq!(text(&dl, "\u{25B8}").1, text(&dl, "cc").1);
+    assert_eq!(text(&dl, "ee"), (0, text(&dl, "cc").1 + 16));
+    let dl = lay("<details open><summary>cc</summary>dd</details>", "");
+    assert_eq!(text(&dl, "dd"), (0, text(&dl, "cc").1 + 16));
+}
