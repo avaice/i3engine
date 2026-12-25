@@ -54,6 +54,7 @@ N.histStep = (delta) => {
   N.setUrl(e.url);
   hs.idx += delta;
   histTell(HIST_TRAVERSE, delta);
+  N.fragment(false);
   window.dispatchEvent(new PopStateEvent('popstate', { state: e.state }));
   if (old !== e.url && noFrag(old) === noFrag(e.url)) setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: old, newURL: e.url })), 0);
   return true;
@@ -66,6 +67,8 @@ function navigateTo(h, replace, link = false) {
   if (h.indexOf('#') >= 0 && noFrag(h) === noFrag(cur)) {
     // 同じ文書の中の移動（同じ URL なら履歴を増やさない）
     histCommit(h, null, replace);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    N.fragment(true);
     if (h !== cur) setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: cur, newURL: h })), 0);
     return;
   }

@@ -3,6 +3,7 @@ http://test/net_location.html|http://test/net_location.html|test|true|true|true
 [object Location][object History]
 1||auto
 [history replace] http://test/net_location.html#a
+popstate null http://test/net_location.html#a
 after hash http://test/net_location.html#a 1
 hashchange http://test/net_location.html -> http://test/net_location.html#a #a
 [history push] http://test/p/q?x=1
@@ -40,10 +41,12 @@ still http://test/p/q?x=1
 DOMException: SyntaxError: Failed to execute 'assign' on 'Location': 'http://[' is not a valid URL.
 http://test
 [history push] http://test/p/q?x=1#frag
+popstate null http://test/p/q?x=1#frag
 hash 3
 same hash 3
 hashchange http://test/p/q?x=1 -> http://test/p/q?x=1#frag #frag
 [history push] http://test/p/q?x=1#
+popstate null http://test/p/q?x=1#
 empty hash http://test/p/q?x=1#
 hashchange http://test/p/q?x=1#frag -> http://test/p/q?x=1# 
 ""

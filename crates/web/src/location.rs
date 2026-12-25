@@ -213,6 +213,16 @@ fn loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(Value::bool(crate::events::loaded(vm)))
 }
 
+/// fragment(scroll): :target を今の URL に合わせ、scroll なら # が指すところへ動く
+fn fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    if vm.to_boolean(arg(args, 0)) {
+        crate::geometry::scroll_to_fragment(vm, true);
+    } else {
+        crate::geometry::update_target(vm);
+    }
+    Ok(Value::UNDEFINED)
+}
+
 fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let e = page(vm).embedder.environment();
     let arr = vm.new_array(0);
@@ -287,6 +297,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "navigate", 2, navigate);
     builtins::method(vm, n, "reload", 0, reload);
     builtins::method(vm, n, "histUpdate", 5, hist_update);
+    builtins::method(vm, n, "fragment", 1, fragment);
     builtins::method(vm, n, "loaded", 0, loaded);
     builtins::method(vm, n, "histGo", 1, hist_go);
     builtins::method(vm, n, "env", 0, env);

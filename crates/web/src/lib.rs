@@ -239,6 +239,8 @@ pub struct Page {
     pub(crate) time_origin: f64,
     /// 文書の URL（location）
     pub(crate) url: alloc::string::String,
+    /// URL の # が指す要素（:target）
+    pub(crate) target: Option<NodeId>,
     /// 文書の文字コード
     pub(crate) charset: fetch::encoding::Encoding,
     /// CSP・sandbox など
@@ -316,6 +318,7 @@ impl Page {
             next_frame: 1,
             time_origin,
             url: alloc::string::String::from("about:blank"),
+            target: None,
             charset: fetch::encoding::Encoding::Utf8,
             security: Default::default(),
             net: net::NetState::new(),
