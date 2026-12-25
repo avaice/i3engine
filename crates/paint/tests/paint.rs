@@ -652,6 +652,44 @@ fn huge_underlines_look_only_near_the_text() {
     whole(&mut shown(u16::MAX), ALL, (0, 0), None);
 }
 
+// 縦中横の並びは、一部を選んでも枠の全体に色が付く
+#[test]
+fn part_of_combined_text_selects_all_of_it() {
+    let font = FontSpec { turn: 1, glyphs: layout::Glyphs::Combined, ..spec(32) };
+    let shown = |marks: Vec<(u32, u32)>| {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        page.list.text = "123".into();
+        page.list.entries.push(Entry { top: 90, bottom: 142, item: Item::Text { x: 200, y: 100, font, color: 0xFF00_0000, start: 0, len: 3 } });
+        let mut painter = painter(page.list);
+        whole(&mut painter, ALL, (0, 0), None);
+        assert!(common::load(&mut painter));
+        assert_eq!(layout::Measure::stops(&mut painter.measure(), font, "123"), [32 * 64; 3]);
+        painter.set_selection(marks);
+        whole(&mut painter, ALL, (0, 0), None)
+    };
+    let all = shown(vec![(0, 3)]);
+    assert!(all != shown(vec![]));
+    assert!(all == shown(vec![(1, 2)]));
+}
+
+// 大きな字の長い縦中横は、区切って描いても続いて見える
+#[test]
+fn long_combined_text_is_drawn_in_strips() {
+    for px in [600, 1000, u16::MAX] {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        let font = FontSpec { turn: 1, glyphs: layout::Glyphs::Combined, ..spec(px) };
+        page.list.text = "―".repeat(200);
+        let len = page.list.text.len() as u32;
+        page.list.entries.push(Entry { top: -2000, bottom: 2000, item: Item::Text { x: WIDTH as i32 / 2, y: 0, font, color: 0xFF00_0000, start: 0, len } });
+        let mut painter = painter(page.list);
+        whole(&mut painter, ALL, (0, 0), None);
+        common::load(&mut painter);
+        whole(&mut painter, ALL, (0, 0), None);
+    }
+}
+
 // 縦中横の並びは、長くても 1em の枠からはみ出さない
 #[test]
 fn combined_text_fits_in_one_em() {

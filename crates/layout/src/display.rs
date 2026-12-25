@@ -100,6 +100,10 @@ pub trait Measure {
     }
     /// 字ごとの、text の先頭から字の終わりまでの幅（1/64 px）
     fn stops(&mut self, font: FontSpec, text: &str) -> Vec<i32> {
+        if font.glyphs == Glyphs::Combined {
+            // 並びの全体で 1 字
+            return text.chars().map(|_| font.px as i32 * 64).collect();
+        }
         if text.len() <= 1024 && self.shapes(font) {
             return text.char_indices().map(|(i, c)| self.width(font, &text[..i + c.len_utf8()])).collect();
         }

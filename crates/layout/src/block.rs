@@ -1804,7 +1804,7 @@ impl<'a> Lay<'a> {
     fn marker_text(&mut self, x: i32, base: i32, mut t: TextSt, mut s: String, rtl: bool) {
         let mut base = base;
         if t.combine != 0 {
-            s = crate::text::combined(&s, t.flags & F_COLLAPSE != 0, t.flags & F_NL != 0, t.transform).into_iter().map(|c| c.0).collect();
+            s = crate::text::combined(core::iter::once(&*s), t.flags & F_COLLAPSE != 0, t.flags & F_NL != 0, t.transform).into_iter().map(|c| c.ch).collect();
             if !self.central(t.font) {
                 base -= (t.asc - t.desc) / 2;
             }

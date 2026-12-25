@@ -515,6 +515,13 @@ impl<'a> Lay<'a> {
                 if cy > fl.y + fl.pending.value() {
                     fl.y = cy;
                     fl.pending = Margin::ZERO;
+                if ln.tsts[sti as usize].combine != 0 {
+                    if let Some(run) = self.text_run(node) {
+                        self.combined(ln, fl, &run, sti);
+                        self.src = (NONE, 0);
+                    }
+                    return false;
+                }
                 }
             }
             return false;
@@ -1271,7 +1278,7 @@ impl<'a> Lay<'a> {
     pub(crate) fn text(&mut self, ln: &mut Line, fl: &mut Flow, s: &str, sti: u32) {
         let t = ln.tsts[sti as usize];
         if t.combine != 0 {
-            return self.combined(ln, fl, s, sti);
+            return self.combined(ln, fl, &[(self.src, s)], sti);
         }
         let collapse = t.flags & F_COLLAPSE != 0;
         let wrap = t.flags & F_WRAP != 0;
@@ -1411,12 +1418,22 @@ impl<'a> Lay<'a> {
         }
     }
 
-    /// 縦中横の並び。1em の 1 字として行に置く
-    fn combined(&mut self, ln: &mut Line, fl: &mut Flow, s: &str, sti: u32) {
+    /// node から続く、間に要素のない文字列と、その出どころ。前の文字列から続いているなら None
+    pub(crate) fn text_run(&self, node: NodeId) -> Option<Vec<((u32, u32), &'a str)>> {
+        let doc = self.doc;
+        if doc.follows_text(node) {
+            return None;
+        }
+        let texts = core::iter::successors(Some(node), |&n| doc.next_text(n));
+        Some(texts.map(|n| (doc.source(n).map_or((NONE, 0), |(n, at)| (n.index() as u32, at)), doc.text(n))).collect())
+    }
+
+    /// 縦中横の並び（出どころと文字列）。1em の 1 字として行に置く
+    fn combined(&mut self, ln: &mut Line, fl: &mut Flow, run: &[((u32, u32), &str)], sti: u32) {
         let mut t = ln.tsts[sti as usize];
         let collapse = t.flags & F_COLLAPSE != 0;
-        let list = text::combined(s, collapse, t.flags & F_NL != 0, t.transform);
-        if list.is_empty() && (s.is_empty() || collapse && ln.last_space) {
+        let list = text::combined(run.iter().map(|r| r.1), collapse, t.flags & F_NL != 0, t.transform);
+        if list.is_empty() && (run.iter().all(|r| r.1.is_empty()) || collapse && ln.last_space) {
             return;
         }
         let shown: String = if list.is_empty() { String::from(" ") } else { list.iter().map(|c| c.0).collect() };
@@ -1436,11 +1453,11 @@ impl<'a> Lay<'a> {
         (t.cut, t.orig) = (true, sti);
         ln.tsts.push(t);
         let start = self.out.text.len() as u32;
-        let from = self.src.1;
-        for &(c, at) in &list {
+        for &text::Combined { ch: c, part, at } in &list {
+            let (node, from) = run[part].0;
             let out = self.out.text.len() as u32;
             self.out.text.push(c);
-            self.src.1 = from + at;
+            self.src = (node, from + at);
             self.note_src(out, c.len_utf8() as u32, c.len_utf16() as u32, c);
         }
         if list.is_empty() {

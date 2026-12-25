@@ -1438,7 +1438,10 @@ impl Pass<'_> {
         // 隣の字のかたまりとの間に隙間ができないよう、終わりは切り上げる
         let width = |faces: &mut Faces, s: &str| faces.width(font, spec, s) as i64;
         let (mut from, mut to) = (width(&mut self.faces, text.get(..a as usize).unwrap_or("")), width(&mut self.faces, text.get(..b as usize).unwrap_or("")));
-        if font::rtl(text) {
+        if spec.glyphs == Glyphs::Combined && a < b {
+            // 並びの全体で 1 字なので、一部でも全体を塗る
+            (from, to) = (0, width(&mut self.faces, text));
+        } else if font::rtl(text) {
             let all = width(&mut self.faces, text);
             (from, to) = (all - to, all - from);
         }

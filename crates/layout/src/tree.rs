@@ -198,6 +198,20 @@ impl<'a> Tree<'a> {
         self.lettered(next).or_else(|| self.pseudo(self.doc.flat_parent(n)?, Pseudo::After))
     }
 
+    /// 次の字のノード。間に要素があれば None
+    pub fn next_text(&self, n: NodeId) -> Option<NodeId> {
+        core::iter::successors(self.flat_next_sibling(n), |&n| self.flat_next_sibling(n)).find(|&n| matches!(self.kind(n), NodeKind::Text | NodeKind::Element)).filter(|&n| self.kind(n) == NodeKind::Text)
+    }
+
+    /// 字のノード n の前にも、間に要素のない字のノードがあるか
+    pub fn follows_text(&self, n: NodeId) -> bool {
+        // 擬似要素の中では、続く字は 1 つにまとめてある。前に ::first-letter の箱があれば、そこで切れる
+        if is_generated(n) || self.counters.letter(n).is_some() {
+            return false;
+        }
+        core::iter::successors(self.doc.prev_sibling(n), |&n| self.doc.prev_sibling(n)).find(|&n| matches!(self.doc.kind(n), NodeKind::Text | NodeKind::Element)).is_some_and(|n| self.doc.kind(n) == NodeKind::Text)
+    }
+
     pub fn flat_children(self, n: NodeId) -> impl Iterator<Item = NodeId> + use<'a> {
         core::iter::successors(self.flat_first_child(n), move |&c| self.flat_next_sibling(c))
     }

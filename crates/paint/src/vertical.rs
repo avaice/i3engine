@@ -188,6 +188,8 @@ pub fn draw(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: B
 
 // 縮める前の並びの長さの上限（1em の何倍か）。これより長い並びは、読めない細さになる
 const LONGEST: i32 = 64;
+// 縮める前の並びを、一度に描く幅（画素）
+const STRIP: u64 = 512;
 
 /// 縦中横。(x, y) を上の辺の真ん中とする 1em の枠に、横に並べて描く。入りきらなければ、幅を枠まで縮める
 #[allow(clippy::too_many_arguments)]
@@ -210,38 +212,47 @@ fn combined(faces: &mut Faces, pixels: &mut [u32], size: (usize, usize), clip: B
     }
     let (n, wide) = if wide > em(spec) * LONGEST { faces.fonts.fit(font, text, em(spec) * LONGEST) } else { (text.len(), wide) };
     let text = text.get(..n).unwrap_or("");
-    // もとの幅で黒と白の上に描き、違いから濃さを求めて、横に平均する
-    let (w, h) = (((wide + UNIT - 1) / UNIT).max(1) as usize, (seen.y1 - seen.y0) as usize);
-    let mut plates = [vec![0u32; w * h], vec![0xFF_FFFFu32; w * h]];
-    for plate in &mut plates {
-        let mut target = Target { pixels: plate, width: w, height: h, stride: w, clip: Clip { x0: 0, y0: 0, x1: w as i32, y1: h as i32 } };
-        faces.fonts.draw(&mut target, font, 0, row - seen.y0, color & 0xFF_FFFF, text);
-    }
-    let [black, white] = &plates;
-    // 画面の 1 画素は、もとの wide / px 画素。端の画素は、掛かる分だけ数える
-    let (w64, px64) = (w as u64, px as u64);
-    for sx in seen.x0..seen.x1 {
-        let i = (sx - left) as u64;
-        let (from, to) = (i * w64, (i + 1) * w64);
-        for t in 0..h {
-            let (mut ink, mut gone) = ([0u64; 3], [0u64; 3]);
-            for s in from / px64..to.div_ceil(px64).min(w64) {
-                let part = to.min((s + 1) * px64) - from.max(s * px64);
-                let at = t * w + s as usize;
-                for k in 0..3 {
-                    let (b, f) = ((black[at] >> (8 * k) & 255) as u64, (white[at] >> (8 * k) & 255) as u64);
-                    ink[k] += part * b;
-                    gone[k] += part * f.saturating_sub(b);
+    // もとの幅で黒と白の上に描き、違いから濃さを求めて、横に平均する。画面の 1 画素は、もとの w / px 画素
+    let (w, h) = (((wide + UNIT - 1) / UNIT).max(1) as u64, (seen.y1 - seen.y0) as usize);
+    let px = px as u64;
+    // 使うメモリが増えすぎないよう、横に区切って描く
+    let step = (STRIP * px / w).max(1) as usize;
+    let mut plates = [vec![], vec![]];
+    for from in (seen.x0..seen.x1).step_by(step) {
+        let to = seen.x1.min(from + step as i32);
+        let (first, last) = ((from - left) as u64 * w / px, ((to - left) as u64 * w).div_ceil(px).min(w));
+        let wide = (last - first) as usize;
+        for (plate, back) in plates.iter_mut().zip([0u32, 0xFF_FFFF]) {
+            plate.clear();
+            plate.resize(wide * h, back);
+            let mut target = Target { pixels: plate, width: wide, height: h, stride: wide, clip: Clip { x0: 0, y0: 0, x1: wide as i32, y1: h as i32 } };
+            faces.fonts.draw(&mut target, font, -(first as i32) * UNIT, row - seen.y0, color & 0xFF_FFFF, text);
+        }
+        let [black, white] = &plates;
+        for sx in from..to {
+            let i = (sx - left) as u64;
+            // 端の画素は、掛かる分だけ数える
+            let (from, to) = (i * w, (i + 1) * w);
+            for t in 0..h {
+                let (mut ink, mut gone) = ([0u64; 3], [0u64; 3]);
+                for s in from / px..to.div_ceil(px).min(w) {
+                    let part = to.min((s + 1) * px) - from.max(s * px);
+                    let at = t * wide + (s - first) as usize;
+                    for k in 0..3 {
+                        let (b, f) = ((black[at] >> (8 * k) & 255) as u64, (white[at] >> (8 * k) & 255) as u64);
+                        ink[k] += part * b;
+                        gone[k] += part * f.saturating_sub(b);
+                    }
                 }
+                let Some(p) = pixels.get_mut((seen.y0 as usize + t) * size.0 + sx as usize) else { continue };
+                let mut out = *p & 0xFF00_0000;
+                for k in 0..3 {
+                    let under = (*p >> (8 * k) & 255) as u64;
+                    let v = (ink[k] * 255 + under * gone[k] + w * 255 / 2) / (w * 255);
+                    out |= (v.min(255) as u32) << (8 * k);
+                }
+                *p = out;
             }
-            let Some(p) = pixels.get_mut((seen.y0 as usize + t) * size.0 + sx as usize) else { continue };
-            let mut out = *p & 0xFF00_0000;
-            for k in 0..3 {
-                let under = (*p >> (8 * k) & 255) as u64;
-                let v = (ink[k] * 255 + under * gone[k] + w64 * 255 / 2) / (w64 * 255);
-                out |= (v.min(255) as u32) << (8 * k);
-            }
-            *p = out;
         }
     }
 }

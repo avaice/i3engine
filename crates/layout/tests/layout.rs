@@ -1944,6 +1944,20 @@ fn pages_reach_the_side_where_their_content_overflows() {
     };
     assert_eq!(sides(""), (0, 900));
     assert_eq!(sides("body { writing-mode: vertical-lr }"), (0, 900));
+// コメントなどで分かれた文字列は、1 つの枠にまとまる
+#[test]
+fn combined_text_joins_adjacent_text_nodes() {
+    let css = "div { writing-mode: vertical-rl; float: left; background: red } span { text-combine-upright: all }";
+    let dl = lay("<div><span>1<!----><!---->２</span>字</div>", css);
+    assert_eq!((turned(&dl, "12").1, turned(&dl, "字").1), (0, 16));
+    assert_eq!(rect(&dl, RED), r(0, 0, 16, 32));
+    let from: Vec<_> = dl.sources.iter().map(|s| (s.src, s.len)).collect();
+    assert_eq!(from, [(0, 1), (0, 1), (0, 3)]);
+    // 間に要素があれば、まとめない
+    let dl = lay("<div><span>12<b>34</b>56</span></div>", css);
+    assert_eq!(rect(&dl, RED).h, 48);
+}
+
     assert_eq!(sides("body { writing-mode: vertical-rl }"), (-500, 400));
     assert_eq!(sides("html { direction: rtl }"), (-500, 400));
     assert_eq!(sides("html { contain: layout } body { writing-mode: vertical-rl }"), (0, 900));

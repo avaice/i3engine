@@ -217,7 +217,11 @@ impl<'a> Lay<'a> {
             }
             match doc.kind(node) {
                 NodeKind::Text => {
-                    self.measure_text(&mut acc, doc.text(node), cur);
+                    if cur.em == 0 {
+                        self.measure_text(&mut acc, doc.text(node), cur);
+                    } else if let Some(run) = self.text_run(node) {
+                        measure_combined(&mut acc, run.iter().map(|r| r.1), cur);
+                    }
                     continue;
                 }
                 NodeKind::Element => {}
@@ -290,21 +294,7 @@ impl<'a> Lay<'a> {
         let wrap = t.flags & F_WRAP != 0;
         let nl = t.flags & F_NL != 0;
         if t.em != 0 {
-            let list = text::combined(s, collapse, nl, t.transform);
-            if list.is_empty() && (s.is_empty() || collapse && acc.last_space) {
-                return;
-            }
-            let of = |c: Option<&(char, u32)>| c.map_or('\u{3000}', |c| if c.0 == ' ' { '\u{3000}' } else { c.0 });
-            let (first, last) = (of(list.first()), of(list.last()));
-            if wrap && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 && !text::glued(acc.prev, first) || acc.prev != '\0' && can_break(acc.prev, first, t.flags)) {
-                acc.end_word();
-            }
-            acc.line = acc.line.saturating_add(acc.sp).saturating_add(t.em);
-            acc.sp = 0;
-            acc.word = acc.word.saturating_add(t.em);
-            acc.prev = last;
-            acc.last_space = false;
-            return;
+            return measure_combined(acc, core::iter::once(s), t);
         }
         let shaped = self.shaped(t.font) || s.chars().any(text::complex);
         // 切れ目からここまでの字の並び（合字とカーニングを入れるとき）
@@ -405,4 +395,23 @@ impl<'a> Lay<'a> {
         }
         run.clear();
     }
+}
+
+// 縦中横の並びは、1em の 1 字として数える
+fn measure_combined<'s>(acc: &mut Acc, run: impl Iterator<Item = &'s str> + Clone, t: Ts) {
+    let collapse = t.flags & F_COLLAPSE != 0;
+    let list = text::combined(run.clone(), collapse, t.flags & F_NL != 0, t.transform);
+    if list.is_empty() && (run.clone().all(str::is_empty) || collapse && acc.last_space) {
+        return;
+    }
+    let of = |c: Option<&text::Combined>| c.map_or('\u{3000}', |c| if c.ch == ' ' { '\u{3000}' } else { c.ch });
+    let (first, last) = (of(list.first()), of(list.last()));
+    if t.flags & F_WRAP != 0 && acc.word > 0 && (t.flags & (F_ANY | F_ANYWHERE) != 0 && !text::glued(acc.prev, first) || acc.prev != '\0' && can_break(acc.prev, first, t.flags)) {
+        acc.end_word();
+    }
+    acc.line = acc.line.saturating_add(acc.sp).saturating_add(t.em);
+    acc.sp = 0;
+    acc.word = acc.word.saturating_add(t.em);
+    acc.prev = last;
+    acc.last_space = false;
 }

@@ -201,14 +201,27 @@ pub(crate) fn invisible(c: char) -> bool {
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// 縦中横の並びの、描く字と、もとの文字列の中の位置（UTF-16）。行の中で 1 字として扱うので、改行はなく、
+/// 縦中横の並びの、描く字
+pub(crate) struct Combined {
+    pub ch: char,
+    /// もとの文字列の番号と、その中の位置（UTF-16）
+    pub part: usize,
+    pub at: u32,
+}
+
+/// 続く文字列 run から、縦中横の並びを作る。行の中で 1 字として扱うので、改行はなく、
 /// まとめる空白は両端に残らない。空なら、空白だけの並び
-pub(crate) fn combined(s: &str, collapse: bool, breaks: bool, t: TextTransform) -> Vec<(char, u32)> {
-    let mut out: Vec<(char, u32)> = Vec::new();
-    let (mut at, mut prev) = (0, '\0');
-    for c in s.chars() {
-        let from = at;
-        at += c.len_utf16() as u32;
+pub(crate) fn combined<'s>(run: impl Iterator<Item = &'s str>, collapse: bool, breaks: bool, t: TextTransform) -> Vec<Combined> {
+    let mut out: Vec<Combined> = Vec::new();
+    let mut prev = '\0';
+    let chars = run.enumerate().flat_map(|(part, s)| {
+        s.chars().scan(0, move |next, c| {
+            let at = *next;
+            *next += c.len_utf16() as u32;
+            Some((part, at, c))
+        })
+    });
+    for (part, at, c) in chars {
         let c = match c {
             '\r' | '\x0c' | '\u{200b}' if !collapse => continue,
             '\n' if breaks => continue,
@@ -218,7 +231,7 @@ pub(crate) fn combined(s: &str, collapse: bool, breaks: bool, t: TextTransform) 
             c if invisible(c) && !shapes_neighbors(prev, c) => continue,
             c => transform(c, t, prev),
         };
-        out.push((c, from));
+        out.push(Combined { ch: c, part, at });
         prev = c;
     }
     if collapse && prev == ' ' {
@@ -226,9 +239,9 @@ pub(crate) fn combined(s: &str, collapse: bool, breaks: bool, t: TextTransform) 
     }
     if out.len() > 1 {
         // 2 字以上なら、全角の字はもとの幅の字にする（CSS Writing Modes 4 §9.1.3.1）
-        for (c, _) in &mut out {
-            if let '\u{ff01}'..='\u{ff5e}' = *c {
-                *c = char::from_u32(*c as u32 - 0xfee0).unwrap_or(*c);
+        for Combined { ch, .. } in &mut out {
+            if let '\u{ff01}'..='\u{ff5e}' = *ch {
+                *ch = char::from_u32(*ch as u32 - 0xfee0).unwrap_or(*ch);
             }
         }
     }
