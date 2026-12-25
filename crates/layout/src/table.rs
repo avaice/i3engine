@@ -479,6 +479,13 @@ impl<'a> Lay<'a> {
             }
         }
         b.g.ncols = b.maxc.max(b.g.cols.len());
+        if b.g.rows.is_empty() || b.g.ncols == 0 {
+            // マスが 1 つもない表は、行と列の指定を見ない（CSS Tables 3 §3.1 の 3B）
+            b.g.rows.clear();
+            b.g.groups.clear();
+            b.g.cols.clear();
+            b.g.ncols = 0;
+        }
         b.g
     }
 

@@ -387,6 +387,14 @@ fn table_columns_from_content() {
 }
 
 #[test]
+fn tables_without_cells_ignore_rows_and_columns() {
+    let css = "div { display: table; min-width: 50px; height: 50px; background: red } p { margin: 0; display: table-row; height: 100px } i { display: table-column; width: 100px }";
+    assert_eq!(rect(&lay("<div><p></p></div>", css), RED), r(0, 0, 50, 50));
+    assert_eq!(rect(&lay("<div><i></i><i></i></div>", css), RED), r(0, 0, 50, 50));
+    assert_eq!(rect(&lay("<div><i></i><i></i><p></p></div>", css), RED), r(0, 0, 200, 100));
+}
+
+#[test]
 fn table_rows_and_spans() {
     let dl = lay(
         "<table><tr><td id=a rowspan=2>a</td><td id=b>b<br>b</td></tr><tr><td id=c>c</td></tr></table>",
