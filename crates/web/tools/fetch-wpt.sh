@@ -101,6 +101,7 @@ FileAPI
 web-animations
 fetch/api
 xhr
+websockets
 "
 
 OUT=testdata/wpt

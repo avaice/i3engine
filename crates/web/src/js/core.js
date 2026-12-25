@@ -57,7 +57,7 @@ function onProps(proto, names) {
         let e = h[n];
         if (!e) {
           const self = this;
-          e = h[n] = { f: null, w: (ev) => { const g = e.f; if (typeof g === 'function') g.call(self, ev); else if (g && typeof g.handleEvent === 'function') g.handleEvent(ev); } };
+          e = h[n] = { f: null, w: (ev) => { const g = e.f; if (typeof g === 'function') g.call(self, ev); } };
           this.addEventListener(n, e.w);
         }
         e.f = (typeof f === 'function' || (typeof f === 'object' && f !== null)) ? f : null;

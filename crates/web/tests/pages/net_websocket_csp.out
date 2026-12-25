@@ -1,0 +1,18 @@
+[socket] ws://test/echo
+ws://test/echo made 0
+[socket] wss://test/echo
+wss://test/echo made 0
+[error] WebSocket connection to 'ws://other/echo' failed: net::ERR_BLOCKED_BY_CSP
+ws://other/echo made 0
+[error] WebSocket connection to 'ws://ok.example/' failed: net::ERR_BLOCKED_BY_CSP
+ws://ok.example/ made 0
+[socket] wss://ok.example/
+wss://ok.example/ made 0
+ws://other/echo 1006
+ws://ok.example/ 1006
+ws://test/echo open
+wss://test/echo open
+wss://ok.example/ open
+ws://test/echo 1005
+wss://test/echo 1005
+wss://ok.example/ 1005

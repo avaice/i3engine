@@ -343,7 +343,7 @@ pub(crate) fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn b64_encode(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn b64_encode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     for ch in bytes.chunks(3) {
         let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
@@ -445,16 +445,16 @@ fn next_random(vm: &Vm) -> u64 {
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
+pub(crate) fn random_bytes(vm: &Vm, out: &mut [u8]) {
+    for part in out.chunks_mut(6) {
+        part.copy_from_slice(&(next_random(vm) >> 16).to_le_bytes()[..part.len()]);
+    }
+}
+
 /// random(view): 中身を乱数で埋める
 fn random(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let b = need_bytes(vm, arg(args, 0))?;
-    let mut i = 0;
-    while i < b.len() {
-        let r = (next_random(vm) >> 16).to_le_bytes();
-        let n = (b.len() - i).min(6);
-        b[i..i + n].copy_from_slice(&r[..n]);
-        i += n;
-    }
+    random_bytes(vm, b);
     Ok(arg(args, 0))
 }
 

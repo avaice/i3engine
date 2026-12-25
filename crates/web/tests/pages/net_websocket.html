@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<script>
+const at = 'ws://test/';
+// つないで、閉じるまでに起きたことを並べる
+const run = (url, protocols, on = {}) => new Promise((done) => {
+  const ws = new WebSocket(url, protocols), out = [ws.readyState];
+  ws.onopen = () => { out.push('open' + ws.readyState + (ws.protocol && ':' + ws.protocol)); on.open?.(ws); };
+  ws.onmessage = (e) => { out.push(typeof e.data === 'string' ? JSON.stringify(e.data) : e.data); on.message?.(ws, e); };
+  ws.onerror = () => out.push('error' + ws.readyState);
+  ws.onclose = (e) => { out.push(`close${ws.readyState} ${e.code} ${JSON.stringify(e.reason)} ${e.wasClean}`); done(out.join(' ')); };
+});
+const thrown = (f) => { try { return f(); } catch (e) { return e.name; } };
+(async () => {
+  console.log(await run(at + 'echo', 'echo', { open(ws) { ws.send('こん\uD800'); console.log(ws.bufferedAmount); }, message(ws) { console.log(ws.bufferedAmount); ws.close(3000, '終'); console.log(ws.readyState); ws.send('xx'); console.log(ws.bufferedAmount); } }));
+  console.log(await run(at + 'echo-cookie'));
+  console.log(await run(at + 'origin'));
+  console.log(await run(at + 'set-cookie_http?q', [], { open(ws) { ws.close(); } }));
+  console.log(await run(at + 'echo', [], { open(ws) { ws.binaryType = 'arraybuffer'; ws.send(new Uint8Array([1, 2, 3]).subarray(1)); }, message(ws, e) { console.log(new Uint8Array(e.data).join()); ws.binaryType = 'x'; ws.close(1000); } }));
+  let big = 0;
+  await run(at + 'echo', [], { open(ws) { ws.send(new Uint8Array(70000)); ws.send('y'.repeat(300)); }, message(ws, e) { big += e.data.size ?? e.data.length; if (typeof e.data === 'string') ws.close(); } });
+  console.log('big', big);
+  console.log(await run(at + 'fragments', [], { message(ws, e) { if (e.data.startsWith('あ')) ws.close(); } }));
+  for (const q of ['masked', 'reserved', 'opcode', 'continue', 'utf8', 'ping', 'code', 'long']) console.log(q, await run(at + 'bad-frame?' + q));
+  for (const p of ['remote-close', 'remote-close?code=4000&reason=bye', 'remote-close?abrupt=1', 'invalid', 'wrong_accept_key', 'handshake_protocol', 'simple_handshake']) console.log(p, await run(at + p));
+  console.log(await run(at + 'echo', 'other'));
+  console.log('connecting', await new Promise((done) => { const ws = new WebSocket(at + 'echo'), out = [thrown(() => ws.send('a'))]; ws.onclose = (e) => done(out.concat(e.code, e.wasClean).join()); ws.onerror = () => out.push('error'); ws.close(); out.push(ws.readyState); }));
+  const t = performance.now();
+  // 同じ相手には 1 つずつつなぐ
+  const order = [];
+  await Promise.all([1, 2].map((n) => run(at + 'handshake_sleep_2', [], { open(ws) { order.push(n + ':' + Math.round((performance.now() - t) / 1000)); ws.close(); } })));
+  console.log(order.join());
+  console.log('port', await run('ws://test:25/echo'));
+  for (const u of ['echo#a', 'ftp://test/', 'ws://a b/', 'http://test/x?y', '/x']) console.log(u, thrown(() => { const ws = new WebSocket(u); ws.close(); return ws.url; }));
+  for (const p of ['a b', ['a', 'A'], '', { protocols: ['a'] }]) console.log(JSON.stringify(p), thrown(() => { new WebSocket(at + 'echo', p).close(); return 'ok'; }));
+  const ws = new WebSocket(at + 'echo');
+  console.log(thrown(() => ws.close(1001)), thrown(() => ws.close(1000, 'x'.repeat(124))), thrown(() => WebSocket(at)), WebSocket.OPEN, ws.CLOSED, ws.extensions === '', ws.binaryType, String(ws));
+  ws.close();
+})().catch((e) => console.log('ERR', e.stack));
+</script>

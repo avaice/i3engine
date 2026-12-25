@@ -55,6 +55,7 @@ pub mod shadow;
 pub mod storage;
 pub mod url;
 pub mod window;
+pub mod websocket;
 pub mod workers;
 mod fonts;
 mod zip;
@@ -95,6 +96,18 @@ pub trait Embedder {
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
+
+    // ---- WebSocket（結果は websocket::opened / received / sent / closed で返す） ----
+    /// url へ TCP（wss なら TLS）でつなぎ始める。client は要求元（cookie の扱いに使う）。できなければ false
+    fn socket_open(&mut self, _id: u32, _url: &url::Url, _client: &security::Client) -> bool {
+        false
+    }
+    fn socket_send(&mut self, _id: u32, _data: Vec<u8>) {}
+    /// 渡してあるものを送ってから閉じる。以後その id の結果は返さなくてよい
+    fn socket_close(&mut self, _id: u32) {}
+    /// サーバーが送ってきた Set-Cookie の値
+    fn socket_cookies(&mut self, _id: u32, _cookies: &[alloc::string::String]) {}
+
     /// document.cookie の読み取り（url は文書の URL）
     /// ページがクリップボードに文字を書く（利用者の操作の中だけ）。書けたら true
     fn clipboard_write(&mut self, _text: &str) -> bool {
@@ -277,6 +290,7 @@ pub struct Page {
     /// CSP・sandbox など
     pub(crate) security: security::Context,
     pub(crate) net: net::NetState,
+    pub(crate) sockets: websocket::State,
     pub(crate) storage: storage::Stores,
     pub(crate) rng: u64,
     pub(crate) zips: zip::Zips,
@@ -354,6 +368,7 @@ impl Page {
             charset: fetch::encoding::Encoding::Utf8,
             security: Default::default(),
             net: net::NetState::new(),
+            sockets: Default::default(),
             storage: Default::default(),
             rng: 0,
             zips: zip::Zips::default(),

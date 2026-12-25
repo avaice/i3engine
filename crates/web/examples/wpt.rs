@@ -357,7 +357,10 @@ fn discover(root: &Path, prefixes: &[String]) -> Vec<String> {
             }
             meta.iter().filter(|m| m.0 == "variant").map(|m| m.1.clone()).collect()
         };
-        if variants.is_empty() {
+        let none = variants.is_empty();
+        // HTTP/2 と HTTP/3 の上の WebSocket。模擬のサーバーが話せない
+        let variants = variants.into_iter().filter(|v| !v.contains("wpt_flags=h2") && !v.contains("wpt_flags=websocket-h3"));
+        if none {
             ids.push(rel);
         } else {
             for v in variants {
@@ -816,6 +819,8 @@ struct Host {
     st: Rc<St>,
     lay: Rc<RefCell<laytest::Lay>>,
     server: wptserve::Server,
+    /// WebSocket の番号ごとの相手のホスト
+    sockets: std::collections::HashMap<u32, String>,
 }
 
 impl Host {
@@ -934,6 +939,29 @@ impl web::Embedder for Host {
     fn abort(&mut self, id: u32) {
         self.shared.borrow_mut().aborted.insert(id);
     }
+    fn socket_open(&mut self, id: u32, url: &web::url::Url, _client: &web::security::Client) -> bool {
+        let host = url.host.clone().unwrap_or_default();
+        let mut shared = self.shared.borrow_mut();
+        if wptserve::known_host(&host) {
+            let cookie = self.server.cookie_header(&host);
+            shared.socket_open(self.clock.get(), id, if cookie.is_empty() { Vec::new() } else { vec![("Cookie".into(), cookie)] });
+            self.sockets.insert(id, host);
+        } else {
+            shared.push(self.clock.get() + 5.0, fakenet::Ev::SocketEnd { id });
+        }
+        true
+    }
+    fn socket_send(&mut self, id: u32, data: Vec<u8>) {
+        self.shared.borrow_mut().socket_send(self.clock.get(), id, &data);
+    }
+    fn socket_close(&mut self, id: u32) {
+        self.shared.borrow_mut().socket_close(id);
+    }
+    fn socket_cookies(&mut self, id: u32, cookies: &[String]) {
+        for cookie in cookies {
+            self.server.store_cookie(&self.sockets[&id], cookie);
+        }
+    }
     fn environment(&mut self) -> web::location::Environment {
         let (scroll_x, scroll_y) = self.lay().scroll();
         web::location::Environment { inner_width: 800.0, inner_height: 600.0, outer_width: 800.0, outer_height: 600.0, screen_width: 800.0, screen_height: 600.0, device_pixel_ratio: 1.0, scroll_x, scroll_y, dark: false, reduced_motion: false, language: "en-US".into() }
@@ -1010,7 +1038,7 @@ fn run_one(root: &Path, id: &str) -> Outcome {
     let lay = Rc::new(RefCell::new(laytest::Lay::new(root, url_path.trim_start_matches('/'))));
     // 動くものがあるページだけ、フレームごとにスタイルを進める
     let moving = ["transition", "animat"].iter().any(|w| String::from_utf8_lossy(&html).contains(w));
-    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), st: st.clone(), lay: lay.clone(), server: wptserve::Server::new(root) };
+    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), st: st.clone(), lay: lay.clone(), server: wptserve::Server::new(root), sockets: Default::default() };
     let page = web::Page::new(&mut vm, doc, Box::new(host));
     web::Page::set_url(&mut vm, &format!("http://web-platform.test:8000{}", url_path));
     web::Page::start(&mut vm);
