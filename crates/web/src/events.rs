@@ -2432,6 +2432,9 @@ fn set_ready_state(vm: &mut Vm, s: u8) {
 /// 文書の解析が終わったとき（defer のスクリプトの前）: interactive → readystatechange
 pub fn enter_interactive(vm: &mut Vm) {
     if page(vm).events.ready_state < 1 {
+        page(vm).events.ready_state = 1;
+        crate::geometry::indicate(vm);
+        crate::geometry::update_target(vm);
         set_ready_state(vm, 1);
     }
 }

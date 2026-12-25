@@ -53,6 +53,8 @@ values_struct!(Atoms {
 });
 
 const SHAPE_CACHE: usize = 64;
+/// prop_cache の数（2 の累乗）
+pub(crate) const PROP_CACHE: usize = 512;
 /// レジスタのスタックの大きさ（値の数）。作り直さない
 pub const STACK_MAX: usize = 256 * 1024;
 
@@ -174,6 +176,8 @@ pub struct Vm {
     pub depth: u32,
     /// root_shape の速い表 (proto, kind << 8 | inline, 形)
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
+    /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
+    pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
     /// 試験用: この回数の確保ごとに GC する（0 はしない）
     pub gc_stress: u32,
     /// これより長い関数は、文を 1 つずつ読みながらコンパイルする（バイト数）
@@ -266,6 +270,7 @@ impl Vm {
             legacy: Default::default(),
             depth: 0,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
+            prop_cache: alloc::vec![Default::default(); PROP_CACHE],
             gc_stress: 0,
             stream_min: jsparse::BIG_BODY,
             streamed: 0,
@@ -352,6 +357,11 @@ impl Vm {
         let i = x as i32;
         if i as f64 == x && (i != 0 || x.is_sign_positive()) {
             if let Some(v) = Value::try_smi(i as i64) {
+                return v;
+            }
+        }
+        if self.gc_stress == 0 {
+            if let Some(v) = self.heap.alloc_number(x) {
                 return v;
             }
         }
@@ -688,6 +698,7 @@ impl Vm {
             }
         }
         self.shape_cache = [(0, 0, 0); SHAPE_CACHE];
+        self.prop_cache.fill(Default::default());
         let heap = &self.heap;
         self.root_shapes.retain(|_, s| heap.is_marked(*s));
         self.code_texts.retain(|c, _| heap.is_marked(*c));

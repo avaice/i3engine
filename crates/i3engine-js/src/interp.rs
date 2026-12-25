@@ -87,11 +87,24 @@ const MAX_FRAMES: usize = 10000;
 
 #[inline(always)]
 fn rd16(b: *const u8, at: usize) -> u16 {
-    unsafe { u16::from_le_bytes([*b.add(at), *b.add(at + 1)]) }
+    unsafe { u16::from_le((b.add(at) as *const u16).read_unaligned()) }
 }
 #[inline(always)]
 fn rd32(b: *const u8, at: usize) -> u32 {
     unsafe { (b.add(at) as *const u32).read_unaligned() }
+}
+
+/// 数の剰余。整数どうしなら整数で求める
+#[inline]
+fn num_rem(x: f64, y: f64) -> f64 {
+    if x.is_finite() && y.is_finite() && y != 0.0 && x.abs() < 9.0e15 && y.abs() < 9.0e15
+        && x == libm::trunc(x) && y == libm::trunc(y)
+    {
+        let m = (x as i64) % (y as i64);
+        if m == 0 && x.is_sign_negative() { -0.0 } else { m as f64 }
+    } else {
+        libm::fmod(x, y)
+    }
 }
 
 impl Vm {
@@ -465,6 +478,7 @@ impl Vm {
     }
 
     /// フレームを積む
+    #[inline]
     fn push_frame(
         &mut self,
         func: Value,
@@ -491,13 +505,13 @@ impl Vm {
         let (nregs, nparams, flags) = (c.nregs as usize, c.nparams as usize, c.flags);
         let base = self.stack.len();
         let argc = args.len();
+        debug_assert!(nparams <= nregs);
         if base + nregs + argc > self.stack.capacity() {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
-        for i in 0..nregs {
-            let v = if i < nparams { args.get(i).copied().unwrap_or(Value::UNDEFINED) } else { Value::UNDEFINED };
-            self.stack.push(v);
-        }
+        let given = argc.min(nparams);
+        self.stack.extend_from_slice(&args[..given]);
+        self.stack.resize(base + nregs, Value::UNDEFINED);
         if argc > nparams {
             self.stack.extend_from_slice(&args[nparams..]);
         }
@@ -832,9 +846,11 @@ impl Vm {
 
         // スタックは作り直さない（容量を超えないように push_frame が確かめる）ので、指したままでよい
         let stack_ptr: *mut Value = self.stack.as_mut_ptr();
+        // このフレームのレジスタの先頭
+        let mut regs = unsafe { stack_ptr.add(base) };
         macro_rules! reg {
             ($r:expr) => {
-                unsafe { &mut *stack_ptr.add(base + $r as usize) }
+                unsafe { &mut *regs.add($r as usize) }
             };
         }
         macro_rules! save {
@@ -856,8 +872,12 @@ impl Vm {
                 }
                 bc = unsafe { (*code_ptr).bytecode.as_ptr() };
                 pc = f.pc as usize;
-                acc = f.acc;
+                #[allow(unused_assignments)]
+                {
+                    acc = f.acc;
+                }
                 base = f.base as usize;
+                regs = unsafe { stack_ptr.add(base) };
             }};
         }
         macro_rules! throw {
@@ -879,6 +899,47 @@ impl Vm {
             () => {
                 unsafe { &mut *code_ptr }
             };
+        }
+
+        // 比較の直後の条件分岐は、ここで済ませる
+        macro_rules! compared {
+            ($b:expr) => {{
+                let b: bool = $b;
+                let next = unsafe { *bc.add(pc) };
+                if next == Op::JumpIfFalse as u8 {
+                    pc = if b { pc + 5 } else { rd32(bc, pc + 1) as usize };
+                } else if next == Op::JumpIfTrue as u8 {
+                    pc = if b { rd32(bc, pc + 1) as usize } else { pc + 5 };
+                }
+                acc = Value::bool(b);
+            }};
+        }
+        // Smi どうしで結果も Smi になる演算。当てはまらなければ共通の遅い道へ
+        macro_rules! arith {
+            ($op:expr, $fast:expr, $float:expr) => {{
+                let r = rd16(bc, pc);
+                pc += 6;
+                let a = *reg!(r);
+                if a.is_smi() && acc.is_smi() {
+                    let fast: fn(i32, i32) -> Option<Value> = $fast;
+                    if let Some(v) = fast(a.as_smi(), acc.as_smi()) {
+                        acc = v;
+                        continue;
+                    }
+                }
+                let float: Option<fn(f64, f64) -> f64> = $float;
+                if let Some(float) = float {
+                    if self.is_number(a) && self.is_number(acc) {
+                        let r = float(self.num(a), self.num(acc));
+                        acc = self.number(r);
+                        continue;
+                    }
+                }
+                save!();
+                let x = tri!(self.to_numeric(a));
+                let y = tri!(self.to_numeric(acc));
+                acc = tri!(self.arith($op, x, y));
+            }};
         }
 
         loop {
@@ -1390,60 +1451,24 @@ impl Vm {
                         acc = tri!(self.add(a, acc));
                     }
                 }
-                Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl
-                | Op::Shr | Op::UShr => {
-                    let r = rd16(bc, pc);
-                    pc += 6;
-                    let a = *reg!(r);
-                    if a.is_smi() && acc.is_smi() {
-                        let (x, y) = (a.as_smi(), acc.as_smi());
-                        let fast = match op {
-                            Op::Sub => Value::try_smi(x as i64 - y as i64),
-                            Op::Mul => {
-                                let m = x as i64 * y as i64;
-                                if m == 0 && (x < 0 || y < 0) { None } else { Value::try_smi(m) }
-                            }
-                            Op::BitAnd => Some(Value::smi(x & y)),
-                            Op::BitOr => Some(Value::smi(x | y)),
-                            Op::BitXor => Some(Value::smi(x ^ y)),
-                            Op::Shl => Value::try_smi((x.wrapping_shl(y as u32 & 31)) as i64),
-                            Op::Shr => Some(Value::smi(x >> (y as u32 & 31))),
-                            Op::UShr => Value::try_smi(((x as u32) >> (y as u32 & 31)) as i64),
-                            Op::Mod if y > 0 && x >= 0 => Some(Value::smi(x % y)),
-                            _ => None,
-                        };
-                        if let Some(v) = fast {
-                            acc = v;
-                            continue_at(&mut pc);
-                            continue;
-                        }
-                    }
-                    // 数どうし（どちらかが Number のセル）
-                    if self.is_number(a) && self.is_number(acc) && matches!(op, Op::Sub | Op::Mul | Op::Div | Op::Mod) {
-                        let (x, y) = (self.num(a), self.num(acc));
-                        let r = match op {
-                            Op::Sub => x - y,
-                            Op::Mul => x * y,
-                            Op::Div => x / y,
-                            _ => {
-                                if x.is_finite() && y.is_finite() && y != 0.0 && x.abs() < 9.0e15 && y.abs() < 9.0e15
-                                    && x == libm::trunc(x) && y == libm::trunc(y)
-                                {
-                                    let m = (x as i64) % (y as i64);
-                                    if m == 0 && x.is_sign_negative() { -0.0 } else { m as f64 }
-                                } else {
-                                    libm::fmod(x, y)
-                                }
-                            }
-                        };
-                        acc = self.number(r);
-                        continue;
-                    }
-                    save!();
-                    let x = tri!(self.to_numeric(a));
-                    let y = tri!(self.to_numeric(acc));
-                    acc = tri!(self.arith(op, x, y));
-                }
+                Op::Sub => arith!(Op::Sub, |x, y| Value::try_smi(x as i64 - y as i64), Some(|x, y| x - y)),
+                Op::Mul => arith!(
+                    Op::Mul,
+                    |x, y| {
+                        let m = x as i64 * y as i64;
+                        if m == 0 && (x < 0 || y < 0) { None } else { Value::try_smi(m) }
+                    },
+                    Some(|x, y| x * y)
+                ),
+                Op::Div => arith!(Op::Div, |_, _| None, Some(|x, y| x / y)),
+                Op::Mod => arith!(Op::Mod, |x, y| if y > 0 && x >= 0 { Some(Value::smi(x % y)) } else { None }, Some(num_rem)),
+                Op::Exp => arith!(Op::Exp, |_, _| None, None),
+                Op::BitAnd => arith!(Op::BitAnd, |x, y| Some(Value::smi(x & y)), None),
+                Op::BitOr => arith!(Op::BitOr, |x, y| Some(Value::smi(x | y)), None),
+                Op::BitXor => arith!(Op::BitXor, |x, y| Some(Value::smi(x ^ y)), None),
+                Op::Shl => arith!(Op::Shl, |x, y| Value::try_smi(x.wrapping_shl(y as u32 & 31) as i64), None),
+                Op::Shr => arith!(Op::Shr, |x, y| Some(Value::smi(x >> (y as u32 & 31))), None),
+                Op::UShr => arith!(Op::UShr, |x, y| Value::try_smi(((x as u32) >> (y as u32 & 31)) as i64), None),
                 Op::AddSmi => {
                     let i = rd32(bc, pc) as i32;
                     pc += 4;
@@ -1540,45 +1565,69 @@ impl Vm {
                         save!();
                         tri!(self.loose_eq(a, acc))
                     };
-                    acc = Value::bool(e == (op == Op::Eq));
+                    compared!(e == (op == Op::Eq));
                 }
                 Op::StrictEq | Op::StrictNotEq => {
                     let r = rd16(bc, pc);
                     pc += 2;
                     let a = *reg!(r);
                     let e = if a.is_smi() && acc.is_smi() { a == acc } else { self.strict_eq(a, acc) };
-                    acc = Value::bool(e == (op == Op::StrictEq));
+                    compared!(e == (op == Op::StrictEq));
                 }
-                Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                Op::Lt => {
                     let r = rd16(bc, pc);
                     pc += 2;
                     let a = *reg!(r);
                     if a.is_smi() && acc.is_smi() {
-                        let (x, y) = (a.as_smi(), acc.as_smi());
-                        acc = Value::bool(match op {
-                            Op::Lt => x < y,
-                            Op::Le => x <= y,
-                            Op::Gt => x > y,
-                            _ => x >= y,
-                        });
+                        compared!(a.as_smi() < acc.as_smi());
                     } else if self.is_number(a) && self.is_number(acc) {
-                        // 数どうしなら変換も副作用もない。NaN のときは4種類とも false。
-                        let (x, y) = (self.num(a), self.num(acc));
-                        acc = Value::bool(match op {
-                            Op::Lt => x < y,
-                            Op::Le => x <= y,
-                            Op::Gt => x > y,
-                            _ => x >= y,
-                        });
+                        // 数どうしなら変換も副作用もない。NaN のときは false
+                        compared!(self.num(a) < self.num(acc));
                     } else {
                         save!();
-                        let r = match op {
-                            Op::Lt => tri!(self.less_than(a, acc, true)).unwrap_or(false),
-                            Op::Gt => tri!(self.less_than(acc, a, false)).unwrap_or(false),
-                            Op::Le => tri!(self.less_than(acc, a, false)).map(|b| !b).unwrap_or(false),
-                            _ => tri!(self.less_than(a, acc, true)).map(|b| !b).unwrap_or(false),
-                        };
-                        acc = Value::bool(r);
+                        acc = Value::bool(tri!(self.less_than(a, acc, true)).unwrap_or(false));
+                    }
+                }
+                Op::Le => {
+                    let r = rd16(bc, pc);
+                    pc += 2;
+                    let a = *reg!(r);
+                    if a.is_smi() && acc.is_smi() {
+                        compared!(a.as_smi() <= acc.as_smi());
+                    } else if self.is_number(a) && self.is_number(acc) {
+                        // 数どうしなら変換も副作用もない。NaN のときは false
+                        compared!(self.num(a) <= self.num(acc));
+                    } else {
+                        save!();
+                        acc = Value::bool(tri!(self.less_than(acc, a, false)).map(|b| !b).unwrap_or(false));
+                    }
+                }
+                Op::Gt => {
+                    let r = rd16(bc, pc);
+                    pc += 2;
+                    let a = *reg!(r);
+                    if a.is_smi() && acc.is_smi() {
+                        compared!(a.as_smi() > acc.as_smi());
+                    } else if self.is_number(a) && self.is_number(acc) {
+                        // 数どうしなら変換も副作用もない。NaN のときは false
+                        compared!(self.num(a) > self.num(acc));
+                    } else {
+                        save!();
+                        acc = Value::bool(tri!(self.less_than(acc, a, false)).unwrap_or(false));
+                    }
+                }
+                Op::Ge => {
+                    let r = rd16(bc, pc);
+                    pc += 2;
+                    let a = *reg!(r);
+                    if a.is_smi() && acc.is_smi() {
+                        compared!(a.as_smi() >= acc.as_smi());
+                    } else if self.is_number(a) && self.is_number(acc) {
+                        // 数どうしなら変換も副作用もない。NaN のときは false
+                        compared!(self.num(a) >= self.num(acc));
+                    } else {
+                        save!();
+                        acc = Value::bool(tri!(self.less_than(a, acc, true)).map(|b| !b).unwrap_or(false));
                     }
                 }
                 Op::InstanceOf => {
@@ -1657,13 +1706,14 @@ impl Vm {
                             return Err(e);
                         }
                     }
+                    // 呼んだ側のスタックは残っている（Value に Drop はない）
                     self.stack.truncate(fr.base as usize);
                     self.frames.pop();
                     if fr.boundary {
                         return Ok(Exit::Return(result));
                     }
-                    self.frames.last_mut().unwrap().acc = result;
                     reload!();
+                    acc = result;
                 }
                 Op::Throw => {
                     throw!(acc);
@@ -1713,17 +1763,11 @@ impl Vm {
                     if self.heap_is_object(callee) && self.obj_kind(callee) == ObjKind::Function {
                         let c = self.fixed(callee, 0);
                         tri!(self.ensure_compiled(c));
-                        let flags = self.code_flags(c);
+                        let flags = self.code(c).flags;
                         if flags & (bytecode::GENERATOR | bytecode::ASYNC | bytecode::CLASS_CTOR) == 0 {
-                            let mut buf = [Value::UNDEFINED; 8];
-                            let r = if n <= 8 {
-                                buf[..n].copy_from_slice(&self.stack[base + first..base + first + n]);
-                                self.push_frame(callee, c, this, &buf[..n], Value::UNDEFINED, false, false)
-                            } else {
-                                let args: Vec<Value> = self.stack[base + first..base + first + n].to_vec();
-                                self.push_frame(callee, c, this, &args, Value::UNDEFINED, false, false)
-                            };
-                            tri!(r);
+                            // 引数はスタックにあり、スタックは作り直さないので、写さずに渡せる
+                            let args = unsafe { core::slice::from_raw_parts(regs.add(first), n) };
+                            tri!(self.push_frame(callee, c, this, args, Value::UNDEFINED, false, false));
                             reload!();
                             continue;
                         }
@@ -2413,8 +2457,6 @@ impl Vm {
         }
 
         #[inline(always)]
-        fn continue_at(_pc: &mut usize) {}
-        #[inline(always)]
         fn reload_after_call(_f: &mut Frame, _vm: &mut Vm) {}
     }
 
@@ -2718,11 +2760,16 @@ impl Vm {
             return None;
         }
         let h = self.heap.r32(obj.off());
-        let c = unsafe { &*code };
-        let e = c.ic(ic);
+        let e = unsafe { &*code }.ic(ic);
         if e.shape != h || h & 1 == 0 {
             return None;
         }
+        self.ic_read(obj, e)
+    }
+
+    /// 形が一致した IC から値を読む
+    #[inline(always)]
+    fn ic_read(&self, obj: Value, e: &bytecode::Ic) -> Option<Value> {
         // HOLE はまだ作っていない関数の prototype。遅い道で作らせる
         match e.kind {
             0 => Some(self.heap.rv(obj.off() + e.off)).filter(|&v| v != Value::HOLE),
@@ -2732,12 +2779,14 @@ impl Vm {
             }
             2 => {
                 let holder = Value(e.holder);
-                if self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(&e) {
+                if self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(e) {
                     return None;
                 }
                 let v = self.holder_slot(holder, e.off);
                 if v == Value::HOLE { None } else { Some(v) }
             }
+            // 配列の length
+            7 => Some(self.fixed(obj, 0)),
             _ => None,
         }
     }
@@ -2773,7 +2822,7 @@ impl Vm {
             return None;
         }
         let holder = if e.holder == 0 { obj } else { Value(e.holder) };
-        if e.holder != 0 && (self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(&e)) {
+        if e.holder != 0 && (self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(e)) {
             return None;
         }
         let pair = self.holder_slot(holder, e.off);
@@ -2787,7 +2836,19 @@ impl Vm {
                 let what = if obj == Value::NULL { "null" } else { "undefined" };
                 return Err(self.type_error(&alloc::format!("Cannot read properties of {} (reading '{}')", what, k)));
             }
+            if self.is_string(obj) && key != self.atoms.length {
+                return self.get_string_method(obj, key, ic, code);
+            }
             return self.get_v(obj, key);
+        }
+        // いろいろな形が来る所は、形とキーで引く表から
+        let slot = Self::prop_slot(self.heap.r32(obj.off()), key);
+        let (k, e) = self.prop_cache[slot];
+        if k == key.0 && e.shape == self.heap.r32(obj.off()) {
+            if let Some(v) = self.ic_read(obj, &e) {
+                unsafe { &mut *code }.set_ic(ic, e);
+                return Ok(v);
+            }
         }
         if let Some(g) = self.ic_getter(obj, ic, code) {
             return if g == Value::UNDEFINED { Ok(Value::UNDEFINED) } else { self.call(g, obj, &[]) };
@@ -2811,12 +2872,52 @@ impl Vm {
         Ok(v)
     }
 
+    /// 文字列のメソッド。String.prototype 自身のデータだけを IC に覚える（shape と holder_shape は String.prototype の形）
+    fn get_string_method(&mut self, obj: Value, key: Value, ic: u32, code: *mut Code) -> R<Value> {
+        let proto = self.intr.string_proto;
+        let ps = self.shape_of(proto);
+        let e = unsafe { &*code }.ic(ic);
+        if e.kind == 8 && e.holder == proto.0 && e.holder_shape == ps.0 {
+            let v = self.holder_slot(proto, e.off);
+            if v != Value::HOLE {
+                return Ok(v);
+            }
+        }
+        let v = self.get_v(obj, key)?;
+        let ps = self.shape_of(proto);
+        if !key.is_smi() && !shape::is_dict(&self.heap, ps) && !unsafe { &*code }.ics.is_empty() {
+            if let Some((crate::object::Loc::Field(off), attrs)) = self.find_own(proto, key) {
+                if attrs & (shape::ACCESSOR | shape::NATIVE) == 0 {
+                    if let Some(rel) = self.ic_slot_off(proto, ps, off) {
+                        let e = bytecode::Ic { shape: ps.0, kind: 8, off: rel, holder: proto.0, holder_shape: ps.0, mid: 0 };
+                        unsafe { &mut *code }.set_ic(ic, e);
+                    }
+                }
+            }
+        }
+        Ok(v)
+    }
+
+    #[inline(always)]
+    fn prop_slot(shape: u32, key: Value) -> usize {
+        ((shape >> 3) ^ (key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16) as usize & (crate::vm::PROP_CACHE - 1)
+    }
+
+    fn learn_get(&mut self, key: Value, ic: u32, code: *mut Code, e: bytecode::Ic) {
+        unsafe { &mut *code }.set_ic(ic, e);
+        self.prop_cache[Self::prop_slot(e.shape, key)] = (key.0, e);
+    }
+
     /// 自身から 2 段上までのデータと getter を IC に覚える。
     fn learn_get_deep(&mut self, obj: Value, s: Value, key: Value, ic: u32, code: *mut Code) {
         let (mut holder, mut hs, mut mid) = (obj, s, 0u32);
         for depth in 0..3 {
             if let Some((loc, attrs)) = self.find_own(holder, key) {
                 if attrs & shape::NATIVE != 0 {
+                    if depth == 0 && key == self.atoms.length && self.obj_kind(obj) == ObjKind::Array {
+                        let e = bytecode::Ic { shape: s.0, kind: 7, off: 0, holder: 0, holder_shape: 0, mid: 0 };
+                        self.learn_get(key, ic, code, e);
+                    }
                     return;
                 }
                 let crate::object::Loc::Field(off) = loc else { return };
@@ -2826,7 +2927,7 @@ impl Vm {
                 if depth == 0 && !accessor {
                     let kind = if rel & IC_OUT == 0 { 0 } else { 1 };
                     let e = bytecode::Ic { shape: s.0, kind, off: rel & !IC_OUT, holder: 0, holder_shape: 0, mid: 0 };
-                    unsafe { &mut *code }.set_ic(ic, e);
+                    self.learn_get(key, ic, code, e);
                     return;
                 }
                 let e = bytecode::Ic {
@@ -2837,7 +2938,7 @@ impl Vm {
                     holder_shape: if depth == 0 { 0 } else { hs.0 },
                     mid,
                 };
-                unsafe { &mut *code }.set_ic(ic, e);
+                self.learn_get(key, ic, code, e);
                 return;
             }
             if depth == 2 {
@@ -3081,9 +3182,9 @@ impl Vm {
         Ok((it, next))
     }
 
-    /// 組み込みの配列の反復子なら、関数を呼ばずに進める。Some(None) は終わり
+    /// 組み込みの配列・文字列の反復子なら、関数を呼ばずに進める。Some(None) は終わり
     fn fast_iterator_step(&mut self, it: Value, next: Value) -> Option<Option<Value>> {
-        if next != self.intr.array_proto_values || !self.heap_is_object(it) || self.obj_kind(it) != ObjKind::Iterator {
+        if !crate::builtins::iterator::is_array_iter_next(self, next) {
             return None;
         }
         crate::builtins::iterator::array_iter_step(self, it)

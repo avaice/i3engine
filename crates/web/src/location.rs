@@ -215,6 +215,7 @@ fn loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 /// fragment(scroll): :target を今の URL に合わせ、scroll なら # が指すところへ動く
 fn fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    crate::geometry::indicate(vm);
     if vm.to_boolean(arg(args, 0)) {
         crate::geometry::scroll_to_fragment(vm, false);
     } else {

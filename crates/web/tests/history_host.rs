@@ -75,3 +75,24 @@ fn history() {
         "4",
     ]);
 }
+
+// 移動の行き先: 解析中は履歴で変えた URL に従い、その後は # の移動でだけ変わる
+#[test]
+fn indicated() {
+    let cap = Cap { out: Default::default(), steps: Default::default() };
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let mut page = web::Page::new(&mut vm, engine::parse(b"<body><p id=a></p><p id=b></p><p id=c></p>"), Box::new(cap));
+    web::Page::set_url(&mut vm, "https://a.test/#a");
+    let mut target = |vm: &mut i3engine_js::Vm, script: &str| {
+        vm.eval_script(script, "t").unwrap();
+        web::geometry::update_target(vm);
+        let node = web::geometry::target(vm);
+        node.and_then(|n| ["a", "b", "c"].into_iter().find(|id| page.doc.element_by_id(page.doc.root(), id) == Some(n)))
+    };
+    assert_eq!(target(&mut vm, ""), Some("a"));
+    assert_eq!(target(&mut vm, "history.replaceState(1, '', '#b')"), Some("b"));
+    web::events::fire_dom_content_loaded(&mut vm);
+    assert_eq!(target(&mut vm, "history.replaceState(1, '', '#c')"), Some("b"));
+    assert_eq!(target(&mut vm, "history.pushState(1, '', '/')"), Some("b"));
+    assert_eq!(target(&mut vm, "location.hash = 'c'"), Some("c"));
+}

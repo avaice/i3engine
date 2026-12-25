@@ -227,7 +227,17 @@ pub fn array_iter_step(vm: &mut Vm, it: Value) -> Option<Option<Value>> {
             }
         }
     }
-    iter_step(vm, it).ok()
+    // 文字列は JS のコードを呼ばずに進められる。ほかは next を呼ぶ
+    if target != Value::UNDEFINED && vm.fixed(it, 2).as_smi() == STRING { iter_step(vm, it).ok() } else { None }
+}
+
+/// 組み込みの配列・文字列の反復子の next か
+#[inline]
+pub fn is_array_iter_next(vm: &Vm, f: Value) -> bool {
+    vm.heap_is_object(f) && vm.obj_kind(f) == ObjKind::Native && {
+        let i = vm.native_index_of(f);
+        vm.natives[i].f as *const () as usize == array_iter_next as *const () as usize
+    }
 }
 
 /// %ArrayIteratorPrototype%.next が元のまま
@@ -237,10 +247,7 @@ pub fn array_iterator_next_pristine(vm: &mut Vm) -> bool {
     match vm.find_own(aip, nk) {
         Some((loc, attrs)) if attrs & shape::ACCESSOR == 0 => {
             let v = vm.read_loc(aip, nk, loc);
-            vm.obj_kind(v) == ObjKind::Native && {
-                let i = vm.native_index_of(v);
-                vm.natives[i].f as *const () as usize == array_iter_next as *const () as usize
-            }
+            is_array_iter_next(vm, v)
         }
         _ => false,
     }
