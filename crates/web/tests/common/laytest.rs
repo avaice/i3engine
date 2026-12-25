@@ -210,7 +210,7 @@ impl Lay {
 
     /// 枠線の太さ（上, 右, 下, 左。CSS px）
     fn borders(&self, node: NodeId) -> [f64; 4] {
-        self.style_of(node).map_or([0.0; 4], |s| s.border.width.map(|w| w as f64 / 64.0))
+        self.styles.as_ref().and_then(|s| s.used(node)).map_or([0.0; 4], |s| s.border.width.map(|w| w as f64 / 64.0))
     }
 
     /// 要素の箱（ビューポート基準）
@@ -268,6 +268,11 @@ impl Lay {
             positioned: position != "Static",
             fixed,
         })
+    }
+
+    pub fn css_zoom(&mut self, doc: &Document, node: NodeId) -> f64 {
+        self.refresh(doc);
+        self.styles.as_ref().map_or(1.0, |s| s.zoom(node) as f64 / 65536.0)
     }
 
     pub fn scroll_position(&mut self, doc: &Document, node: Option<NodeId>) -> (f64, f64) {

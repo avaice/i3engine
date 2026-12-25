@@ -495,7 +495,7 @@ impl Styles {
         if code == 0 || code >= 0x8000 {
             return None;
         }
-        let Style { text: t, boxs: x, size: s, border: b, flex: f, grid: g, motion: m } = st;
+        let Style { text: t, boxs: x, size: s, border: b, flex: f, grid: g, motion: m, zoom: _ } = st;
         let code = if t.direction == Direction::Rtl && sided(name) { mirror(code - 1).map_or(code, |p| p + 1) } else { code };
         let align = |a: Align, bit: u8| if f.safe & bit != 0 { format!("safe {}", a.name()) } else { a.name().into() };
         let gap = |l: Len| self.len_text(l);
@@ -595,6 +595,7 @@ impl Styles {
             P::ScrollbarWidth => kw(x.scrollbar_width),
             P::ContentVisibility => kw(x.content_visibility),
             P::Isolation => kw(x.isolation),
+            P::Zoom => fixed(x.zoom),
             P::MixBlendMode => kw(x.mix_blend_mode),
             P::ContainerName => self.names_text(x.container_name, "none").replace(", ", " "),
             P::ContainerType => ["normal", "inline-size", "", "size", "scroll-state", "inline-size scroll-state", "", "size scroll-state"][x.container_type as usize & 7].into(),

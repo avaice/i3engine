@@ -82,7 +82,7 @@ impl Layouter {
             if doc.kind(w.node) != NodeKind::Element {
                 continue;
             }
-            let Some(st) = styles.get(w.node) else { continue };
+            let Some(st) = styles.used(w.node) else { continue };
             order += 1;
             let b = st.boxs;
             let top = doc.top_layer(w.node).filter(|_| b.position != Position::Static);
@@ -180,7 +180,7 @@ fn stacks(doc: &Document, styles: &Styles, node: NodeId, st: Style) -> Option<i3
     let b = st.boxs;
     let alone = || b.opacity < ONE || Lay::holds_fixed(st) || b.isolation == engine::css::Isolation::Isolate || b.mix_blend_mode != engine::css::Blend::Normal || st.border.clip_path != 0 || st.border.mask_image != 0;
     let item = || {
-        let parent = doc.flat_parent(node).and_then(|p| styles.get(p));
+        let parent = doc.flat_parent(node).and_then(|p| styles.used(p));
         parent.is_some_and(|p| matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid))
     };
     match (b.position, b.z_index.map(|z| z.min(TOP - 1))) {

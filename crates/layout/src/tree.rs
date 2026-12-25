@@ -223,11 +223,15 @@ impl<'a> TreeStyles<'a> {
     #[inline]
     pub fn get(&self, n: NodeId) -> Option<Style<'a>> {
         if !is_generated(n) {
-            return self.0.get(n);
+            return self.0.used(n);
         }
         let (host, which, item) = parts(n);
-        let st = self.0.pseudo(host, which)?;
+        let st = self.0.used_pseudo(host, which)?;
         Some(if item == 0 { st } else { self.0.anonymous(st) })
+    }
+
+    pub fn zoom(&self, n: NodeId) -> i32 {
+        self.0.zoom(NodeId::from_index(host_of(n.index() as u32) as usize))
     }
 
     pub fn string(&self, id: u32) -> &'a str {
@@ -235,7 +239,7 @@ impl<'a> TreeStyles<'a> {
     }
 
     pub fn pseudo(&self, n: NodeId, which: Pseudo) -> Option<Style<'a>> {
-        if is_generated(n) { None } else { self.0.pseudo(n, which) }
+        if is_generated(n) { None } else { self.0.used_pseudo(n, which) }
     }
 }
 

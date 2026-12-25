@@ -76,7 +76,7 @@ fn set_containers(layouter: &Layouter, doc: &Document, styles: &mut Styles, view
     let nodes = styles.containers(doc);
     let sizes: Vec<_> = {
         let r = Resolver { layouter, doc, styles, viewport };
-        let size = |&node: &NodeId| r.inner(node, styles.get(node)?, true).map(|[_, _, w, h]| (node, w, h));
+        let size = |&node: &NodeId| r.inner(node, styles.used(node)?, true).map(|[_, _, w, h]| (node, w, h));
         nodes.iter().filter_map(size).collect()
     };
     styles.set_containers(&sizes)
@@ -116,7 +116,7 @@ impl Resolver<'_> {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
             if self.doc.kind(a) == NodeKind::Element
-                && let Some(r) = self.styles.get(a).and_then(|s| self.inner(a, s, true))
+                && let Some(r) = self.styles.used(a).and_then(|s| self.inner(a, s, true))
             {
                 return r;
             }
@@ -129,7 +129,7 @@ impl Resolver<'_> {
     fn containing(&self, node: NodeId, fixed: bool) -> [i32; 4] {
         let mut at = self.doc.flat_parent(node);
         while let Some(a) = at {
-            if let Some(s) = self.styles.get(a)
+            if let Some(s) = self.styles.used(a)
                 && (s.border.transform != 0 || !fixed && s.boxs.position != Position::Static)
                 && let Some(r) = self.inner(a, s, false)
             {
@@ -190,8 +190,12 @@ impl Resolver<'_> {
         out
     }
 
-    fn used(&self, node: NodeId, st: Style<'_>, name: &str) -> Option<String> {
-        let px = |v: i32| Some(serialize::px(v));
+    fn used(&self, node: NodeId, name: &str) -> Option<String> {
+        let st = self.styles.used(node)?;
+        // zoom で伸ばす前の長さで返す
+        let zoom = self.styles.zoom(node);
+        let plain = |v: i32| if zoom == engine::css::ONE { v } else { ((v as i64) * engine::css::ONE as i64 / zoom as i64) as i32 };
+        let px = |v: i32| Some(serialize::px(plain(v)));
         let side = || ["top", "right", "bottom", "left"].iter().position(|s| name.ends_with(s));
         let rect = self.rect(node);
         match name {
@@ -209,7 +213,7 @@ impl Resolver<'_> {
             "grid-template-columns" | "grid-template-rows" if matches!(st.boxs.display, Display::Grid | Display::InlineGrid) => {
                 let (axis, id) = if name.ends_with('s') && name.contains("col") { (0, st.grid.template_columns) } else { (1, st.grid.template_rows) };
                 let sizes = &self.layouter.grids.get(&(node.index() as u32))?[axis];
-                (!sizes.is_empty()).then(|| self.tracks(id, sizes))
+                (!sizes.is_empty()).then(|| self.tracks(id, &sizes.iter().map(|&v| plain(v)).collect::<Vec<_>>()))
             }
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
                 let r = rect?;
@@ -257,8 +261,8 @@ impl Resolver<'_> {
                 let r = rect?;
                 let at = if name == "transform-origin" { st.border.transform_origin } else { st.border.perspective_origin };
                 let [x, y] = [0, 1].map(|i| self.styles.resolve(at[i], r[2 + i]).unwrap_or(r[2 + i] / 2));
-                let z = if name == "transform-origin" && st.border.origin_z != 0 { format!(" {}", serialize::px(st.border.origin_z)) } else { String::new() };
-                Some(format!("{} {}{z}", serialize::px(x), serialize::px(y)))
+                let z = if name == "transform-origin" && st.border.origin_z != 0 { format!(" {}", serialize::px(plain(st.border.origin_z))) } else { String::new() };
+                Some(format!("{} {}{z}", serialize::px(plain(x)), serialize::px(plain(y))))
             }
             _ => None,
         }
@@ -271,7 +275,8 @@ impl Resolver<'_> {
         if list.is_empty() {
             return "none".into();
         }
-        let size = self.rect(node).unwrap_or_default();
+        let zoom = self.styles.zoom(node) as i64;
+        let size = self.rect(node).unwrap_or_default().map(|v| (v as i64 * engine::css::ONE as i64 / zoom) as i32);
         let at = |l: Len, base: i32| self.styles.resolve(l, base).unwrap_or(0) as f32 / 64.0;
         let mut m = crate::xform::I4;
         for f in list {
@@ -322,7 +327,7 @@ pub fn computed_style(
     }
     let r = Resolver { layouter, doc, styles, viewport };
     if which.is_none()
-        && let Some(v) = r.used(node, st, name)
+        && let Some(v) = r.used(node, name)
     {
         return v;
     }

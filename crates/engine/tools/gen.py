@@ -148,7 +148,7 @@ quotes tab-size text-shadow list-style-image pointer-events -webkit-text-fill-co
 """.split()] + [(n, False) for n in """
 display stop-color stop-opacity position float clear box-sizing overflow-x overflow-y z-index opacity vertical-align
 text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness table-layout text-overflow content
-aspect-ratio counter-reset counter-increment counter-set user-select scrollbar-width contain container-type container-name isolation mix-blend-mode appearance max-lines continue -webkit-box-orient content-visibility
+aspect-ratio counter-reset counter-increment counter-set user-select scrollbar-width contain container-type container-name isolation mix-blend-mode appearance max-lines continue -webkit-box-orient content-visibility zoom
 width height min-width min-height max-width max-height
 margin-top margin-right margin-bottom margin-left
 padding-top padding-right padding-bottom padding-left

@@ -22,6 +22,7 @@ pub(crate) mod syntax;
 pub(crate) mod token;
 mod ua;
 pub(crate) mod value;
+mod zoom;
 
 pub use color::Interpolation;
 pub use cascade::{Cascade, DimsFn, Dims, FontQuery, MotionEvent, MotionEventKind, Scroller, Span, States, Stats, Style, Styles, Timeline, Update};

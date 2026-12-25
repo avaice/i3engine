@@ -1752,3 +1752,13 @@ fn ruby_text_goes_above_its_base() {
     let dl = lay("<ruby>漢字漢<rt>かん</rt></ruby>", css);
     assert_eq!((text(&dl, "か").0, text(&dl, "ん").0), (8, 32));
 }
+
+#[test]
+fn zoom_scales_lengths_but_not_viewport_percentages() {
+    let css = "body { margin: 0 } div { height: 10px } #a { zoom: 2; width: 30px; background: red } #b { zoom: 50%; width: 40px; background: blue } #c { width: 50%; background: lime }";
+    let dl = lay("<div id=a><div id=b></div></div><div style='zoom: 3'><div id=c></div></div>", css);
+    let size = |c: u32| rects(&dl, c).first().map(|r| (r.w, r.h));
+    assert_eq!(size(0xFFFF_0000), Some((60, 20)));
+    assert_eq!(size(0xFF00_00FF), Some((40, 10)));
+    assert_eq!(size(0xFF00_FF00).map(|s| s.1), Some(30));
+}

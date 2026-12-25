@@ -56,7 +56,7 @@ impl<'a> Lay<'a> {
         let (start, mut len) = (self.out.text.len() as u32, 0);
         let mut even = false;
         if let Some(parts) = self.clip_parts(st) {
-            let (d, e) = self.clip_text(parts, b, (rect.x as f32, rect.y as f32));
+            let (d, e) = self.clip_text(st, parts, b, (rect.x as f32, rect.y as f32));
             even = e;
             // 空の形は、全部を切り抜く
             self.out.text.push_str(if d.is_empty() { "Z" } else { &d });
@@ -84,7 +84,7 @@ impl<'a> Lay<'a> {
                     } else if let Image::Gradient(id) = layer.image {
                         s.gradient_layer(id, layer, area, clip, st.text.color);
                     } else {
-                        s.image_layer(layer, area, clip, None, false);
+                        s.image_layer(layer, area, clip, None, st);
                     }
                 });
                 let len = (self.out.entries.len() - mark - 1) as u32;
@@ -117,7 +117,7 @@ impl<'a> Lay<'a> {
     }
 
     /// 形を SVG のパスにする。座標は from から（画素）。(パス, 偶奇規則か)
-    fn clip_text(&self, parts: &[ClipPart], b: &BgBoxes, from: (f32, f32)) -> (String, bool) {
+    fn clip_text(&self, st: Style<'a>, parts: &[ClipPart], b: &BgBoxes, from: (f32, f32)) -> (String, bool) {
         let area = match parts.first() {
             Some(&ClipPart::Box(a)) => a,
             _ => BoxArea::BorderBox,
@@ -191,7 +191,7 @@ impl<'a> Lay<'a> {
             }
             Some(&ClipPart::Path(even, d)) => {
                 // 倍率と位置は、パスの前に書いて描く側に渡す
-                (format!("*{} {x0:.2} {y0:.2}*{}", self.scale as f32 / 64.0, self.styles.string(d)), even)
+                (format!("*{} {x0:.2} {y0:.2}*{}", self.one(st) as f32 / 64.0, self.styles.string(d)), even)
             }
             _ => (String::new(), false),
         }

@@ -1627,7 +1627,7 @@ impl<'a> Lay<'a> {
         (self.cur_link, self.cur_deco) = prev;
         let base = y + (line.lh - line.asc - line.desc) / 2 + line.asc;
         let fs = t.size;
-        let one = self.scale;
+        let one = self.one(st);
         if let Some(engine::css::Image::Url(id)) = image {
             let src = self.styles.string(id).trim();
             let dim = |v: Option<u32>| v.map(|v| v.min((LIM / one) as u32) as i32 * one);

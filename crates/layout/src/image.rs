@@ -183,7 +183,7 @@ impl<'a> Lay<'a> {
                     if let Image::Gradient(id) = layer.image {
                         self.gradient_layer(id, layer, area, clip, st.text.color);
                     } else {
-                        self.image_layer(layer, area, clip, None, pixelated(st));
+                        self.image_layer(layer, area, clip, None, st);
                     }
                     continue;
                 }
@@ -191,7 +191,7 @@ impl<'a> Lay<'a> {
                     if let Image::Gradient(id) = layer.image {
                         s.gradient_layer(id, layer, area, clip, st.text.color);
                     } else {
-                        s.image_layer(layer, area, clip, None, pixelated(st));
+                        s.image_layer(layer, area, clip, None, st);
                     }
                 });
             }
@@ -209,7 +209,7 @@ impl<'a> Lay<'a> {
         // url の層のうち、いちばん手前のものだけを使う
         let layer = (0..n).filter_map(|i| styles.mask_layer(st.border, i)).find(|l| matches!(l.image, Image::Url(_)));
         if let Some(layer) = layer {
-            self.image_layer(layer, r, r, Some(color), false);
+            self.image_layer(layer, r, r, Some(color), st);
         }
     }
 
@@ -322,14 +322,14 @@ impl<'a> Lay<'a> {
     }
 
     // 1 層を並べる。mask があれば Item::Mask、なければ Item::Image
-    pub(crate) fn image_layer(&mut self, layer: ImageLayer, area: [i32; 4], clip: [i32; 4], mask: Option<u32>, pixelated: bool) {
+    pub(crate) fn image_layer(&mut self, layer: ImageLayer, area: [i32; 4], clip: [i32; 4], mask: Option<u32>, st: Style<'a>) {
         let Image::Url(id) = layer.image else { return };
         let src = self.styles.string(id).trim();
         if src.is_empty() {
             return;
         }
         let image = self.image_id(src);
-        let unit = self.scale;
+        let unit = self.one(st);
         let lim = (LIM / unit) as u32;
         let intr = self.m.image_intrinsic(src).map(|i| {
             let dim = |v: Option<u32>| v.map(|v| v.min(lim) as i32 * unit).filter(|&v| v > 0);
@@ -412,7 +412,7 @@ impl<'a> Lay<'a> {
                 let rect = Self::px_rect((sx + i * stx) as i32, (sy + j * sty) as i32, w, h);
                 let item = match mask {
                     Some(color) => Item::Mask { rect, image, color },
-                    None => Item::Image { rect, image, pixelated },
+                    None => Item::Image { rect, image, pixelated: pixelated(st) },
                 };
                 self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item });
             }
