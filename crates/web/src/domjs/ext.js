@@ -556,6 +556,7 @@ class StaticRange extends AbstractRange {
 function sr(sn, so, en, eo) { const o = Object.create(StaticRange.prototype); def(o, kG, { sn, so, en, eo }); return o; }
 tag(StaticRange, 'StaticRange');
 defG('StaticRange', StaticRange);
+const elementRect = Element.prototype.getBoundingClientRect; // ページが要素に置いた関数は使わない
 class Range extends AbstractRange {
   constructor() {
     const o = Object.create(new.target.prototype);
@@ -675,7 +676,7 @@ class Range extends AbstractRange {
   getBoundingClientRect() {
     let n = this.commonAncestorContainer;
     if (n.nodeType !== ELEMENT) n = n.parentElement || document.documentElement;
-    return n ? n.getBoundingClientRect() : new DOMRect();
+    return n ? elementRect.call(n) : new DOMRect();
   }
   getClientRects() { return new DOMRectList(tok, [this.getBoundingClientRect()]); }
 }
@@ -958,7 +959,7 @@ getters(D, {
 });
 Object.defineProperty(D, 'designMode', { get() { return 'off'; }, set(v) {}, enumerable: true, configurable: true });
 
-for (const [k, v] of [['execCommand', false], ['queryCommandSupported', false], ['queryCommandEnabled', false], ['queryCommandState', false], ['queryCommandIndeterminate', false], ['queryCommandValue', '']]) {
+for (const [k, v] of [['queryCommandState', false], ['queryCommandIndeterminate', false], ['queryCommandValue', '']]) {
   def(D, k, function () { return v; });
 }
 
@@ -1578,8 +1579,11 @@ const dState = d => {
   if (!s) dlg.set(d, s = { modal: false, returnValue: '', closeValue: null });
   return s;
 };
-const trusted = e => { N.markTrusted(e); return e; };
-const fireToggle = (d, type, cancelable, oldState, newState, source = null) => d.dispatchEvent(trusted(new ToggleEvent(type, { cancelable, oldState, newState, source })));
+const fireToggle = (d, type, cancelable, oldState, newState, source = null) => {
+  const e = N.event(ToggleEvent.prototype, type, false, cancelable);
+  def(e, kTE, { oldState, newState, source });
+  return N.fire(d, e);
+};
 let hideForDialog;
 // toggle イベントのタスク。出る前にまた変わったら 1 つにまとめ、oldState は最初の変化の前のもの
 const dialogTasks = new WeakMap(), popoverTasks = new WeakMap();
@@ -1632,7 +1636,7 @@ function closeDialog(d, result, source = null) {
   N.dialogClosed(d);
   if (result !== null) st.returnValue = result;
   st.closeValue = null;
-  setTimeout(() => d.dispatchEvent(trusted(new Event('close'))), 0);
+  setTimeout(() => N.fire(d, N.event('Event', 'close', false, false)), 0);
 }
 def(Dialog, 'close', function close() {
   dState(this);
@@ -1654,7 +1658,7 @@ const dialogCloseRequest = d => {
   const by = (d.getAttribute('closedby') || '').toLowerCase();
   if (by === 'none') return;
   st.closeValue = null;
-  if (!d.dispatchEvent(trusted(new Event('cancel', { cancelable: true })))) return;
+  if (!N.fire(d, N.event('Event', 'cancel', false, true))) return;
   if (d.hasAttribute('open')) closeDialog(d, null);
 };
 

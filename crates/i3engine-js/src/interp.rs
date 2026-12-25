@@ -84,6 +84,8 @@ pub enum Exit {
 /// IC の off: props の番号であることの印
 const IC_OUT: u32 = 1 << 31;
 const MAX_FRAMES: usize = 10000;
+/// run が入れ子になって使ってよいスタックのバイト数。Kingy のアプリのスタックは 1MB
+const MAX_NATIVE_STACK: usize = 768 << 10;
 
 #[inline(always)]
 fn rd16(b: *const u8, at: usize) -> u16 {
@@ -509,7 +511,7 @@ impl Vm {
         if self.aborting {
             return Err(Value::HOLE);
         }
-        if self.frames.len() >= MAX_FRAMES {
+        if self.frames.len() >= MAX_FRAMES || boundary && self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
         let c = self.code_mut(code);
@@ -692,7 +694,7 @@ impl Vm {
         let ctx_depth = meta(self, 6).as_smi() as u16;
         let argc = meta(self, 7).as_smi() as u32;
         let n = self.array_len(saved) - SAVED_META;
-        if self.frames.len() >= MAX_FRAMES {
+        if self.frames.len() >= MAX_FRAMES || self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
         let base = self.stack.len();

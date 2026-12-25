@@ -314,6 +314,13 @@ impl Vm {
         }
     }
 
+    /// 底からここまでに使っているスタックのバイト数
+    #[inline(always)]
+    pub(crate) fn stack_used(&self) -> usize {
+        let marker = 0u8;
+        self.stack_base.saturating_sub(&marker as *const u8 as usize)
+    }
+
     // ---- 確保 ----
 
     pub fn alloc(&mut self, size: usize, head: u32) -> Value {

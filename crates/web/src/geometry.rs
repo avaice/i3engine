@@ -632,7 +632,7 @@ fn flat_parent(vm: &Vm, n: NodeId) -> Option<NodeId> {
 }
 
 /// 箱をスクロールコンテナ 1 つに合わせる。(横の揃え, 縦の揃え) は (inline, block) をスクロールコンテナの書字方向で物理軸に直したもの
-fn align_in(vm: &mut Vm, scroller: Option<NodeId>, el: NodeId, block: u8, inline: u8, smooth: bool) {
+fn align_in(vm: &mut Vm, scroller: Option<NodeId>, el: NodeId, block: u8, inline: u8, smooth: bool, ahead: &mut (f64, f64)) {
     let Some(mut t) = layout(vm, el) else { return };
     if scroller.is_none() {
         [t.x, t.y, t.width, t.height] = t.seen([t.x, t.y, t.width, t.height]);
@@ -666,14 +666,15 @@ fn align_in(vm: &mut Vm, scroller: Option<NodeId>, el: NodeId, block: u8, inline
         let inline_flip = rtl != (wm == "sideways-lr");
         (block, inline, block_flip, inline_flip)
     };
-    let dx = delta(t.x - ox, t.width, vw, x_how, x_flip);
-    let dy = delta(t.y - oy, t.height, vh, y_how, y_flip);
-    scroll_el_or_window(vm, scroller, sx + dx, sy + dy, smooth);
+    let dx = delta(t.x - ahead.0 - ox, t.width, vw, x_how, x_flip);
+    let dy = delta(t.y - ahead.1 - oy, t.height, vh, y_how, y_flip);
+    let by = scroll_el_or_window(vm, scroller, sx + dx, sy + dy, smooth);
+    *ahead = (ahead.0 + by.0, ahead.1 + by.1);
 }
 
-fn scroll_el_or_window(vm: &Vm, scroller: Option<NodeId>, x: f64, y: f64, smooth: bool) {
+fn scroll_el_or_window(vm: &Vm, scroller: Option<NodeId>, x: f64, y: f64, smooth: bool) -> (f64, f64) {
     let p = page(vm);
-    p.embedder.scroll_to(&p.doc, scroller, x, y, smooth);
+    p.embedder.scroll_to(&p.doc, scroller, x, y, smooth)
 }
 
 /// scrollIntoView(arg): 祖先のスクロールコンテナを内側から順に、最後にウィンドウをスクロールする
@@ -703,6 +704,8 @@ fn align_all(vm: &mut Vm, el: NodeId, block: u8, inline: u8, smooth: bool) {
     if layout(vm, el).is_none() {
         return;
     }
+    // 内側の箱が、これから動く量
+    let mut ahead = (0.0, 0.0);
     let mut cur = flat_parent(vm, el);
     while let Some(n) = cur {
         cur = flat_parent(vm, n);
@@ -711,10 +714,10 @@ fn align_all(vm: &mut Vm, el: NodeId, block: u8, inline: u8, smooth: bool) {
         }
         let scrolls = |v: &str| matches!(v, "hidden" | "scroll" | "auto");
         if scrolls(&style_of(vm, n, "overflow-x")) || scrolls(&style_of(vm, n, "overflow-y")) {
-            align_in(vm, Some(n), el, block, inline, smooth);
+            align_in(vm, Some(n), el, block, inline, smooth, &mut ahead);
         }
     }
-    align_in(vm, None, el, block, inline, smooth);
+    align_in(vm, None, el, block, inline, smooth, &mut ahead);
 }
 
 /// 移動の行き先の # が指すところ
@@ -777,7 +780,7 @@ pub fn scroll_to_fragment(vm: &mut Vm, again: bool) -> bool {
         Indicated::Element(el) => {
             page(vm).target = Some(el);
             if again {
-                align_in(vm, None, el, 0, 3, false);
+                align_in(vm, None, el, 0, 3, false, &mut (0.0, 0.0));
                 return true;
             }
             align_all(vm, el, 0, 3, false);

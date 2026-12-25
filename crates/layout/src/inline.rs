@@ -276,11 +276,13 @@ pub(crate) struct Flow {
     pub mixed: bool,
     /// text-align の代わりに使う寄せ方（ルビ）
     pub align: Option<TextAlign>,
+    /// ブロックの箱がある（高さがなくても）
+    pub blocks: bool,
 }
 
 impl Flow {
     pub fn new(x: i32, w: i32, y: i32, collapse_top: bool) -> Flow {
-        Flow { x, w, y, pending: Margin::ZERO, esc_top: Margin::ZERO, at_top: true, collapse_top, last_base: UNSET, first_base: UNSET, cb_h: UNSET, inset: 0, lines: 0, over: false, mixed: false, align: None }
+        Flow { x, w, y, pending: Margin::ZERO, esc_top: Margin::ZERO, at_top: true, collapse_top, last_base: UNSET, first_base: UNSET, cb_h: UNSET, inset: 0, lines: 0, over: false, mixed: false, align: None, blocks: false }
     }
 }
 
@@ -354,6 +356,10 @@ impl<'a> Lay<'a> {
             };
         }
         self.break_line(&mut ln, fl);
+        // 編集できる要素は、空でもカーソルを置く 1 行を持つ（どのブラウザも同じ）
+        if whole && fl.lines == 0 && !fl.mixed && !fl.blocks && self.editing_host(parent) {
+            self.newline(&mut ln, fl);
+        }
         self.lines.push(ln);
         if self.inline_cbs.len() > cb_mark {
             self.inline_cb_flush(cb_mark, fl.x, fl.y);
@@ -361,6 +367,13 @@ impl<'a> Lay<'a> {
         if let (Some(b), Some(prev)) = (self.brk.as_deref_mut(), brk_blk) {
             b.blk = prev;
         }
+    }
+
+    /// contenteditable で編集できるようになった、いちばん外側の要素か
+    fn editing_host(&self, node: NodeId) -> bool {
+        let edits = |n: NodeId| self.doc.attr(n, names::CONTENTEDITABLE).filter(|v| ["", "true", "plaintext-only", "false"].iter().any(|k| v.eq_ignore_ascii_case(k))).map(|v| !v.eq_ignore_ascii_case("false"));
+        let outer = || core::iter::successors(self.doc.parent(node), |&n| self.doc.parent(n)).filter(|&n| self.doc.kind(n) == NodeKind::Element).find_map(edits);
+        edits(node) == Some(true) && outer() != Some(true)
     }
 
     /// text-wrap: balance。行の数を変えずに、折り返す幅をできるだけ縮めて並べる
@@ -840,6 +853,7 @@ impl<'a> Lay<'a> {
             self.release(s);
         }
         fl.mixed |= out.h != 0;
+        fl.blocks = true;
         // 行内の要素の中のブロックは、その要素の箱にもなる
         for e in ln.istack.iter().filter(|e| e.deco != NONE) {
             self.link_rects.push((INLINE | e.node.index() as u32, Self::exact_rect(out.x, out.y, out.w, out.h)));

@@ -21,7 +21,11 @@ const SOURCE: &str = concat!(
     "\nconst forms = (function() {\n",
     include_str!("domjs/forms.js"),
     "\n})();\n",
-    "return { outputReset, selGet, selSet, rect: (x, y, w, h) => new DOMRect(x, y, w, h), rectList: (a) => new DOMRectList(tok, a), submitForm: forms.submitForm, cloneSteps: forms.cloneSteps, lateInstall: forms.lateInstall, restoreChecked: forms.restoreChecked, dialogCloseRequest, detailsToggled, ...pop };\n})"
+    "\nconst editing = (function() {\n",
+    include_str!("domjs/clipboard.js"),
+    include_str!("domjs/edit.js"),
+    "\n})();\n",
+    "return { ...editing, outputReset, selGet, selSet, rect: (x, y, w, h) => new DOMRect(x, y, w, h), rectList: (a) => new DOMRectList(tok, a), submitForm: forms.submitForm, cloneSteps: forms.cloneSteps, lateInstall: forms.lateInstall, restoreChecked: forms.restoreChecked, dialogCloseRequest, detailsToggled, ...pop };\n})"
 );
 const XPATH: &str = concat!("(function(N){'use strict';\n", include_str!("domjs/xpath.js"), "\n})");
 const CSSOM: &str = concat!("(function(N){'use strict';\n", include_str!("domjs/cssom.js"), "\n})");
@@ -512,7 +516,8 @@ pub(crate) fn init(vm: &mut Vm) {
     crate::mutation::register_range_hook(vm, n);
     i3engine_js::builtins::method(vm, n, "checkInsert", 3, crate::dom::check_insert);
     i3engine_js::builtins::method(vm, n, "pointerCapture", 1, crate::dialog::capture);
-    i3engine_js::builtins::method(vm, n, "markTrusted", 1, crate::events::mark_trusted);
+    i3engine_js::builtins::method(vm, n, "event", 5, crate::events::make_event);
+    i3engine_js::builtins::method(vm, n, "fire", 2, crate::events::fire_made);
     i3engine_js::builtins::method(vm, n, "dialogOpened", 2, crate::dialog::opened);
     i3engine_js::builtins::method(vm, n, "dialogClosed", 1, crate::dialog::closed);
     i3engine_js::builtins::method(vm, n, "topLayer", 2, crate::dialog::top_layer);
@@ -520,6 +525,7 @@ pub(crate) fn init(vm: &mut Vm) {
     i3engine_js::builtins::method(vm, n, "focusedNode", 0, crate::dialog::focused_node);
     i3engine_js::builtins::method(vm, n, "flatParent", 1, crate::dialog::flat_parent);
     i3engine_js::builtins::method(vm, n, "fireSimple", 2, fire_simple);
+    i3engine_js::builtins::method(vm, n, "clipboardWrite", 1, crate::editing::clipboard_write);
     i3engine_js::builtins::method(vm, n, "dirty", 1, user_dirty);
     i3engine_js::builtins::method(vm, n, "clearDirty", 1, clear_dirty);
     i3engine_js::builtins::method(vm, n, "userValue", 1, user_value);
@@ -557,7 +563,9 @@ pub(crate) fn init(vm: &mut Vm) {
             page(vm).dialog.details_toggled = toggled;
             let calls = ["buttonActivated", "popoverPointer", "popoverCloseRequest", "popoverAttr", "topRemoved", "dialogSubmitted"].map(|n| fetch(vm, n));
             page(vm).dialog.calls = calls;
+            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText", "copy", "paste"].map(|n| fetch(vm, n));
             let st = &mut page(vm).elems;
+            st.edits = edits;
             st.sel_get = sel_get;
             st.sel_set = sel_set;
             st.make_rect = rect;
