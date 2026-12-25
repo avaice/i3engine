@@ -649,3 +649,15 @@ fn stylesheet_changes_match_full_layout() {
         }
     }
 }
+
+// 無名の項目からはみ出した行も、動かした後の場所でページの高さに数える
+#[test]
+fn overflowing_text_in_grid() {
+    let d = engine::parse("<!doctype html><section><p></p>text text text text text text text text text text text text</section>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { margin: 0 } section { display: grid; height: 10px; width: 90px; opacity: 0 } p { height: 100px; margin: 0 }", Origin::Author, None);
+    let styles = sheets.compute(&d, &Env { width: 400, height: 300, ..Env::default() }, &States::default());
+    let mut lay = Layouter::new();
+    let height = lay.layout(&d, &styles, VP, &mut Fixed).height;
+    assert!(height > 130, "{height}");
+}

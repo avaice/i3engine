@@ -714,11 +714,12 @@ impl<'a> Lay<'a> {
         let start_snap = self.snapshot();
         let mut cur = y;
         let mut ly_nat = Vec::with_capacity(nl);
+        let mut partly = false;
         for &(a, b) in &lines {
             let ly = snap(cur);
             ly_nat.push(ly);
             if !known {
-                self.row_line(node, st, &mut items[a..b], x, w, ly, basis, None);
+                partly |= self.row_measure(node, st, &mut items[a..b], x, w, ly, basis);
             }
             let lc = Self::line_cross(st, &items[a..b]);
             cur = cl(ly + cl(lc) + gap_cross);
@@ -785,6 +786,12 @@ impl<'a> Lay<'a> {
             for (k, &(a, b)) in lines.iter().enumerate() {
                 self.row_line(node, st, &mut items[a..b], x, w, ly_fin[k], basis, redo.then_some(lcs[k]));
             }
+        } else if partly {
+            // 測っただけで済むなら、そのとおりに並べる
+            self.rewind(&start_snap);
+            for (k, &(a, b)) in lines.iter().enumerate() {
+                self.row_line(node, st, &mut items[a..b], x, w, ly_nat[k], basis, None);
+            }
         }
         self.release(start_snap);
         let mut baseline = UNSET;
@@ -819,25 +826,51 @@ impl<'a> Lay<'a> {
         true
     }
 
+    /// 行の頭 ly に並べて、子の本来の高さを測る。中身の変わっていない子は、並べずに前回測った高さを使う（あれば true）
+    #[allow(clippy::too_many_arguments)]
+    fn row_measure(&mut self, node: NodeId, st: Style<'a>, line: &mut [FItem<'a>], x: i32, w: i32, ly: i32, height: Option<i32>) -> bool {
+        let mut partly = false;
+        for it in line.iter_mut() {
+            let key = it.el.then(|| self.row_input(st, it, x, w, ly, height, None)).and_then(|(cx, opt)| self.box_key(it.node, it.st, &cx, &opt));
+            if let Some(kept) = self.kept(it.node, 0, key, ly) {
+                partly = true;
+                (it.nat, it.asc) = kept;
+                self.naturals.insert(Self::row_key(it, w, height), kept);
+                continue;
+            }
+            let pct = self.pct_miss.replace(false);
+            self.row_line(node, st, core::slice::from_mut(it), x, w, ly, height, None);
+            self.keep(it.node, 0, key, ly, (it.nat, it.asc), pct);
+        }
+        partly
+    }
+
+    // 子を行に並べるときの入力
+    #[allow(clippy::too_many_arguments)]
+    fn row_input(&self, st: Style<'a>, it: &FItem<'a>, x: i32, w: i32, ly: i32, height: Option<i32>, lc: Option<i32>) -> (Ctx, BoxOpt) {
+        let auto_ml = it.m0 - self.len(it.st.size.margin[3], w).unwrap_or(0);
+        let cx = Ctx { x: x + it.pos + auto_ml, w, y: ly, pending: Margin::ZERO, top_escape: false, h: height.unwrap_or(UNSET) };
+        let mut opt = BoxOpt::fixed(it.main);
+        let stretch = Self::align_of(st, it.st, true) == Align::Stretch && !it.cauto0 && !it.cauto1;
+        // 縦横比のある子は、行の高さが決まっていれば、それに伸ばす（比より優先）
+        let target = lc.or(height.filter(|_| st.flex.wrap == FlexWrap::Nowrap && it.st.boxs.aspect_ratio.ratio.is_some()));
+        if let (true, Some(l)) = (stretch, target) {
+            if it.st.size.height == Len::Auto {
+                opt.force_h = (l - it.c0 - it.c1).max(0);
+            }
+        }
+        (cx, opt)
+    }
+
     /// 行の頭 ly に、子を主軸の位置 pos で並べる。lc があれば、伸ばす子の高さを指定する
     #[allow(clippy::too_many_arguments)]
     fn row_line(&mut self, node: NodeId, st: Style<'a>, line: &mut [FItem<'a>], x: i32, w: i32, ly: i32, height: Option<i32>, lc: Option<i32>) {
         for it in line.iter_mut() {
             let out = if it.el {
-                let auto_ml = it.m0 - self.len(it.st.size.margin[3], w).unwrap_or(0);
-                let cx = Ctx { x: x + it.pos + auto_ml, w, y: ly, pending: Margin::ZERO, top_escape: false, h: height.unwrap_or(UNSET) };
-                let mut opt = BoxOpt::fixed(it.main);
-                let stretch = Self::align_of(st, it.st, true) == Align::Stretch && !it.cauto0 && !it.cauto1;
-                // 縦横比のある子は、行の高さが決まっていれば、それに伸ばす（比より優先）
-                let target = lc.or(height.filter(|_| st.flex.wrap == FlexWrap::Nowrap && it.st.boxs.aspect_ratio.ratio.is_some()));
-                if let (true, Some(l)) = (stretch, target) {
-                    if it.st.size.height == Len::Auto {
-                        opt.force_h = (l - it.c0 - it.c1).max(0);
-                    }
-                }
-                self.layout_box(it.node, it.st, &cx, &opt)
+                let (cx, opt) = self.row_input(st, it, x, w, ly, height, lc);
+                self.item_box(|s| s.layout_box(it.node, it.st, &cx, &opt))
             } else {
-                self.anon_box(node, it.node, it.st, x + it.pos, ly, it.main)
+                self.item_box(|s| s.anon_box(node, it.node, it.st, x + it.pos, ly, it.main))
             };
             let to = self.mark();
             it.nat = out.y - ly + out.h + out.mb.value();
@@ -902,6 +935,7 @@ impl<'a> Lay<'a> {
             if d != 0 {
                 self.shift(out.from, to, 0, d);
             }
+            self.settle_lines(&out, 0, d);
             it.dy = d;
         }
     }
@@ -927,6 +961,7 @@ impl<'a> Lay<'a> {
             from,
             deco: 0,
             bw: [0; 4],
+            lines: incr::NO_OVER,
         }
     }
 
@@ -1209,11 +1244,12 @@ impl<'a> Lay<'a> {
                     let cx = Ctx { x: ix, w, y: snap(top), pending: Margin::ZERO, top_escape: false, h: height.unwrap_or(UNSET) };
                     let mut opt = BoxOpt::fixed(it.cross);
                     opt.force_h = it.main;
-                    self.layout_box(it.node, it.st, &cx, &opt)
+                    self.item_box(|s| s.layout_box(it.node, it.st, &cx, &opt))
                 } else {
-                    self.anon_box(node, it.node, it.st, ix, top, it.cross)
+                    self.item_box(|s| s.anon_box(node, it.node, it.st, ix, top, it.cross))
                 };
                 let to = self.mark();
+                self.settle_lines(&out, 0, 0);
                 if baseline == UNSET && out.baseline != UNSET && a == 0 && i == 0 {
                     baseline = out.y + out.baseline;
                 }
@@ -1261,8 +1297,14 @@ impl<'a> Lay<'a> {
         let cx = Ctx { x, w, y, pending: Margin::ZERO, top_escape: false, h: UNSET };
         let mut opt = BoxOpt::fixed(it.cross);
         opt.no_h = true;
-        let out = self.layout_box(it.node, it.st, &cx, &opt);
-        out.h
+        let key = self.box_key(it.node, it.st, &cx, &opt);
+        if let Some(kept) = self.kept(it.node, 1, key, y) {
+            return kept.0;
+        }
+        let pct = self.pct_miss.replace(false);
+        let h = self.layout_box(it.node, it.st, &cx, &opt).h;
+        self.keep(it.node, 1, key, y, (h, 0), pct);
+        h
     }
 
     /// 高さが決まっていない列: 上から順に積む
@@ -1311,7 +1353,7 @@ impl<'a> Lay<'a> {
                     opt.wmode = WMode::Fixed(v);
                 }
                 let from = self.mark();
-                let out = self.layout_box(it.node, s, &cx, &opt);
+                let out = self.item_box(|l| l.layout_box(it.node, s, &cx, &opt));
                 // 交差軸（横）の揃え
                 let room = w - (out.ml + out.w + out.mr);
                 if room > 0 && ml.is_some() && mr.is_some() {
@@ -1344,7 +1386,7 @@ impl<'a> Lay<'a> {
                         dx = w - cw - dx;
                     }
                 }
-                self.anon_box(node, it.node, it.st, x + snap(dx.max(0)), cur, cw)
+                self.item_box(|s| s.anon_box(node, it.node, it.st, x + snap(dx.max(0)), cur, cw))
             };
             let to = self.mark();
             cur = cl(out.y.saturating_add(out.h).saturating_add(out.mb.value()));
@@ -1354,6 +1396,13 @@ impl<'a> Lay<'a> {
             items[i].out = Some((out, to));
         }
         let content = cur - y;
+        if !rev || n < 2 {
+            for it in &items {
+                if let Some((o, _)) = it.out {
+                    self.settle_lines(&o, 0, 0);
+                }
+            }
+        }
         if rev && n > 1 {
             // 下から上へ積む。並べ終えた後に、上下を入れ替える
             for (k, it) in items.iter().enumerate() {
@@ -1364,6 +1413,7 @@ impl<'a> Lay<'a> {
                 if dy != 0 {
                     self.shift(o.from, to, 0, dy);
                 }
+                self.settle_lines(&o, 0, dy);
                 if k == 0 && o.baseline != UNSET {
                     baseline = o.y + o.baseline + dy;
                 }
