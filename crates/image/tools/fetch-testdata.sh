@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 OUT=testdata
 mkdir -p "$OUT/pngsuite" "$OUT/photo" "$OUT/jpeg" "$OUT/png" "$OUT/gif" "$OUT/webp" "$OUT/web"
 
-get() { [ -s "$2" ] || curl -fsSL -A 'Kingy/0.1' "$1" -o "$2"; }
+get() { [ -s "$2" ] || curl -fsSL --retry 3 -A 'Kingy/0.1' "$1" -o "$2"; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
 # PngSuite
@@ -98,7 +98,7 @@ open(dst, "wb").write(data[:2] + b"\xff\xe1" + struct.pack(">H", len(body) + 2) 
   p photo-16 "$P" -resize 200x150 -depth 16
   p big "$P" -resize 2000x1500!
 fi
-if has ffmpeg && [ ! -s "$OUT/png/apng.png" ]; then
+if has ffmpeg && [ -s "$OUT/gif/anim.gif" ] && [ ! -s "$OUT/png/apng.png" ]; then
   ffmpeg -loglevel error -y -i "$OUT/gif/anim.gif" -plays 0 -f apng "$OUT/png/apng.png"
 fi
 if has cwebp; then
