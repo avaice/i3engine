@@ -965,6 +965,7 @@ impl<'a> Lay<'a> {
                 self.release(snap);
                 return r;
             }
+        let kids = self.mark().r;
             self.rewind(&snap);
         }
         self.clamp = Some(Box::new(new(max, None)));
@@ -988,6 +989,16 @@ impl<'a> Lay<'a> {
         let (pad, bw) = (g.pad, g.bw);
         let hx = pad[1] + pad[3] + bw[1] + bw[3];
         let vx = pad[0] + pad[2] + bw[0] + bw[2];
+        if more {
+            // 切った所より下は、回り込みの箱も見えない
+            let end = cy0.saturating_add(r.h).saturating_add(g.pad[2]);
+            for f in self.floats.get_mut(g.fmark as usize..).unwrap_or(&mut []) {
+                f.y1 = f.y1.min(end.max(f.y0));
+            }
+            if let Some(i) = self.inc.as_deref_mut() {
+                i.cut_floats(kids as usize, px_of(end));
+            }
+        }
         let cy0 = y0 + bw[0] + pad[0];
         let mut content_h = inner.h;
         if g.bfc {
@@ -1023,7 +1034,7 @@ impl<'a> Lay<'a> {
         let mut over = crate::incr::NO_OVER;
         let r0 = self.mark().r;
         if scroller && let Some(i) = self.inc.as_ref() {
-            over = i.extent(from.r as usize);
+            over = crate::incr::around(i.over(), i.kids_extent(from.r as usize, reachable));
             // 流れの中の中身の後ろには、内側の余白が付く。内容の箱に収まる中身は、画素に丸めた端に余白を足すと枠を越えることがあるので、内側の余白の端までにする。
             // 子の箱の位置は画素に丸める（幅は丸めない）ので、半画素までのずれは収まっているとみなす
             let (l, r, b) = (bx + bw[3] + pad[3], bx + bw[3] + pad[3] + cw, cy0 + content_h);
@@ -1033,8 +1044,12 @@ impl<'a> Lay<'a> {
                 let x1 = if x1 <= px_of(r + 32) { px_of(r + pad[1]) } else { x1 + px_of(pad[1]) };
                 over = crate::incr::around(over, [x0, i32::MAX, x1, i32::MIN]);
             }
+        // スクロールしても届かない側だけにある箱は、数えない
+        let (left, right, top) = (px_of(bx + bw[3]), px_of(bx + bwid - bw[1]), px_of(y0 + bw[0]));
+        let rtl = crate::turn::rtl(&st.text);
+        let reachable = |o: &[i32; 4]| !(o[1] < top && o[3] <= top || !rtl && o[0] < left && o[2] <= left || rtl && o[2] > right && o[0] >= right);
             if matches!(st.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
-                let y1 = i.flow_bottom(from.r as usize);
+                let y1 = i.flow_bottom(from.r as usize).max(i.over()[3]);
                 let y1 = if y1 <= px_of(b + 32) { px_of(b + pad[2]) } else { y1.saturating_add(px_of(pad[2])) };
                 over = crate::incr::around(over, [i32::MAX, i32::MAX, i32::MIN, y1]);
             }
@@ -1048,7 +1063,7 @@ impl<'a> Lay<'a> {
         }
         if scroller && self.inc.is_some() {
             if let Some(i) = self.inc.as_ref() {
-                over = crate::incr::around(over, i.kids_extent(r0 as usize));
+                over = crate::incr::around(over, i.kids_extent(r0 as usize, reachable));
             }
             let view = [bx + bw[3], y0 + bw[0], bx + bwid - bw[1], y0 + bh - bw[2]].map(px_of);
             self.scroll_box(node, st, Mark { e: g.clip_at + 1, ..from }, view, (px_of(bw[3]), px_of(bw[0])), over);
@@ -1094,6 +1109,9 @@ impl<'a> Lay<'a> {
             self.mute -= 1;
         }
 
+                if axes == Axes::Down && let (Some((m, ..)), Some(i)) = (&tf, s.inc.as_deref_mut()) {
+                    i.transformed(m);
+                }
         // position: relative はずらすだけ
         if st.boxs.position == Position::Relative {
             let sz = st.size;
@@ -1116,7 +1134,8 @@ impl<'a> Lay<'a> {
         mt.merge(inner.esc_top);
         let mut mb = Margin::of(g.own_mb);
         mb.merge(inner.esc_bottom);
-        let empty = !g.bfc && bh == 0;
+        // 中身が高さを持てば、箱の高さが 0 でも、上下の余白は 1 つにならない
+        let empty = !g.bfc && bh == 0 && inner.h == 0;
         let mut y = y0;
         if cx.top_escape {
             out.mt = mt;

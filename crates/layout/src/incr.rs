@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
-use engine::css::{Axes, Overflow, Position, Pseudo, Style, Styles, Update};
+use engine::css::{Axes, Float, Overflow, Position, Pseudo, Style, Styles, Update};
 use engine::{Changes, Document, NodeId, NodeKind, names};
 
 use crate::scroll::{Mover, Spec};
@@ -28,6 +28,8 @@ const MOVER: u8 = 2;
 const FIXED: u8 = 4;
 /// 中に、親の高さが決まらないと解けない割合の高さがある（表のセルが、並べ直すかを決めるのに使う）
 const PCT: u8 = 8;
+/// 回り込みの箱
+const FLOAT: u8 = 16;
 
 /// 箱 1 つの記録
 #[derive(Clone, Copy)]
@@ -75,6 +77,8 @@ pub(crate) struct Rec {
     dy: i32,
     /// はみ出した中身まで含めた範囲（箱の左上から。x0, y0, x1, y1）
     over: [i32; 4],
+    /// over を、この箱の変換で写したもの
+    reach: [i32; 4],
     /// 中の向きが違う箱の、子の座標からこの箱の外の座標への写し方（Turn::code, 横, 縦。縦は箱の上端から）。同じなら 0
     turn: (u8, i32, i32),
 }
@@ -113,6 +117,7 @@ const BLANK: Rec = Rec {
     dx: 0,
     dy: 0,
     over: [0; 4],
+    reach: [0; 4],
     turn: (0, 0, 0),
 };
 
@@ -158,6 +163,8 @@ pub(crate) struct Frame {
     pub rel: (i32, i32),
     /// 中の行の範囲（画素）
     over: [i32; 4],
+    /// 箱の変換（並べている向きの、ページの座標での射影）
+    moved: Option<[f32; 9]>,
     /// Rec::turn に入れるもの
     pub turn: (u8, i32, i32),
 }
@@ -311,6 +318,25 @@ impl Inc<'_> {
         }
     }
 
+    /// 子の箱 kids[a..] のうち回り込みの箱を、end（画素）より下では見えないものとする
+    pub fn cut_floats(&mut self, a: usize, end: i32) {
+        let ny = self.frames.last().map_or(0, |f| f.ny);
+        for &s in &self.kids[a.min(self.kids.len())..] {
+            let r = &mut self.recs[s as usize];
+            if r.flags & FLOAT != 0 {
+                let y = px_of(ny.saturating_add(r.y).saturating_add(r.oy)) + r.dy + r.ry;
+                r.reach[3] = r.reach[3].min((end - y).max(0));
+            }
+        }
+    }
+
+    /// 並べている箱の変換を覚える
+    pub fn transformed(&mut self, m: &crate::xform::M4) {
+        if let Some(f) = self.frames.last_mut() {
+            f.moved = Some(crate::xform::project(m));
+        }
+    }
+
     /// 行を置いた
     pub fn line(&mut self, r: [i32; 4]) {
         self.set_over(around(self.over(), r));
@@ -326,7 +352,7 @@ impl Inc<'_> {
 
     /// 並べている箱の、子の箱 kids[a..] と行の範囲（画素）
     pub fn extent(&self, a: usize) -> [i32; 4] {
-        around(self.over(), self.kids_extent(a))
+        around(self.over(), self.kids_extent(a, |_| true))
     }
 
     /// 流れの中の子の箱 kids[a..]（外側の余白を含む）と行の、左端と右端
@@ -350,7 +376,8 @@ impl Inc<'_> {
         bottoms.max().unwrap_or(i32::MIN)
     }
 
-    pub fn kids_extent(&self, a: usize) -> [i32; 4] {
+    /// 子の箱 kids[a..] のうち、範囲が counts に合うものを囲む範囲
+    pub fn kids_extent(&self, a: usize, counts: impl Fn(&[i32; 4]) -> bool) -> [i32; 4] {
         let ny = self.frames.last().map_or(0, |f| f.ny);
         let mut all = NO_OVER;
         for &s in &self.kids[a.min(self.kids.len())..] {
@@ -360,8 +387,11 @@ impl Inc<'_> {
             }
             let x = px_of(r.ox) + r.dx + r.rx;
             let y = px_of(ny.saturating_add(r.y).saturating_add(r.oy)) + r.dy + r.ry;
-            let o = r.over;
-            all = around(all, [x + o[0], y + o[1], x + o[2], y + o[3]]);
+            let o = r.reach;
+            let o = [x + o[0], y + o[1], x + o[2], y + o[3]];
+            if counts(&o) {
+                all = around(all, o);
+            }
         }
         all
     }
@@ -813,6 +843,7 @@ impl<'a> Lay<'a> {
             pct,
             rel: (0, 0),
             over: NO_OVER,
+            moved: None,
             turn: (0, 0, 0),
         };
         let s = inc.slots.get(node.index()).copied().unwrap_or(NONE);
@@ -844,6 +875,7 @@ impl<'a> Lay<'a> {
         let in_clamp = self.clamp.is_some() || self.in_mc > 0;
         let (ox, oy) = self.styles.get(node).map_or((Overflow::Visible, Overflow::Visible), |st| self.overflow(node, st));
         let fixed = self.styles.get(node).is_some_and(|st| st.boxs.position == Position::Fixed);
+        let float = self.styles.get(node).is_some_and(|st| st.boxs.float != Float::None);
         let Some(inc) = self.inc.as_deref_mut() else { return };
         // はみ出した中身まで含めた範囲。切り抜く向きは箱まで
         let (x0, y0) = (px_of(out.x), px_of(out.y));
@@ -862,9 +894,18 @@ impl<'a> Lay<'a> {
             }
         }
         let Some(f) = inc.frames.pop() else { return };
+        let mut reach = over;
+        if let Some(m) = f.moved {
+            let at = |x: i32, y: i32| crate::xform::map(&m, (x0 + x) as f32, (y0 + y) as f32);
+            if let [Some(a), Some(b), Some(c), Some(d)] = [at(over[0], over[1]), at(over[2], over[1]), at(over[0], over[3]), at(over[2], over[3])] {
+                let (xs, ys) = ([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1]);
+                let (lo, hi) = (|v: [f32; 4]| crate::xform::round(v.into_iter().fold(f32::MAX, f32::min)), |v: [f32; 4]| crate::xform::round(v.into_iter().fold(f32::MIN, f32::max)));
+                reach = [lo(xs) - x0, lo(ys) - y0, hi(xs) - x0, hi(ys) - y0];
+            }
+        }
         let Some(&pf) = inc.frames.last() else { return };
         let (from, key, rel) = (out.from, f.key, f.rel);
-        let mut flags = if fixed { FIXED } else { 0 };
+        let mut flags = if fixed { FIXED } else { 0 } | if float { FLOAT } else { 0 };
         // 流れの外へ出る子（親が置く）・外へ出る回り込みがあると、写すだけでは足りない
         if key.is_none() || to.a > from.a || to.f > from.f || in_clamp {
             flags |= NOREUSE;
@@ -911,6 +952,7 @@ impl<'a> Lay<'a> {
             dx: 0,
             dy: 0,
             over,
+            reach,
             turn: f.turn,
         };
         inc.write(slot, r);
@@ -1532,6 +1574,7 @@ impl Layouter {
         kids.clear();
         let mut undo = core::mem::take(&mut self.undo);
         undo.clear();
+            moved: None,
         if let Some(sp) = self.spare.take() {
             l.out.entries = sp.entries;
             l.out.text = sp.text;

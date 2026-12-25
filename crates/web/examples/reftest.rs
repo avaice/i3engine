@@ -334,7 +334,11 @@ struct Host {
     shared: Rc<RefCell<fakenet::Shared>>,
     root: PathBuf,
     lay: laytest::Lay,
+    scrolls: Scrolls,
 }
+
+/// スクリプトが送った、要素のスクロールの位置（ページのスクロールは、まだ画像に映さない）
+type Scrolls = Rc<RefCell<HashMap<engine::NodeId, (i32, i32)>>>;
 
 impl Host {
     fn push(&self, at: f64, ev: fakenet::Ev) {
@@ -377,7 +381,7 @@ impl web::Embedder for Host {
         self.shared.borrow_mut().aborted.insert(id);
     }
     fn environment(&mut self) -> web::location::Environment {
-        web::location::Environment { inner_width: W as f64, inner_height: H as f64, outer_width: W as f64, outer_height: H as f64, screen_width: W as f64, screen_height: H as f64, device_pixel_ratio: 1.0, scroll_x: 0.0, scroll_y: 0.0, dark: false, reduced_motion: false, language: "en-US".into() }
+        web::location::Environment { inner_width: W as f64, inner_height: H as f64, outer_width: W as f64, outer_height: H as f64, screen_width: W as f64, screen_height: H as f64, device_pixel_ratio: 1.0, scroll_x: self.lay.scroll().0, scroll_y: self.lay.scroll().1, dark: false, reduced_motion: false, language: "en-US".into() }
     }
     fn line_boxes(&mut self, doc: &engine::Document, node: engine::NodeId) -> Vec<[f64; 4]> {
         self.lay.line_boxes(doc, node)
@@ -391,6 +395,17 @@ impl web::Embedder for Host {
     fn computed_style(&mut self, doc: &engine::Document, node: engine::NodeId, pseudo: &str, name: &str) -> String {
         self.lay.computed(doc, node, pseudo, name)
     }
+    fn scroll_position(&mut self, doc: &engine::Document, node: Option<engine::NodeId>) -> (f64, f64) {
+        self.lay.scroll_position(doc, node)
+    }
+    fn scroll_to(&mut self, doc: &engine::Document, node: Option<engine::NodeId>, x: f64, y: f64, _smooth: bool) -> (f64, f64) {
+        self.lay.scroll_to(doc, node, x, y);
+        let (x, y) = self.lay.scroll_position(doc, node);
+        if let Some(node) = node {
+            self.scrolls.borrow_mut().insert(node, (x as i32, y as i32));
+        }
+        (0.0, 0.0)
+    }
     fn css_zoom(&mut self, doc: &engine::Document, node: engine::NodeId) -> f64 {
         self.lay.css_zoom(doc, node)
     }
@@ -401,11 +416,12 @@ fn waiting(doc: &engine::Document) -> bool {
 }
 
 /// スクリプトを動かす。文書の中身が落ち着く（タイマーがなくなる、reftest-wait が外れる）まで仮想時間で進める
-fn run_scripts(root: &Path, rel: &str, html: &[u8]) -> (Box<web::Page>, Box<i3engine_js::Vm>) {
+fn run_scripts(root: &Path, rel: &str, html: &[u8]) -> (Box<web::Page>, Box<i3engine_js::Vm>, Scrolls) {
     let clock = Rc::new(Cell::new(0.0));
     let shared = Rc::new(RefCell::new(fakenet::Shared::default()));
+    let scrolls = Scrolls::default();
     let mut vm = i3engine_js::Vm::new(HEAP);
-    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), lay: laytest::Lay::new(root, rel) };
+    let host = Host { clock: clock.clone(), shared: shared.clone(), root: root.to_path_buf(), lay: laytest::Lay::new(root, rel), scrolls: scrolls.clone() };
     let page = web::Page::new(&mut vm, parse_doc(rel, html), Box::new(host));
     web::Page::set_url(&mut vm, &format!("http://web-platform.test:8000/{}", rel));
     web::Page::start(&mut vm);
@@ -438,7 +454,7 @@ fn run_scripts(root: &Path, rel: &str, html: &[u8]) -> (Box<web::Page>, Box<i3en
         }
         clock.set(t.max(clock.get() + 1.0).min(limit));
     }
-    (page, vm)
+    (page, vm, scrolls)
 }
 
 fn load_sheets(root: &Path, rel: &str, doc: &engine::Document, sheets: &mut engine::css::StyleSheets) {
@@ -579,10 +595,12 @@ fn render(root: &Path, rel: &str) -> Result<Vec<u32>, String> {
     let scripted = text.contains("<script") || text.contains(":script");
     let owned;
     let (page_box, _vm);
+    let mut scrolls = Scrolls::default();
     let doc: &engine::Document = if scripted {
-        let (p, v) = run_scripts(root, rel, &bytes);
+        let (p, v, s) = run_scripts(root, rel, &bytes);
         page_box = p;
         _vm = v;
+        scrolls = s;
         &page_box.doc
     } else {
         owned = parse_doc(rel, &bytes);
@@ -622,6 +640,13 @@ fn render(root: &Path, rel: &str) -> Result<Vec<u32>, String> {
             } else {
                 break;
             }
+        }
+        let mut moved = false;
+        for (&node, &at) in scrolls.borrow().iter() {
+            moved |= layouter.scroll_node(node, at);
+        }
+        if moved {
+            layout::layout_styled(&mut layouter, &cascade, doc, &mut styles, &States::default(), viewport, &mut painter.measure());
         }
         let list = layouter.list().cloned().unwrap_or_default();
         painter.set_page(list);

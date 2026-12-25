@@ -23,6 +23,13 @@ RECOUNTED = {
         "css/css-text/text-spacing-trim/text-spacing-trim-combinations-001.html?class=vrl&test=MO:FH": 30,
     },
 }
+# 前は両方の画像が真っ白で合格になっていたテスト。main に入ったら、次の変更で消す
+BLANK = {
+    "reftest": {
+        # 要素のスクロールが画像に映るようになった。CSS のアニメーションの getAnimations() がまだない
+        "css/css-backgrounds/animations/background-color-scroll-into-viewport.html",
+    },
+}
 MANY = 500  # これより多ければ、流し直さない
 
 
@@ -45,8 +52,11 @@ def record(suite, tree, output):
     shutil.copy(tree / "crates" / crate / results, output)
 
 
-def recounted(suite, text):
-    """悪くなったものの行が、RECOUNTED で認めたものか"""
+def allowed(suite, text):
+    """悪くなったものの行が、RECOUNTED か BLANK で認めたものか"""
+    match = re.match(r"^  - (\S+) PASSBLANK -> FAIL$", text)
+    if match:
+        return match[1] in BLANK.get(suite, ())
     match = re.match(r"^  - (\S+) OK \d+ -> OK (\d+)/(\d+)$", text)
     want = match and RECOUNTED.get(suite, {}).get(match[1])
     return bool(want) and int(match[2]) == int(match[3]) == want
@@ -67,9 +77,9 @@ def compare(suite, before):
         if code != 1 or not lines:
             sys.exit(f"{suite}: {code} で終わりました\n{text if attempt else ''}")
         for one in lines:
-            if recounted(suite, one):
-                print(f"項目の数が変わることを確かめたもの:{one[3:]}")
-        lines = [one for one in lines if not recounted(suite, one)]
+            if allowed(suite, one):
+                print(f"確かめて、変わってよいとしたもの:{one[3:]}")
+        lines = [one for one in lines if not allowed(suite, one)]
         found = [line.match(one)[1] for one in lines]
         if not found:
             return

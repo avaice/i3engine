@@ -439,9 +439,33 @@ impl<'a> Lay<'a> {
                 let (x0, x1) = if r.rtl { (r.last[0], r.first[2]) } else { (r.first[0], r.last[2]) };
                 [x0, r.first[1], (x1 - x0).max(0), (r.last[3] - r.first[1]).max(0)]
             };
+            let start = self.out.entries.len();
             for &it in &r.items {
                 self.abs_box(it, cb, r.node);
             }
+            if r.fixed {
+                self.widen_group(r.node, r.at as usize..start);
+            }
+        }
+    }
+
+    /// filter を掛けた行内の要素 node の絵の範囲を、range の後ろに置いたものまで広げる
+    fn widen_group(&mut self, node: NodeId, range: core::ops::Range<usize>) {
+        let [x0, y0, x1, y1] = self.extent(range.end..self.out.entries.len(), [0.0; 3]);
+        let Some(st) = self.styles.get(node).filter(|_| x0 < x1 && y0 < y1 && self.styles.1 == Axes::Down) else { return };
+        let scale = self.scale as f32 / 64.0;
+        let (_, grow) = crate::xform::filters(self.styles.filters(st.border.filter), st.text.color, scale, |l| self.len(l, 0).unwrap_or(0), &[], &mut Vec::new());
+        let more = [x0 - grow[0], y0 - grow[1], x1 + grow[2], y1 + grow[3]];
+        for i in range.start + 1..range.end {
+            let (Item::Layer { node: n, .. }, Item::PushOpacity { rect, alpha, transform }) = (self.out.entries[i - 1].item, self.out.entries[i].item) else { continue };
+            if n != node.index() as u32 {
+                continue;
+            }
+            let Some(t) = self.out.transforms.get_mut(transform as usize) else { continue };
+            let [x0, y0, x1, y1] = crate::incr::around([rect.x, rect.y, rect.x + rect.w, rect.y + rect.h], more);
+            // 行内の要素は変換しないので、行列は範囲によらない
+            t.bounds = [0, 0, x1 - x0, y1 - y0];
+            self.out.entries[i] = Entry { top: y0, bottom: y1, item: Item::PushOpacity { rect: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, alpha, transform } };
         }
     }
 
@@ -491,6 +515,13 @@ impl<'a> Lay<'a> {
         match doc.kind(node) {
             NodeKind::Text => {
                 let sti = ln.cur_st();
+                if ln.tsts[sti as usize].combine != 0 {
+                    if let Some(run) = self.text_run(node) {
+                        self.combined(ln, fl, &run, sti);
+                        self.src = (NONE, 0);
+                    }
+                    return false;
+                }
                 self.src = doc.source(node).map_or((NONE, 0), |(n, at)| (n.index() as u32, at));
                 self.text(ln, fl, doc.text(node), sti);
                 self.src = (NONE, 0);
@@ -515,13 +546,6 @@ impl<'a> Lay<'a> {
                 if cy > fl.y + fl.pending.value() {
                     fl.y = cy;
                     fl.pending = Margin::ZERO;
-                if ln.tsts[sti as usize].combine != 0 {
-                    if let Some(run) = self.text_run(node) {
-                        self.combined(ln, fl, &run, sti);
-                        self.src = (NONE, 0);
-                    }
-                    return false;
-                }
                 }
             }
             return false;
@@ -1083,7 +1107,10 @@ impl<'a> Lay<'a> {
         let sz = st.size;
         let deco;
         let positioned = st.boxs.position != Position::Static;
+        // filter は、行内の要素でも、中の fixed と absolute の包含ブロックを作る
+        let filtered = b.filter != 0 || b.backdrop_filter != 0;
         let plain = !positioned
+            && !filtered
             && b.background_color.0 & 0xFF == 0
             && b.background_image == 0
             && b.box_shadow == 0
@@ -1144,9 +1171,9 @@ impl<'a> Lay<'a> {
                 d.own = self.relative_offset(st, fl.w, fl.cb_h);
             }
             d.rel = [outer[0] + d.own[0], outer[1] + d.own[1]];
-            if positioned {
+            if positioned || filtered {
                 d.cb = self.inline_cbs.len() as u32;
-                self.inline_cbs.push(InlineCb { node, items: Vec::new(), first: [UNSET; 4], last: [UNSET; 4], top: fl.y + fl.pending.value(), rtl: crate::turn::rtl(&st.text) });
+                self.inline_cbs.push(InlineCb { node, fixed: filtered, at: self.out.entries.len() as u32, items: Vec::new(), first: [UNSET; 4], last: [UNSET; 4], top: fl.y + fl.pending.value(), rtl: crate::turn::rtl(&st.text) });
             }
             ln.decos.push(d);
             deco = (ln.decos.len() - 1) as u32;
@@ -1164,8 +1191,9 @@ impl<'a> Lay<'a> {
         if e.deco != NONE {
             // 中の絶対配置の箱（fixed は除く）は、この要素の断片が決まってから置く
             if let Some(cb) = ln.decos.get(e.deco as usize).map(|d| d.cb).filter(|&c| c != NONE) {
+                let fixed = self.inline_cbs.get(cb as usize).is_some_and(|c| c.fixed);
                 for a in self.abs.iter_mut().skip(e.abs_mark as usize) {
-                    if !a.fixed && a.top == 0 && a.icb == u32::MAX {
+                    if (fixed || !a.fixed) && a.top == 0 && a.icb == u32::MAX {
                         a.icb = cb;
                     }
                 }
@@ -1436,7 +1464,7 @@ impl<'a> Lay<'a> {
         if list.is_empty() && (run.iter().all(|r| r.1.is_empty()) || collapse && ln.last_space) {
             return;
         }
-        let shown: String = if list.is_empty() { String::from(" ") } else { list.iter().map(|c| c.0).collect() };
+        let shown: String = if list.is_empty() { String::from(" ") } else { list.iter().map(|c| c.ch).collect() };
         // 前後で折れるかは、中の字で決まる
         let first = shown.chars().next().filter(|&c| c != ' ').unwrap_or('\u{3000}');
         if t.flags & F_WRAP != 0 && ln.word_w > 0 {

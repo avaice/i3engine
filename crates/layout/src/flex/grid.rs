@@ -1015,6 +1015,15 @@ impl<'a> Lay<'a> {
             self.settle_lines(&out, 0, snap(dy));
         }
         self.grid_abs_areas(node, st, &plan, &xs, &ys, (x, y, w), abs_start..abs_end);
+        // スクロールする箱では、トラックの範囲まで送れる
+        let (ox, oy) = self.overflow(node, st);
+        if (crate::scroll::scrolls(ox) || crate::scroll::scrolls(oy))
+            && let (Some(i), Some(c), Some(r)) = (self.inc.as_deref_mut(), xs.edges.last(), ys.edges.last())
+        {
+            let (c0, c1) = (xs.edges[0].0, c.1);
+            let (x0, x1) = if rtl { (x + w - c1, x + w - c0) } else { (x + c0, x + c1) };
+            i.line([x0, y + ys.edges[0].0, x1, y + r.1].map(px_of));
+        }
         ys.target
     }
 }

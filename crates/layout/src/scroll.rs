@@ -229,7 +229,11 @@ impl<'a> Lay<'a> {
         let (x, y) = back.way(self.offsets.get(&(node.index() as u32)).copied().unwrap_or_default());
         let at = (x.clamp(s.min.0, s.max.0), y.clamp(s.min.1, s.max.1));
         let to = self.mark();
+        // 外の箱を基準に置く絶対配置の子の静的位置は、スクロールで動かない
+        let at_abs = (content.a as usize).min(self.abs.len());
+        let waiting = self.abs.split_off(at_abs);
         self.shift(content, to, -at.0 * 64, -at.1 * 64);
+        self.abs.extend(waiting);
         let [x0, y0, x1, y1] = turn.span([s.min.0, s.min.1, s.max.0, s.max.1]);
         (s.at, s.min, s.max) = (turn.way(at), (x0, y0), (x1, y1));
         (s.view, s.user, s.bare) = (turn.size(s.view), turn.size(s.user), turn.size(s.bare));

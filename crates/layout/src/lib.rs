@@ -324,6 +324,10 @@ pub(crate) struct Lean {
 /// 位置指定した行内の要素（CSS Position 3 §2.1）。最初と最後の断片の内側の余白の端から、包含ブロックを作る
 pub(crate) struct InlineCb {
     pub node: NodeId,
+    /// fixed の箱の包含ブロックにもなるか
+    pub fixed: bool,
+    /// 要素が始まったときの、表示リストの長さ
+    pub at: u32,
     /// 中にある絶対配置の箱
     pub items: Vec<AbsItem>,
     /// 最初と最後の断片の、内側の余白の端（x0, y0, x1, y1）。まだなければ first[0] が UNSET
@@ -1236,7 +1240,7 @@ impl<'a> Lay<'a> {
         }
         self.out.height = height.min(POS / 64);
         if let Some(i) = self.inc.as_deref() {
-            let over = i.page.span(i.kids_extent(0));
+            let over = i.page.span(i.kids_extent(0, |_| true));
             self.out.height = self.out.height.max(over[3].min(POS / 64));
             self.sides = if self.leftward { (over[0].clamp(-POS / 64, 0), over[2].clamp(0, px_of(self.vw).max(0))) } else { (0, over[2].clamp(0, POS / 64)) };
         }
