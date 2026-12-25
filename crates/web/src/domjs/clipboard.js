@@ -94,7 +94,9 @@ class Clipboard extends EventTarget {
     copied = { text, items: list };
   }
 }
-if (gl.isSecureContext) {
+// [SecureContext]: 文書の URL が決まったときに、安全な文脈なら足す
+function exposeClipboard() {
+  if (!gl.isSecureContext || 'clipboard' in Navigator.prototype) return;
   const clipboard = new Clipboard(making);
   for (const [name, type] of Object.entries({ Clipboard, ClipboardItem })) {
     Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true });

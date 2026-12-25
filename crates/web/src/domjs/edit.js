@@ -658,4 +658,4 @@ def(D, 'queryCommandEnabled', function queryCommandEnabled(name) {
   return Object.hasOwn(commands, String(name).toLowerCase()) && (isField(document.activeElement) || !!hostOf(document.activeElement));
 });
 
-return { edit, copy, paste, compose, commit, composition, caretMove, editHost: n => hostOf(n), editText: () => { if (composing && composing.t) return composing.t.data.slice(0, composing.at); const s = theSelection; const [n, o] = settle([s.focusNode, s.focusOffset]); return isText(n) ? n.data.slice(0, o) : ''; } };
+return { edit, copy, paste, exposeClipboard, compose, commit, composition, caretMove, editHost: n => hostOf(n), editText: () => { if (composing && composing.t) return composing.t.data.slice(0, composing.at); const s = theSelection; const [n, o] = settle([s.focusNode, s.focusOffset]); return isText(n) ? n.data.slice(0, o) : ''; } };

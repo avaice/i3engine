@@ -563,7 +563,7 @@ pub(crate) fn init(vm: &mut Vm) {
             page(vm).dialog.details_toggled = toggled;
             let calls = ["buttonActivated", "popoverPointer", "popoverCloseRequest", "popoverAttr", "topRemoved", "dialogSubmitted"].map(|n| fetch(vm, n));
             page(vm).dialog.calls = calls;
-            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText", "copy", "paste"].map(|n| fetch(vm, n));
+            let edits = ["edit", "compose", "commit", "composition", "caretMove", "editHost", "editText", "copy", "paste", "exposeClipboard"].map(|n| fetch(vm, n));
             let st = &mut page(vm).elems;
             st.edits = edits;
             st.sel_get = sel_get;

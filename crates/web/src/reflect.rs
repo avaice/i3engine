@@ -63,7 +63,7 @@ pub struct State {
     pub(crate) sel_get: Value,
     pub(crate) sel_set: Value,
     /// contenteditable を編集する JS の関数（edit.js が返す。host::editing の番号で引く）
-    pub(crate) edits: [Value; 9],
+    pub(crate) edits: [Value; 10],
     /// 変換中の文字列（日本語入力など）のある入力欄
     pub(crate) composing: Option<NodeId>,
     /// 文書の選択が変わるたびに増える

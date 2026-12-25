@@ -15,6 +15,7 @@ const HOST: usize = 5;
 const TEXT: usize = 6;
 const COPY: usize = 7;
 const PASTE: usize = 8;
+const EXPOSE: usize = 9;
 
 fn call(vm: &mut Vm, which: usize, args: &[Value]) -> Value {
     vm.note_stack();
@@ -26,6 +27,11 @@ fn call(vm: &mut Vm, which: usize, args: &[Value]) -> Value {
             Value::UNDEFINED
         }
     }
+}
+
+/// 文書の URL が決まった。安全な文脈なら navigator.clipboard を足す
+pub(crate) fn url_changed(vm: &mut Vm) {
+    call(vm, EXPOSE, &[]);
 }
 
 fn act(vm: &mut Vm, which: usize, args: &[Value]) -> bool {

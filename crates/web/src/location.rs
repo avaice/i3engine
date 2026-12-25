@@ -338,6 +338,7 @@ impl crate::Page {
     pub fn set_url(vm: &mut Vm, url: &str) {
         page(vm).url = String::from(url);
         call_prelude(vm, "urlChanged", &[]);
+        crate::editing::url_changed(vm);
     }
 
     /// 前からある履歴を渡す（set_url の後、読み込み前に呼ぶ）。entries はこの文書の項目で、at が今のもの。
