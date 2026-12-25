@@ -193,6 +193,20 @@ fn clipboard() {
     }
 }
 
+// navigator.clipboard は、安全な文脈の文書にだけある
+#[test]
+fn secure_context() {
+    for (url, expected) in [("https://a.test/", "object function"), ("http://a.test/", "undefined undefined")] {
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let mut vm = i3engine_js::Vm::new(64 << 20);
+        let doc = engine::parse(b"<script>console.log(typeof navigator.clipboard, typeof ClipboardItem)</script>");
+        let _page = web::Page::new(&mut vm, doc, Box::new(Cap(out.clone(), laytest::Lay::new(std::path::Path::new("."), "test.html"))));
+        web::Page::set_url(&mut vm, url);
+        web::Page::run_inline_scripts(&mut vm);
+        assert_eq!(out.borrow().join(""), expected, "{url}");
+    }
+}
+
 // ページが、利用者の操作や、ブラウザが出すイベントを偽れない
 fn forgery() {
     let select = "js=getSelection().selectAllChildren(h); console.log(document.execCommand('copy'));";
