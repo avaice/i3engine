@@ -28,3 +28,52 @@ fn seen_only_when_supported() {
         assert_eq!(out.borrow().join("\n"), expected);
     }
 }
+
+/// つないだあと、送るように頼まれたものを貯める
+struct Wire {
+    out: Rc<RefCell<Vec<String>>>,
+    sent: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+impl web::Embedder for Wire {
+    fn console(&mut self, _level: u8, m: &str) {
+        self.out.borrow_mut().push(m.to_string());
+    }
+    fn now(&mut self) -> f64 {
+        0.0
+    }
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
+    fn socket_open(&mut self, _id: u32, _url: &web::url::Url, _client: &web::security::Client) -> bool {
+        true
+    }
+    fn socket_send(&mut self, _id: u32, data: Vec<u8>) {
+        self.sent.borrow_mut().push(data);
+    }
+}
+
+#[test]
+fn pongs_and_failure() {
+    let (out, sent) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let _page = web::Page::new(&mut vm, engine::parse(b"<body>"), Box::new(Wire { out: out.clone(), sent: sent.clone() }));
+    web::Page::run_script(&mut vm, "const ws = new WebSocket('ws://a.test/'); for (const type of ['open', 'error', 'close']) ws.addEventListener(type, (event) => console.log(type, event.code))", "test");
+    web::websocket::opened(&mut vm, 1, &[]);
+    let request = String::from_utf8(sent.borrow_mut().remove(0)).unwrap();
+    web::websocket::sent(&mut vm, 1, request.len());
+    let key = request.lines().find_map(|line| line.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
+    let head = format!("HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", web::websocket::accept(key));
+    web::websocket::received(&mut vm, 1, head.as_bytes());
+
+    // 前の pong が送られるまでは溜めず、送られたら最後の ping にだけ答える
+    web::websocket::received(&mut vm, 1, b"\x89\x01a\x89\x01b\x89\x01c");
+    let pong = |data: &[u8]| (data[0], data[6] ^ data[2]);
+    assert_eq!(sent.borrow().iter().map(|data| pong(data)).collect::<Vec<_>>(), [(0x8A, b'a')]);
+    web::websocket::sent(&mut vm, 1, 3);
+    assert_eq!(sent.borrow().len(), 1);
+    web::websocket::sent(&mut vm, 1, 4);
+    assert_eq!(sent.borrow().iter().map(|data| pong(data)).collect::<Vec<_>>(), [(0x8A, b'a'), (0x8A, b'c')]);
+
+    web::websocket::failed(&mut vm, 1, "full");
+    assert_eq!(out.borrow().join("\n"), "open undefined\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
+}
