@@ -634,6 +634,20 @@ impl Painter {
         self.shown = None;
     }
 
+    /// 前の draw のあと、バッファの rect にほかのものを描いた。ページの絵と一緒にずれるので、次の draw で描き直す
+    pub fn overlaid(&mut self, rect: Rect) {
+        let Some(shown) = self.shown else { return };
+        let region = Bounds::of(rect).and(shown.area);
+        if region.is_empty() {
+            return;
+        }
+        let (dx, dy) = (-(shown.area.x0 as i64), shown.scroll_y as i64 - shown.area.y0 as i64);
+        self.stale.push(region.moved(dx, dy, Bounds::ALL));
+        if self.stale.len() > MANY_STALE {
+            self.shown = None;
+        }
+    }
+
     // ページが使うフォントを引いておく（足りないものが missing で分かる）
     fn resolve(&mut self) {
         for &spec in &self.specs {
