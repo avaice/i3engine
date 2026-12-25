@@ -48,6 +48,13 @@ pub(super) struct Motions {
     events: Vec<MotionEvent>,
 }
 
+impl Motions {
+    /// @keyframes が変わったかもしれないので、次の計算で、元のスタイルが同じ要素のキーフレームも引き直す
+    pub(super) fn refresh(&mut self) {
+        self.list.values_mut().for_each(|m| m.parent = NONE - 1);
+    }
+}
+
 // 要素か擬似要素 1 つの分
 struct Motion {
     /// 重ねる前のスタイル

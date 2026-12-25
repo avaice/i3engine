@@ -254,7 +254,7 @@ impl<'a> Lay<'a> {
             .iter()
             .enumerate()
             .map(|(i, e)| match e.item {
-                Item::Layer { len, .. } | Item::Pos { len, .. } | Item::Part { len, .. } | Item::MaskLayer { len, .. } => (i as u32).saturating_add(1).saturating_add(len),
+                Item::Layer { len, .. } | Item::Pos { len, .. } | Item::Part { len, .. } | Item::MaskLayer { len, .. } | Item::Masked { layers: len, .. } => (i as u32).saturating_add(1).saturating_add(len),
                 _ => 0,
             })
             .collect();
@@ -291,7 +291,7 @@ impl<'a> Lay<'a> {
                     move_entry(&mut ent, dx, dy);
                 }
                 match e.item {
-                    Item::Layer { .. } | Item::Pos { .. } | Item::Part { .. } | Item::MaskLayer { .. } => {
+                    Item::Layer { .. } | Item::Pos { .. } | Item::Part { .. } | Item::MaskLayer { .. } | Item::Masked { .. } => {
                         marks.push((ends[i], out.len()));
                         out.push(ent);
                     }
@@ -303,7 +303,6 @@ impl<'a> Lay<'a> {
                         opens.push((true, out.len(), false));
                         out.push(ent);
                     }
-                    Item::Masked { .. } => out.push(ent),
                     Item::PopClip => match opens.pop() {
                         Some((_, at, false)) => {
                             // 中身のない組は出さない
@@ -476,7 +475,7 @@ fn leaf_x(item: &Item) -> Option<(i32, i32)> {
 
 fn set_len(e: &mut Entry, n: u32) {
     match &mut e.item {
-        Item::Layer { len, .. } | Item::Pos { len, .. } | Item::Part { len, .. } | Item::MaskLayer { len, .. } => *len = n,
+        Item::Layer { len, .. } | Item::Pos { len, .. } | Item::Part { len, .. } | Item::MaskLayer { len, .. } | Item::Masked { layers: len, .. } => *len = n,
         _ => {}
     }
 }

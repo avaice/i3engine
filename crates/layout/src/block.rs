@@ -281,6 +281,7 @@ impl<'a> Lay<'a> {
             from,
             deco: 0,
             bw: [0; 4],
+            lines: incr::NO_OVER,
         };
         if self.depth >= MAX_DEPTH {
             if let Some(i) = self.inc.as_mut() {

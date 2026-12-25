@@ -1299,6 +1299,7 @@ impl<'a> Lay<'a> {
             from,
             deco: 0,
             bw: [0; 4],
+            lines: incr::NO_OVER,
         }
     }
 

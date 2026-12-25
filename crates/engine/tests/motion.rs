@@ -297,3 +297,27 @@ fn mixed_transforms() {
         near(m[i], want);
     }
 }
+
+// スタイルシートが変わっても、動いているものは続き、キーフレームは新しいものになる
+#[test]
+fn stylesheets_change_while_moving() {
+    let mut p = Page::new("#a { animation: k 1s linear } #b { opacity: 1; transition: opacity 1s linear } #b.x { opacity: 0 }", "<p id=a>x<p id=b>y");
+    p.class("b", "x");
+    near(p.opacity("b", 0.0), 1.0);
+    near(p.opacity("a", 500.0), 1.0);
+    let swap = |p: &mut Page, css: &str| {
+        p.sheets.add(css, Origin::Author, None);
+        let mut changes = p.doc.take_changes();
+        changes.sheets = true;
+        let cascade = p.sheets.cascade(&Env::default());
+        let up = cascade.update(p.styles.as_mut().unwrap(), &p.doc, &States::default(), &changes);
+        assert!(!up.damage_all);
+    };
+    // 後から書かれたキーフレームで動き始める。関係のないトランジションは続く
+    swap(&mut p, "@keyframes k { from { opacity: 0 } to { opacity: 1 } }");
+    near(p.opacity("b", 750.0), 0.25);
+    near(p.opacity("a", 750.0), 0.25);
+    // 同じ名前のキーフレームが後から来たら、時刻はそのままで入れ替わる
+    swap(&mut p, "@keyframes k { from { opacity: .8 } to { opacity: .4 } }");
+    near(p.opacity("a", 1000.0), 0.6);
+}

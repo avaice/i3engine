@@ -5,12 +5,12 @@
 // こうしておくと、箱を写したとき、その中の子孫の記録は書き直さずに済む。
 // 箱が返った後に親がずらした量（dx, dy）も記録に足していく。前回の出力からこれを引くと、箱が返った時点の出力になる。
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
-use engine::css::{Overflow, Position, Styles, Update};
+use engine::css::{Overflow, Position, Pseudo, Style, Styles, Update};
 use engine::{Changes, Document, NodeId, NodeKind, names};
 
 use crate::scroll::{Mover, Spec};
@@ -25,6 +25,8 @@ const NOREUSE: u8 = 1;
 const MOVER: u8 = 2;
 /// position: fixed（スクロールできる範囲に数えない）
 const FIXED: u8 = 4;
+/// 中に、親の高さが決まらないと解けない割合の高さがある（表のセルが、並べ直すかを決めるのに使う）
+const PCT: u8 = 8;
 
 /// 箱 1 つの記録
 #[derive(Clone, Copy)]
@@ -146,6 +148,8 @@ pub(crate) struct Frame {
     nc: u32,
     /// 入力のハッシュ（使い回せない文脈なら None）
     key: Option<u64>,
+    /// この箱に入る前の `Lay::pct_miss`（中の分だけを記録するため）
+    pct: bool,
     /// position: relative でずらした量（画素）
     rel: (i32, i32),
     /// 中の行の範囲（画素）
@@ -391,6 +395,26 @@ impl Hash {
     }
 }
 
+/// flex か grid の子を、本来の大きさで並べて測った結果。入力と中身が同じなら、並べずに使える
+#[derive(Clone, Copy)]
+pub(crate) struct Kept {
+    /// y 以外の入力のハッシュと、入力の y の端数（丸めが変わる）
+    key: u64,
+    part: i32,
+    value: (i32, i32),
+    /// 測ったときに `Lay::pct_miss` が立った
+    pct: bool,
+}
+
+/// 大きさを待つ画像の名前（data: は長いので、ハッシュで持つ）
+pub(crate) fn image_key(src: &str) -> u64 {
+    let mut h = Hash(src.len() as i64 as u64);
+    for c in src.as_bytes().chunks(8) {
+        h.add(c.iter().fold(0, |v, &b| v << 8 | b as i64));
+    }
+    h.finish()
+}
+
 /// 回り込みの要約に入れる数の上限。超えたら使い回さない
 const MAX_FLOATS: usize = 32;
 
@@ -545,6 +569,48 @@ impl<'a> Lay<'a> {
         None
     }
 
+    /// flex と grid の子を並べる。無名の項目と擬似要素の行の範囲は、場所が決まってから `settle_lines` で足す
+    pub(crate) fn item_box(&mut self, lay: impl FnOnce(&mut Self) -> BoxOut) -> BoxOut {
+        let before = self.inc.as_deref_mut().map(|i| (i.over(), i.set_over(NO_OVER)).0);
+        let mut out = lay(self);
+        if let (Some(i), Some(before)) = (self.inc.as_deref_mut(), before) {
+            out.lines = i.over();
+            i.set_over(before);
+        }
+        out
+    }
+
+    /// `item_box` で並べた子を (dx, dy) だけ動かした所に置いた。行の範囲を、並べている箱に足す
+    pub(crate) fn settle_lines(&mut self, out: &BoxOut, dx: i32, dy: i32) {
+        let (o, dx, dy) = (out.lines, px_of(dx), px_of(dy));
+        if let Some(inc) = self.inc.as_deref_mut().filter(|_| o != NO_OVER) {
+            inc.line([o[0] + dx, o[1] + dy, o[2] + dx, o[3] + dy]);
+        }
+    }
+
+    /// 前回までに測った結果があれば返す。kind は測り方の種類
+    pub(crate) fn kept(&mut self, node: NodeId, kind: u8, key: Option<u64>, y: i32) -> Option<(i32, i32)> {
+        let k = *self.kept.get(&(node.index() as u32, kind))?;
+        let host = crate::tree::host_of(node.index() as u32);
+        let clean = self.inc.as_deref()?.dirty.get(host as usize) == Some(&0);
+        if !clean || Some(k.key) != key || k.part != y & 63 {
+            return None;
+        }
+        if k.pct {
+            self.pct_miss.set(true);
+        }
+        Some(k.value)
+    }
+
+    /// 測った結果を、次の回のために覚える。pct は測る前の `pct_miss`
+    pub(crate) fn keep(&mut self, node: NodeId, kind: u8, key: Option<u64>, y: i32, value: (i32, i32), pct: bool) {
+        let miss = self.pct_miss.get();
+        if let (Some(key), Some(_)) = (key, &self.inc) {
+            self.kept.insert((node.index() as u32, kind), Kept { key, part: y & 63, value, pct: miss });
+        }
+        self.pct_miss.set(miss || pct);
+    }
+
     /// 前回の出力を使えるなら、写して返す
     pub(crate) fn reuse(&mut self, node: NodeId, st: Style<'a>, cx: &Ctx, key: u64, from: Mark) -> Option<BoxOut> {
         // line-clamp の中と、line-clamp の箱は、行の数え方が変わるので使い回さない
@@ -678,6 +744,9 @@ impl<'a> Lay<'a> {
         inc.write(slot, nr);
         inc.kids.push(slot);
         inc.reused += 1;
+        if r.flags & PCT != 0 {
+            self.pct_miss.set(true);
+        }
         let b = st.border.width;
         Some(BoxOut {
             x: r.ox,
@@ -693,6 +762,7 @@ impl<'a> Lay<'a> {
             from,
             deco: r.deco,
             bw: [self.px(b[0]), self.px(b[1]), self.px(b[2]), self.px(b[3])],
+            lines: NO_OVER,
         })
     }
 
@@ -702,6 +772,7 @@ impl<'a> Lay<'a> {
         let (nt, nn) = (self.out.text.len() as u32, self.link_nodes.len() as u32);
         let Some(inc) = self.inc.as_deref_mut() else { return };
         let Some(&pf) = inc.frames.last() else { return };
+        let pct = self.pct_miss.replace(false);
         let mut f = Frame {
             node: node.index() as u32,
             ok: false,
@@ -721,6 +792,7 @@ impl<'a> Lay<'a> {
             nn,
             nc: from.c,
             key,
+            pct,
             rel: (0, 0),
             over: NO_OVER,
         };
@@ -777,6 +849,10 @@ impl<'a> Lay<'a> {
         if key.is_none() || to.a > from.a || to.f > from.f || in_clamp {
             flags |= NOREUSE;
         }
+        if self.pct_miss.get() {
+            flags |= PCT;
+        }
+        self.pct_miss.set(self.pct_miss.get() || f.pct);
         let slot = inc.slot(node.index() as u32);
         if inc.recs[slot as usize].pass == inc.pass {
             flags |= NOREUSE;
@@ -845,6 +921,10 @@ pub struct Layouter {
     /// 空いている recs
     free: Vec<u32>,
     memo: Vec<(i32, i32)>,
+    kept: BTreeMap<(u32, u8), Kept>,
+    waiting: BTreeSet<(u64, u32)>,
+    /// 大きさが分かったばかりの画像
+    arrived: Vec<u64>,
     fonts: Vec<Box<FontInfo>>,
     dirty: Vec<u8>,
     touched: Vec<u32>,
@@ -899,6 +979,9 @@ impl Layouter {
             slots: Vec::new(),
             free: Vec::new(),
             memo: Vec::new(),
+            kept: BTreeMap::new(),
+            waiting: BTreeSet::new(),
+            arrived: Vec::new(),
             fonts: Vec::new(),
             dirty: Vec::new(),
             touched: Vec::new(),
@@ -939,6 +1022,43 @@ impl Layouter {
     /// 要素が変わった（フォームの入力値など、DOM の変更として伝わらないもの）
     pub fn mark(&mut self, node: NodeId) {
         self.seeds.push(node.index() as u32);
+    }
+
+    /// 画像 src の大きさが分かった。それを使う要素だけを、次に並べ直す
+    pub fn image_ready(&mut self, src: &str) {
+        let key = image_key(src);
+        let nodes: Vec<u32> = self.waiting.range((key, 0)..=(key, u32::MAX)).map(|w| w.1).collect();
+        for &n in &nodes {
+            self.waiting.remove(&(key, n));
+        }
+        self.seeds.extend(nodes);
+        self.arrived.push(key);
+    }
+
+    // 大きさの分かった画像を、背景・マスク・枠・リストの印に使う要素を seeds に足す
+    fn mark_arrived(&mut self, doc: &Document, styles: &Styles) {
+        let keys = core::mem::take(&mut self.arrived);
+        if keys.is_empty() {
+            return;
+        }
+        // 同じ画像の並びは、1 度だけ調べる
+        let mut known: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut uses = |st: Style<'_>| {
+            [st.border.background_image, st.border.mask_image, st.border.border_image_source, st.text.list_style_image].into_iter().filter(|&id| id != 0).any(|id| {
+                *known.entry(id).or_insert_with(|| {
+                    let url = |i: &engine::css::Image| matches!(i, engine::css::Image::Url(u) if keys.contains(&image_key(styles.string(*u).trim())));
+                    styles.images(id).iter().any(url)
+                })
+            })
+        };
+        for i in 0..doc.len() {
+            let node = NodeId::from_index(i);
+            let Some(st) = styles.used(node) else { continue };
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop, Pseudo::FirstLetter];
+            if uses(st) || pseudos.into_iter().any(|p| styles.used_pseudo(node, p).is_some_and(&mut uses)) {
+                self.seeds.push(i as u32);
+            }
+        }
     }
 
     /// DOM の変更（`Document::take_changes`）を伝える
@@ -1287,6 +1407,7 @@ impl Layouter {
         let vp = (viewport.width, viewport.height, viewport.scale);
         let n = doc.len();
         let full = self.all || self.store.is_none() || self.viewport != Some(vp) || self.blends != styles.blends() || self.deep || n < self.doc_len;
+        self.mark_arrived(doc, styles);
         if !full && self.seeds.is_empty() && self.fresh.is_empty() {
             self.stats = Stats::default();
             return &self.store.as_ref().unwrap_or_else(|| unreachable!()).list;
@@ -1311,6 +1432,8 @@ impl Layouter {
             self.free.clear();
             self.slots.fill(NONE);
             self.memo.fill((UNSET, 0));
+            self.waiting.clear();
+            self.kept.clear();
             self.store = None;
             self.scrollers.clear();
             self.grids.clear();
@@ -1327,6 +1450,8 @@ impl Layouter {
         l.grids = core::mem::take(&mut self.grids);
         l.fonts = core::mem::take(&mut self.fonts);
         l.memo = core::mem::take(&mut self.memo);
+        l.waiting = core::mem::take(&mut self.waiting);
+        l.kept = core::mem::take(&mut self.kept);
         let mut frames = core::mem::take(&mut self.frames);
         frames.clear();
         frames.push(Frame {
@@ -1348,6 +1473,7 @@ impl Layouter {
             nn: 0,
             nc: 0,
             key: None,
+            pct: false,
             rel: (0, 0),
             over: NO_OVER,
         });
@@ -1413,6 +1539,8 @@ impl Layouter {
         self.touched.clear();
         self.fonts = core::mem::take(&mut l.fonts);
         self.memo = core::mem::take(&mut l.memo);
+        self.waiting = core::mem::take(&mut l.waiting);
+        self.kept = core::mem::take(&mut l.kept);
         let specs = l.specs();
         self.view_ov = l.view_ov;
         let (mut list, extra) = l.finish(true);
@@ -1451,6 +1579,7 @@ impl Layouter {
     fn mark_dirty(&mut self, doc: &Document) {
         let n = doc.len();
         let alive = |i: u32| (i as usize) < n && doc.is_alive(NodeId::from_index(i as usize));
+        let mut gone = BTreeSet::new();
         for k in 0..self.fresh.len() {
             let r = self.fresh[k];
             if !alive(r) {
@@ -1463,6 +1592,7 @@ impl Layouter {
                     self.free.push(s);
                 }
                 self.memo[x.index()] = (UNSET, 0);
+                gone.insert(x.index() as u32);
             }
             self.seeds.push(r);
         }
@@ -1495,5 +1625,10 @@ impl Layouter {
                 x = doc.flat_parent(m);
             }
         }
+        let dirty = &self.dirty;
+        self.kept.retain(|&(n, _), _| {
+            let host = crate::tree::host_of(n);
+            dirty.get(host as usize) == Some(&0) && !gone.contains(&host)
+        });
     }
 }
