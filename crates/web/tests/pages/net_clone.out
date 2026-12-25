@@ -1,0 +1,11 @@
+both 35 35
+cancel original true false pending 35 undefined
+cancel clone pending 35 undefined
+clone of clone 35
+cancel both resolved
+read then cancel 35
+clone after body 35
+tee undefined 0,1,2 undefined
+tee both ["one","two"]
+tee error true,true
+chunks true true 1,2
