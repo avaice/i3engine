@@ -28,6 +28,8 @@ pub struct Context {
     pub secure: bool,
     /// 祖先に別のサイトの文書がある
     pub third_party: bool,
+    /// 文書を取ってきた相手の場所
+    pub space: Space,
 }
 
 /// 通信の要求元
@@ -40,6 +42,7 @@ pub struct Client {
     pub app: bool,
     pub secure: bool,
     pub third_party: bool,
+    pub space: Space,
 }
 
 impl Context {
@@ -53,7 +56,8 @@ impl Context {
 
     pub fn client(&self, url: &str) -> Client {
         let secure = self.secure || url.starts_with("https:");
-        Client { url: String::from(url), origin: self.origin(url), csp: self.csp.clone(), app: self.app, secure, third_party: self.third_party }
+        let space = if self.app || url.starts_with("file:") { Space::Loopback } else { self.space };
+        Client { url: String::from(url), origin: self.origin(url), csp: self.csp.clone(), app: self.app, secure, third_party: self.third_party, space }
     }
 }
 
@@ -111,6 +115,31 @@ impl Sandbox {
 }
 
 // ---- 通信の検査 ----
+
+/// IP アドレスの場所（Local Network Access の IP address space）。内側のものほど小さい
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Space {
+    Loopback,
+    Local,
+    #[default]
+    Public,
+}
+
+impl Space {
+    pub fn of(ip: [u8; 4]) -> Space {
+        match ip {
+            [127, ..] | [198, 18 | 19, ..] | [0, 0, 0, 0] => Space::Loopback,
+            [0 | 10, ..] | [100, 64..=127, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..] => Space::Local,
+            _ => Space::Public,
+        }
+    }
+}
+
+/// Local Network Access check。つなぐ相手の IP アドレスが分かったら呼ぶ。文書より内側の相手には許可が要り、尋ねる手段がないので断る
+pub fn may_connect(client: &Client, url: &Url, ip: [u8; 4]) -> bool {
+    let own = client.same_origin(url) && Url::parse(&client.origin, None).is_some_and(|origin| trustworthy(&origin));
+    own || Space::of(ip) >= client.space
+}
 
 /// 何のための通信か
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -790,5 +819,31 @@ mod tests {
         let boxed = Context { sandbox: Sandbox::parse("allow-scripts"), ..Default::default() };
         assert_eq!(boxed.origin("https://a.test/"), "null");
         assert!(boxed.sandbox.blocks(Sandbox::FORMS) && !boxed.sandbox.blocks(Sandbox::SCRIPTS));
+    }
+
+    #[test]
+    fn spaces() {
+        for ip in [[127, 0, 0, 1], [127, 255, 0, 1], [0, 0, 0, 0], [198, 18, 0, 1], [198, 19, 255, 255]] {
+            assert_eq!(Space::of(ip), Space::Loopback, "{ip:?}");
+        }
+        for ip in [[10, 0, 0, 1], [172, 16, 0, 1], [172, 31, 0, 1], [192, 168, 1, 1], [169, 254, 0, 1], [100, 64, 0, 1], [100, 127, 0, 1], [0, 0, 0, 1]] {
+            assert_eq!(Space::of(ip), Space::Local, "{ip:?}");
+        }
+        for ip in [[8, 8, 8, 8], [172, 15, 0, 1], [172, 32, 0, 1], [192, 167, 0, 1], [100, 63, 0, 1], [100, 128, 0, 1], [198, 20, 0, 1]] {
+            assert_eq!(Space::of(ip), Space::Public, "{ip:?}");
+        }
+        let (public, local, loopback) = ([8, 8, 8, 8], [192, 168, 1, 1], [127, 0, 0, 1]);
+        let ok = |space, from: &str, to: &str, ip| may_connect(&Context { space, ..Default::default() }.client(from), &url(to), ip);
+        assert!(ok(Space::Public, "https://a.test/", "https://b.test/", public));
+        assert!(!ok(Space::Public, "https://a.test/", "https://b.test/", local));
+        assert!(!ok(Space::Public, "https://a.test/", "http://localhost/", loopback));
+        assert!(ok(Space::Local, "http://a.test/", "http://b.test/", local));
+        assert!(!ok(Space::Local, "http://a.test/", "http://localhost/", loopback));
+        assert!(ok(Space::Loopback, "http://localhost/", "http://b.test/", local));
+        // 同じ出どころなら、途中で書き換えられないときだけ
+        assert!(ok(Space::Public, "https://a.test/", "https://a.test/x", local));
+        assert!(!ok(Space::Public, "http://a.test/", "http://a.test/x", local));
+        assert!(ok(Space::Public, "file:///a.html", "http://b.test/", local));
+        assert!(!ok(Space::Public, "about:blank", "http://b.test/", local));
     }
 }
