@@ -7,7 +7,7 @@ use paint::{Image, Painter};
 pub const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts");
 
 pub const fn spec(px: u16) -> FontSpec {
-    FontSpec { mono: false, bold: false, italic: false, px, weight: 400, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0 }
+    FontSpec { mono: false, bold: false, italic: false, px, weight: 400, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0, turn: 0, glyphs: layout::Glyphs::Along }
 }
 
 /// 足りないフォントを fontsから読む。読めなければ false

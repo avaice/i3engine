@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::hash::{Hash, Hasher};
 
 use super::color::Interpolation;
+use super::props::{LAST_BIT, SAFE_BIT, UNSAFE_BIT};
 use super::syntax::Texts;
 use super::value::{CalcOp, Color, Len, ONE, PX};
 use crate::atom::Atom;
@@ -533,6 +534,108 @@ keywords!(ListStyleType {
 });
 keywords!(ListStylePosition { Outside = k::OUTSIDE, Inside = k::INSIDE });
 keywords!(Direction { Ltr = k::LTR, Rtl = k::RTL });
+keywords!(WritingMode {
+    HorizontalTb = k::HORIZONTAL_TB | k::LR | k::LR_TB | k::RL | k::RL_TB,
+    VerticalRl = k::VERTICAL_RL | k::TB | k::TB_RL,
+    VerticalLr = k::VERTICAL_LR,
+    SidewaysRl = k::SIDEWAYS_RL,
+    SidewaysLr = k::SIDEWAYS_LR,
+});
+keywords!(SkipInk { Auto = k::AUTO, None = k::NONE, All = k::ALL });
+keywords!(TextOrientation { Mixed = k::MIXED, Upright = k::UPRIGHT, Sideways = k::SIDEWAYS | k::SIDEWAYS_RIGHT });
+
+// 縦横の向きを入れ替えたもの。turned は、縦に並べるときに使う
+impl BoxStyle {
+    pub(crate) fn turned(&self) -> BoxStyle {
+        let mut b = self.clone();
+        (b.overflow_x, b.overflow_y) = (self.overflow_y, self.overflow_x);
+        b.aspect_ratio.ratio = self.aspect_ratio.ratio.map(|(w, h)| (h, w));
+        b
+    }
+}
+
+impl SizeStyle {
+    pub(crate) fn turned(&self, axes: Axes) -> SizeStyle {
+        SizeStyle {
+            width: self.height,
+            height: self.width,
+            min_width: self.min_height,
+            min_height: self.min_width,
+            max_width: self.max_height,
+            max_height: self.max_width,
+            intrinsic: [self.intrinsic[1], self.intrinsic[0]],
+            margin: axes.turn(self.margin),
+            padding: axes.turn(self.padding),
+            inset: axes.turn(self.inset),
+        }
+    }
+}
+
+impl BorderStyle {
+    pub(crate) fn turned(&self, axes: Axes) -> BorderStyle {
+        let mut b = self.clone();
+        b.width = axes.turn(self.width);
+        b.style = axes.turn(self.style);
+        b.color = axes.turn(self.color);
+        // 左上・右上・右下・左下の角を、両隣の辺で引く
+        let sides = axes.sides();
+        b.radius = [(0, 3), (0, 1), (2, 1), (2, 3)].map(|(block, inline)| {
+            let has = |c: &(usize, usize)| *c == (sides[block], sides[inline]) || *c == (sides[inline], sides[block]);
+            let [x, y] = self.radius[[(0, 3), (0, 1), (2, 1), (2, 3)].iter().position(has).unwrap_or(0)];
+            [y, x]
+        });
+        b
+    }
+}
+
+/// 書く向きで決まる、論理の辺と画面の辺の対応。論理の側は、横書きと同じ「上が行の並びの始まり、左が行の始まり」で数える
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[repr(u8)]
+pub enum Axes {
+    /// 行は上から下へ並ぶ
+    #[default]
+    Down,
+    /// 行は右から左へ並び、字は上から下へ進む
+    Left,
+    /// 行は左から右へ並び、字は上から下へ進む
+    Right,
+    /// 行は左から右へ並び、字は下から上へ進む
+    RightUp,
+}
+
+impl Axes {
+    pub(crate) const VERTICAL: [Axes; 3] = [Axes::Left, Axes::Right, Axes::RightUp];
+
+    pub fn vertical(self) -> bool {
+        self != Axes::Down
+    }
+
+    /// 論理の上・右・下・左が、画面の上・右・下・左（0〜3）のどれか
+    pub fn sides(self) -> [usize; 4] {
+        match self {
+            Axes::Down => [0, 1, 2, 3],
+            Axes::Left => [1, 2, 3, 0],
+            Axes::Right => [3, 2, 1, 0],
+            Axes::RightUp => [3, 0, 1, 2],
+        }
+    }
+
+    /// 画面の 4 辺の値を、論理の 4 辺の順にする
+    pub fn turn<T: Copy>(self, v: [T; 4]) -> [T; 4] {
+        self.sides().map(|i| v[i])
+    }
+}
+
+impl WritingMode {
+    pub fn axes(self) -> Axes {
+        match self {
+            WritingMode::HorizontalTb => Axes::Down,
+            WritingMode::VerticalRl | WritingMode::SidewaysRl => Axes::Left,
+            WritingMode::VerticalLr => Axes::Right,
+            WritingMode::SidewaysLr => Axes::RightUp,
+        }
+    }
+}
 keywords!(Cursor {
     Auto = k::AUTO,
     Default = k::DEFAULT,
@@ -620,8 +723,8 @@ keywords!(
         Auto = k::AUTO,
         Normal = k::NORMAL,
         Stretch = k::STRETCH,
-        Start = k::START | k::SELF_START,
-        End = k::END | k::SELF_END,
+        Start = k::START,
+        End = k::END,
         FlexStart = k::FLEX_START,
         FlexEnd = k::FLEX_END,
         Center = k::CENTER,
@@ -631,6 +734,8 @@ keywords!(
         SpaceEvenly = k::SPACE_EVENLY,
         Left = k::LEFT,
         Right = k::RIGHT,
+        SelfStart = k::SELF_START,
+        SelfEnd = k::SELF_END,
     }
 );
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -774,6 +879,14 @@ pub enum Track {
     Repeat(RepeatCount, u32),
 }
 
+/// subgrid に続く並びを、auto-fill の前・中身・後ろに分ける
+pub fn subgrid_parts(list: &[Track]) -> (&[Track], &[Track], &[Track]) {
+    let Some(at) = list.iter().position(|t| matches!(t, Track::Repeat(..))) else { return (list, &[], &[]) };
+    let n = if let Track::Repeat(_, n) = list[at] { n as usize } else { 0 };
+    let (body, tail) = list[at + 1..].split_at(n.min(list.len() - at - 1));
+    (&list[..at], body, tail)
+}
+
 /// grid-template-areas の 1 領域。行と列は 0 始まりで、終わりは含まない。
 /// 並びの先頭の 1 つは全体の大きさ（名前は u32::MAX）
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -870,6 +983,9 @@ pub struct TextStyle {
     pub list_style_position: ListStylePosition,
     pub visibility: Visibility,
     pub direction: Direction,
+    pub writing_mode: WritingMode,
+    pub text_orientation: TextOrientation,
+    pub text_decoration_skip_ink: SkipInk,
     pub cursor: Cursor,
     pub border_collapse: BorderCollapse,
     pub border_spacing: [i32; 2],
@@ -1291,6 +1407,18 @@ pub struct FlexStyle {
     pub clip_margin: i32,
     /// safe を付けた揃え（justify-content 1、align-items 2、align-self 4、align-content 8、justify-items 16、justify-self 32）
     pub safe: u8,
+    /// unsafe を付けた揃え（印は safe と同じ）
+    pub loose: u8,
+    /// last baseline の揃え（印は safe と同じ）
+    pub last: u8,
+}
+
+impl FlexStyle {
+    pub(crate) fn mark(&mut self, v: i32, bit: u8) {
+        for (set, flag) in [(&mut self.safe, SAFE_BIT), (&mut self.loose, UNSAFE_BIT), (&mut self.last, LAST_BIT)] {
+            *set = *set & !bit | if v & flag != 0 { bit } else { 0 };
+        }
+    }
 }
 
 /// grid。トラックの並びと領域は `Styles::tracks` `Styles::areas` で引く（0 は none）
@@ -1353,6 +1481,9 @@ impl TextStyle {
             list_style_position: ListStylePosition::Outside,
             visibility: Visibility::Visible,
             direction: Direction::Ltr,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
+            text_decoration_skip_ink: SkipInk::Auto,
             cursor: Cursor::Auto,
             border_collapse: BorderCollapse::Separate,
             border_spacing: [0, 0],
@@ -1547,6 +1678,8 @@ impl FlexStyle {
             gutter: 0,
             clip_margin: 0,
             safe: 0,
+            loose: 0,
+            last: 0,
         }
     }
 }

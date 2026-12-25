@@ -2,7 +2,7 @@
 use alloc::string::String;
 use core::ops::Deref;
 
-use engine::css::{Pseudo, Style, Styles};
+use engine::css::{Axes, Pseudo, Style, Styles};
 use engine::{Atom, Document, Namespace, NodeId, NodeKind, names};
 
 use crate::counter::{Counters, Run};
@@ -207,9 +207,9 @@ fn item_of(pseudo: NodeId, item: usize) -> NodeId {
     NodeId::from_index(pseudo.index() | item << ITEM_SHIFT)
 }
 
-/// 計算済みスタイル。擬似要素のノードも引ける
+/// 計算済みスタイル。擬似要素のノードも引ける。辺と縦横は、いま並べている向き（1）の論理のもの
 #[derive(Clone, Copy)]
-pub(crate) struct TreeStyles<'a>(pub &'a Styles);
+pub(crate) struct TreeStyles<'a>(pub &'a Styles, pub Axes);
 
 impl Deref for TreeStyles<'_> {
     type Target = Styles;
@@ -223,10 +223,10 @@ impl<'a> TreeStyles<'a> {
     #[inline]
     pub fn get(&self, n: NodeId) -> Option<Style<'a>> {
         if !is_generated(n) {
-            return self.0.used(n);
+            return self.0.used_along(n, self.1);
         }
         let (host, which, item) = parts(n);
-        let st = self.0.used_pseudo(host, which)?;
+        let st = self.0.used_pseudo_along(host, which, self.1)?;
         Some(if item == 0 { st } else { self.0.anonymous(st) })
     }
 
@@ -244,7 +244,7 @@ impl<'a> TreeStyles<'a> {
     }
 
     pub fn pseudo(&self, n: NodeId, which: Pseudo) -> Option<Style<'a>> {
-        if is_generated(n) { None } else { self.0.used_pseudo(n, which) }
+        if is_generated(n) { None } else { self.0.used_pseudo_along(n, which, self.1) }
     }
 }
 

@@ -10,9 +10,8 @@ use core::hash::Hasher;
 use super::complex::Cx;
 use super::media::{self, Env};
 use super::props::{
-    SAFE_BIT,
     Decl, DeclParser, L_AUTO, L_CONTENT, L_FIT_CONTENT, L_MAX_CONTENT, L_MIN_CONTENT, L_NONE, L_NORMAL, L_STRETCH, Names,
-    LOGICAL, PROP_CUSTOM, Vk, WIDE_INHERIT, WIDE_INITIAL, WIDE_REVERT, WIDE_REVERT_LAYER,
+    Flow, LOGICAL, PROP_CUSTOM, Vk, WIDE_INHERIT, WIDE_INITIAL, WIDE_REVERT, WIDE_REVERT_LAYER,
 };
 use super::props_gen::{INHERITED, PROP_COUNT, PROPS, Prop};
 use super::registered::{self, Registered};
@@ -691,6 +690,11 @@ pub struct Styles {
     /// zoom で伸ばしたスタイルの番号（伸ばす前の番号から引く）と、ids をどこまで見たか
     zoomed: BTreeMap<u32, u32>,
     zoom_seen: usize,
+    /// 縦書きの並べ方で使う、辺を論理の向きに読み替えたスタイル（`Axes::VERTICAL` の順。ids と同じ番号で引く）。使う向きだけ作る
+    turned: [Vec<StyleIds>; 3],
+    /// 使う向き（`Axes::VERTICAL` の順の bit）と、text をどこまで見たか
+    turns: u8,
+    turn_seen: usize,
     text: Interner<TextStyle>,
     boxs: Interner<BoxStyle>,
     size: Interner<SizeStyle>,
@@ -807,6 +811,9 @@ impl Styles {
             ids: Interner::new(),
             zoomed: BTreeMap::new(),
             zoom_seen: 0,
+            turned: Default::default(),
+            turns: 0,
+            turn_seen: 0,
             text: Interner::new(),
             boxs: Interner::new(),
             size: Interner::new(),
@@ -837,8 +844,11 @@ impl Styles {
     }
 
     fn view(&self, id: u32) -> Option<Style<'_>> {
-        let ids = self.ids.items.get(id as usize)?;
-        Some(Style {
+        Some(self.group(self.ids.items.get(id as usize)?))
+    }
+
+    fn group(&self, ids: &StyleIds) -> Style<'_> {
+        Style {
             text: &self.text.items[ids.text as usize],
             boxs: &self.boxs.items[ids.boxs as usize],
             size: &self.size.items[ids.size as usize],
@@ -847,7 +857,7 @@ impl Styles {
             grid: &self.grid.items[ids.grid as usize],
             motion: &self.motion.items[ids.motion as usize],
             zoom: self.text.items[ids.text as usize].zoom,
-        })
+        }
     }
 
     /// 無名の箱のスタイル。継承する値は parent から、ほかは初期値
@@ -877,6 +887,47 @@ impl Styles {
     /// 並べるときに使う、擬似要素のスタイル
     pub fn used_pseudo(&self, node: NodeId, which: Pseudo) -> Option<Style<'_>> {
         self.zoomed_view(self.pseudo_id(node, which)?)
+    }
+
+    /// used の、辺を axes の論理の向きに読み替えたもの
+    pub fn used_along(&self, node: NodeId, axes: Axes) -> Option<Style<'_>> {
+        self.along(*self.node_style.get(node.index())?, axes)
+    }
+
+    /// used_pseudo の、辺を axes の論理の向きに読み替えたもの
+    pub fn used_pseudo_along(&self, node: NodeId, which: Pseudo, axes: Axes) -> Option<Style<'_>> {
+        self.along(self.pseudo_id(node, which)?, axes)
+    }
+
+    fn along(&self, id: u32, axes: Axes) -> Option<Style<'_>> {
+        let Some(at) = Axes::VERTICAL.iter().position(|&a| a == axes) else { return self.zoomed_view(id) };
+        let zoom = self.view(id)?.zoom;
+        let id = if zoom == ONE { id } else { *self.zoomed.get(&id)? };
+        Some(Style { zoom, ..self.group(self.turned[at].get(id as usize)?) })
+    }
+
+    /// 縦書きの要素があるか
+    pub fn has_vertical(&self) -> bool {
+        self.turns != 0
+    }
+
+    // 縦書きの文書なら、新しくできたスタイルの、辺を読み替えたものを作っておく
+    fn apply_axes(&mut self) {
+        for t in &self.text.items[self.turn_seen..] {
+            if let Some(at) = Axes::VERTICAL.iter().position(|&a| a == t.writing_mode.axes()) {
+                self.turns |= 1 << at;
+            }
+        }
+        self.turn_seen = self.text.items.len();
+        for (at, axes) in Axes::VERTICAL.into_iter().enumerate().filter(|(at, _)| self.turns & 1 << at != 0) {
+            while let Some(&ids) = self.ids.items.get(self.turned[at].len()) {
+                let boxs = self.boxs.items[ids.boxs as usize].turned();
+                let size = self.size.items[ids.size as usize].turned(axes);
+                let border = self.border.items[ids.border as usize].turned(axes);
+                let ids = StyleIds { boxs: self.boxs.intern(&boxs), size: self.size.intern(&size), border: self.border.intern(&border), ..ids };
+                self.turned[at].push(ids);
+            }
+        }
     }
 
     fn zoomed_view(&self, id: u32) -> Option<Style<'_>> {
@@ -1320,7 +1371,7 @@ struct Computer<'a> {
     generation: u32,
     touched: Vec<u16>,
     /// 計算中の要素を右から左へ書くか
-    rtl: bool,
+    flow: Flow,
     customs: Vec<(u32, u32)>,
     /// currentcolor の色
     current: Color,
@@ -1378,19 +1429,14 @@ struct Computer<'a> {
     still: bool,
 }
 
-// var() を含む宣言の aux。左右を入れ替えてある
-const MIRRORED: u8 = 1;
-
-// 書く向きで左右が決まる宣言を、左右の決まったプロパティの宣言にする
-fn physical(d: Decl, rtl: bool) -> Decl {
+// 書く向きで辺が決まる宣言を、辺の決まったプロパティの宣言にする。var() を含む宣言の aux には、向きを残す
+fn physical(d: Decl, flow: Flow) -> Decl {
     if d.prop & LOGICAL == 0 {
         return d;
     }
     let prop = d.prop & !LOGICAL;
-    match super::props::mirror(prop) {
-        Some(prop) if rtl => Decl { prop, aux: if d.kind == Vk::Pending { MIRRORED } else { d.aux }, ..d },
-        _ => Decl { prop, ..d },
-    }
+    let aux = if d.kind == Vk::Pending { flow.code() } else { d.aux };
+    Decl { prop: flow.physical(prop).unwrap_or(prop), aux, ..d }
 }
 
 const EMPTY_DECL: Decl = Decl { prop: 0, kind: Vk::Wide, aux: 0, v: 0, x: 0 };
@@ -1462,6 +1508,7 @@ macro_rules! fields {
         WordBreak => w.text.word_break, OverflowWrap => w.text.overflow_wrap, LetterSpacing => w.text.letter_spacing,
         WordSpacing => w.text.word_spacing, TextIndent => w.text.text_indent, ListStyleType => w.text.list_style_type,
         ListStylePosition => w.text.list_style_position, Visibility => w.text.visibility, Direction => w.text.direction,
+        WritingMode => w.text.writing_mode, TextOrientation => w.text.text_orientation, TextDecorationSkipInk => w.text.text_decoration_skip_ink,
         Cursor => w.text.cursor, BorderCollapse => w.text.border_collapse, BorderSpacingX => w.text.border_spacing[0],
         BorderSpacingY => w.text.border_spacing[1], CaptionSide => w.text.caption_side, EmptyCells => w.text.empty_cells,
         Fill => w.text.fill, Stroke => w.text.stroke, StrokeWidth => w.text.stroke_width,
@@ -1727,7 +1774,7 @@ impl<'a> Computer<'a> {
             stamp: [0; PROP_COUNT],
             generation: 0,
             touched: Vec::new(),
-            rtl: false,
+            flow: Flow::default(),
             customs: Vec::new(),
             current: Color::BLACK,
             match_cache: MatchCache::new(),
@@ -1934,6 +1981,7 @@ impl<'a> Computer<'a> {
         self.styles.pseudo.sort_unstable();
         self.styles.mark_pseudo();
         self.styles.apply_zoom();
+        self.styles.apply_axes();
         self.styles.stats.shapes = self.shape_reps.len() as u32;
         self.styles.stats.chains = self.chains.items.len() as u32;
     }
@@ -2940,14 +2988,14 @@ impl<'a> Computer<'a> {
             }
             let (normal, important) = self.block(m.block);
             let decls = if m.important { important } else { normal };
-            if let Some(d) = decls.iter().rev().map(|&d| physical(d, self.rtl)).find(|d| d.prop == prop) {
+            if let Some(d) = decls.iter().rev().map(|&d| physical(d, self.flow)).find(|d| d.prop == prop) {
                 return Some((d, m.level));
             }
         }
         None
     }
 
-    // プロパティごとに勝つ宣言を選ぶ。書く向きで左右が決まる宣言があれば true
+    // プロパティごとに勝つ宣言を選ぶ。書く向きで辺が決まる宣言があれば true
     fn pick(&mut self, matched: &[Matched]) -> bool {
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
@@ -2966,7 +3014,7 @@ impl<'a> Computer<'a> {
                     self.customs.push((d.x, d.v as u32));
                 } else {
                     logical |= d.prop & LOGICAL != 0;
-                    let d = physical(d, self.rtl);
+                    let d = physical(d, self.flow);
                     let p = d.prop as usize;
                     if p >= PROP_COUNT {
                         continue;
@@ -3007,18 +3055,23 @@ impl<'a> Computer<'a> {
 
     fn cascade(&mut self, matched: &[Matched], parent_style: u32, pseudo: u8) -> u32 {
         let parent = if parent_style == NONE { 0 } else { self.styles.ids.items[parent_style as usize].text };
-        let inherited = self.styles.text.items[parent as usize].direction;
-        self.rtl = false;
+        let inherited = (self.styles.text.items[parent as usize].direction, self.styles.text.items[parent as usize].writing_mode);
+        self.flow = Flow::default();
         if self.pick(matched) {
-            // 書く向きで左右が変わる宣言がある。右から左なら、入れ替えて選び直す
-            let d = self.winners[Prop::Direction as usize];
-            self.rtl = match d.kind {
-                _ if self.stamp[Prop::Direction as usize] != self.generation => inherited == Direction::Rtl,
-                Vk::Kw => Direction::from_u8(d.v as u8) == Direction::Rtl,
-                Vk::Wide if d.v == WIDE_INITIAL => false,
-                _ => inherited == Direction::Rtl,
+            // 書く向きで辺が変わる宣言がある。横書きで左から右でなければ、読み替えて選び直す
+            let chosen = |p: Prop, inherited: u8| {
+                let d = self.winners[p as usize];
+                match d.kind {
+                    _ if self.stamp[p as usize] != self.generation => inherited,
+                    Vk::Kw => d.v as u8,
+                    Vk::Wide if d.v == WIDE_INITIAL => 0,
+                    _ => inherited,
+                }
             };
-            if self.rtl {
+            let direction = Direction::from_u8(chosen(Prop::Direction, inherited.0 as u8));
+            let mode = WritingMode::from_u8(chosen(Prop::WritingMode, inherited.1 as u8));
+            self.flow = Flow { axes: mode.axes(), rtl: direction == Direction::Rtl };
+            if !self.flow.plain() {
                 self.pick(matched);
             }
         }
@@ -3232,6 +3285,9 @@ impl<'a> Computer<'a> {
                     | Display::TableCaption => Display::Block,
                     d => d,
                 };
+            } else if boxs.display == Display::Inline && w.text.writing_mode != parent_text.writing_mode {
+                // 親と向きの違う行内の箱は、行内のブロックになる（CSS Writing Modes 4 §3.1）
+                boxs.display = Display::InlineBlock;
             }
         }
         let boxs = finish_box(boxs, w.text.color);
@@ -3664,8 +3720,11 @@ impl<'a> Computer<'a> {
                 range
             }
         };
-        let from = if d.aux == MIRRORED { super::props::mirror(d.prop).unwrap_or(d.prop) } else { d.prop };
-        let found = self.local_decls[range.0 as usize..(range.0 + range.1) as usize].iter().find(|r| r.prop & !LOGICAL == from)?;
+        let flow = Flow::from_code(d.aux);
+        let found = self.local_decls[range.0 as usize..(range.0 + range.1) as usize].iter().find(|r| {
+            let own = r.prop & !LOGICAL;
+            own == d.prop && d.aux == 0 || d.aux != 0 && flow.physical(own) == Some(d.prop)
+        })?;
         Some(Decl { prop: d.prop, ..*found })
     }
 
@@ -3979,6 +4038,9 @@ impl<'a> Computer<'a> {
                 }
             }
             Prop::Direction => t.direction = Direction::from_u8(kw),
+            Prop::WritingMode => t.writing_mode = WritingMode::from_u8(kw),
+            Prop::TextOrientation => t.text_orientation = TextOrientation::from_u8(kw),
+            Prop::TextDecorationSkipInk => t.text_decoration_skip_ink = SkipInk::from_u8(kw),
             Prop::Cursor => t.cursor = Cursor::from_u8(kw),
             Prop::BorderCollapse => t.border_collapse = BorderCollapse::from_u8(kw),
             Prop::BorderSpacingX => t.border_spacing[0] = self.px(d, units).unwrap_or(t.border_spacing[0]),
@@ -4419,27 +4481,27 @@ impl<'a> Computer<'a> {
             Prop::FlexBasis => f.basis = self.len(d, units).unwrap_or(f.basis),
             Prop::JustifyContent => {
                 f.justify_content = Align::from_u8(kw);
-                f.safe = (f.safe & !1) | if d.v & SAFE_BIT != 0 { 1 } else { 0 };
+                f.mark(d.v, 1);
             }
             Prop::AlignItems => {
                 f.align_items = Align::from_u8(kw);
-                f.safe = (f.safe & !2) | if d.v & SAFE_BIT != 0 { 2 } else { 0 };
+                f.mark(d.v, 2);
             }
             Prop::AlignSelf => {
                 f.align_self = Align::from_u8(kw);
-                f.safe = (f.safe & !4) | if d.v & SAFE_BIT != 0 { 4 } else { 0 };
+                f.mark(d.v, 4);
             }
             Prop::AlignContent => {
                 f.align_content = Align::from_u8(kw);
-                f.safe = (f.safe & !8) | if d.v & SAFE_BIT != 0 { 8 } else { 0 };
+                f.mark(d.v, 8);
             }
             Prop::JustifyItems => {
                 f.justify_items = Align::from_u8(kw);
-                f.safe = (f.safe & !16) | if d.v & SAFE_BIT != 0 { 16 } else { 0 };
+                f.mark(d.v, 16);
             }
             Prop::JustifySelf => {
                 f.justify_self = Align::from_u8(kw);
-                f.safe = (f.safe & !32) | if d.v & SAFE_BIT != 0 { 32 } else { 0 };
+                f.mark(d.v, 32);
             }
             Prop::Order => f.order = self.integer(d, units).unwrap_or(f.order),
             Prop::RowGap => f.row_gap = self.len(d, units).unwrap_or(f.row_gap),

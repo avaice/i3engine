@@ -725,7 +725,7 @@ impl<'a> Cx<'a> {
         (sizes > 0).then_some(())
     }
 
-    // subgrid に続く [名前] と repeat(n, [名前])。auto-fill は 1 回とみなす
+    // subgrid に続く [名前] と repeat(n, [名前])。auto-fill は Repeat のまま持ち、1 つまで
     fn subgrid_lines(&mut self, lo: usize, hi: usize, repeat: bool, out: &mut Vec<Track>) -> Option<()> {
         let toks = &self.tk.toks;
         let mut i = skip_ws(toks, lo, hi);
@@ -740,12 +740,19 @@ impl<'a> Cx<'a> {
                     let comma = (i + 1..close).find(|&j| toks[j].kind == Tk::Comma)?;
                     let (a, b) = trim(toks, i + 1, comma);
                     let times = match toks[a].kind {
-                        Tk::Number if a + 1 == b => self.text(a).parse::<usize>().ok().filter(|&n| n > 0)?,
-                        Tk::Ident if a + 1 == b && lower_atom(self.text(a)) == k::AUTO_FILL => 1,
+                        Tk::Number if a + 1 == b && toks[a].is_int() && toks[a].val() > 0 => (toks[a].val() >> 16) as usize,
+                        Tk::Ident if a + 1 == b && lower_atom(self.text(a)) == k::AUTO_FILL && !out.iter().any(|t| matches!(t, Track::Repeat(..))) => 0,
                         _ => return None,
                     };
                     let mut body = Vec::new();
                     self.subgrid_lines(comma + 1, close, false, &mut body)?;
+                    if body.is_empty() {
+                        return None;
+                    }
+                    if times == 0 {
+                        out.push(Track::Repeat(RepeatCount::AutoFill, body.len() as u32));
+                        out.extend_from_slice(&body);
+                    }
                     for _ in 0..times.min(1024 / body.len().max(1)) {
                         out.extend_from_slice(&body);
                     }

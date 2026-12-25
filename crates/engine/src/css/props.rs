@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::complex::Cx;
 use super::math::{Math, Type};
 use super::props_gen::{PROP_COUNT, PROP_OF_ATOM, PROPS, Prop, SHORTHANDS, Shorthand};
-use super::style::{self as st, Arena};
+use super::style::{self as st, Arena, Axes};
 use super::syntax::{Texts, next, skip_ws, trim};
 use super::token::{Tk, Tokens};
 use super::value::{ONE, self, CalcOp, ColorValue, Dim, PX, Units, fx, lower_atom};
@@ -16,6 +16,10 @@ use crate::atoms_gen::atom as k;
 
 /// 揃えの値に safe が付いていた印（キーワードは下 8 bit）
 pub(crate) const SAFE_BIT: i32 = 0x100;
+/// last baseline の印
+pub(crate) const LAST_BIT: i32 = 0x200;
+/// unsafe を付けた揃えの印
+pub(crate) const UNSAFE_BIT: i32 = 0x400;
 
 /// 値の種類
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,28 +67,80 @@ pub(crate) const L_FIT_CONTENT: i32 = 6;
 pub(crate) const L_STRETCH: i32 = 7;
 
 pub(crate) const PROP_CUSTOM: u16 = u16::MAX;
-/// margin-inline-start など、書く向きで左右が決まる宣言の prop につける印（左から右へ書くときの番号に足す）
+/// margin-inline-start など、書く向きで辺が決まる宣言の prop につける印（横書きで左から右へ書くときの番号に足す）
 pub(crate) const LOGICAL: u16 = 0x4000;
 
-/// margin-inline・border-inline-start・border-start-end-radius のように、書く向きで左右が決まる名前か
+/// margin-inline・block-size・border-start-end-radius のように、書く向きで辺や縦横が決まる名前か
 pub(crate) fn sided(name: &str) -> bool {
     let part = |s: &str| name.as_bytes().windows(s.len()).any(|w| w.eq_ignore_ascii_case(s.as_bytes()));
-    !name.starts_with("--") && (part("-inline") || part("border-start-") || part("border-end-"))
+    !name.starts_with("--") && ["-inline", "-block", "inline-size", "block-size", "border-start-", "border-end-"].iter().any(|s| part(s))
 }
 
-/// 左右の対の、もう一方のプロパティ。対がなければ None
-pub(crate) fn mirror(prop: u16) -> Option<u16> {
-    const PAIRS: [(Prop, Prop); 8] = [
-        (Prop::MarginLeft, Prop::MarginRight),
-        (Prop::PaddingLeft, Prop::PaddingRight),
-        (Prop::Left, Prop::Right),
-        (Prop::BorderLeftWidth, Prop::BorderRightWidth),
-        (Prop::BorderLeftStyle, Prop::BorderRightStyle),
-        (Prop::BorderLeftColor, Prop::BorderRightColor),
-        (Prop::BorderTopLeftRadius, Prop::BorderTopRightRadius),
-        (Prop::BorderBottomLeftRadius, Prop::BorderBottomRightRadius),
-    ];
-    PAIRS.iter().find_map(|&(a, b)| (a as u16 == prop).then_some(b as u16).or((b as u16 == prop).then_some(a as u16)))
+/// 書く向き（writing-mode と direction）
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Flow {
+    pub axes: Axes,
+    pub rtl: bool,
+}
+
+// 上・右・下・左の順に番号が続くもの
+const TOPS: [Prop; 6] = [Prop::MarginTop, Prop::PaddingTop, Prop::Top, Prop::BorderTopWidth, Prop::BorderTopStyle, Prop::BorderTopColor];
+// 横と縦の組
+const PAIRS: [(Prop, Prop); 5] = [
+    (Prop::Width, Prop::Height),
+    (Prop::MinWidth, Prop::MinHeight),
+    (Prop::MaxWidth, Prop::MaxHeight),
+    (Prop::OverflowX, Prop::OverflowY),
+    (Prop::ContainIntrinsicWidth, Prop::ContainIntrinsicHeight),
+];
+
+impl Flow {
+    /// 横書きで左から右へ書くときか（論理の名前と画面の名前が、そのまま対応する）
+    pub fn plain(self) -> bool {
+        self == Flow::default()
+    }
+
+    pub fn code(self) -> u8 {
+        (self.axes as u8) << 1 | self.rtl as u8
+    }
+
+    pub fn from_code(code: u8) -> Flow {
+        let axes = [Axes::Down, Axes::Left, Axes::Right, Axes::RightUp][(code >> 1 & 3) as usize];
+        Flow { axes, rtl: code & 1 != 0 }
+    }
+
+    // 論理の辺（上 = block-start、左 = inline-start）が、画面のどの辺か
+    fn sides(self) -> [usize; 4] {
+        let [top, right, bottom, left] = self.axes.sides();
+        if self.rtl { [top, left, bottom, right] } else { [top, right, bottom, left] }
+    }
+
+    /// 横書きで左から右へ書くときの番号 prop が指すものの、この向きでの番号。向きによらなければ None
+    pub fn physical(self, prop: u16) -> Option<u16> {
+        let sides = self.sides();
+        for first in TOPS.map(|p| p as u16) {
+            if (first..first + 4).contains(&prop) {
+                return Some(first + sides[(prop - first) as usize] as u16);
+            }
+        }
+        let first = Prop::BorderTopLeftRadius as u16;
+        if (first..first + 4).contains(&prop) {
+            // 左上・右上・右下・左下の角を、両隣の辺で決める
+            let i = (prop - first) as usize;
+            let (a, b) = (sides[[0, 0, 2, 2][i]], sides[[3, 1, 1, 3][i]]);
+            let corner = [(0, 3), (0, 1), (2, 1), (2, 3)].iter().position(|&c| c == (a, b) || c == (b, a))?;
+            return Some(first + corner as u16);
+        }
+        PAIRS.iter().map(|&(x, y)| (x as u16, y as u16)).find_map(|(x, y)| match prop {
+            p if p == x => Some(if self.axes.vertical() { y } else { x }),
+            p if p == y => Some(if self.axes.vertical() { x } else { y }),
+            _ => None,
+        })
+    }
+
+    pub fn knows(self, prop: u16) -> bool {
+        self.physical(prop).is_some()
+    }
 }
 
 /// 個別のプロパティ 1 つの宣言
@@ -737,6 +793,9 @@ impl<'a, N: Names> DeclParser<'a, N> {
             ImageRendering => self.keyword(st::ImageRendering::TABLE, lo, hi),
             FontSynthesisWeight | FontSynthesisStyle => self.keyword(st::FontSynthesis::TABLE, lo, hi),
             Direction => self.keyword(st::Direction::TABLE, lo, hi),
+            WritingMode => self.keyword(st::WritingMode::TABLE, lo, hi),
+            TextOrientation => self.keyword(st::TextOrientation::TABLE, lo, hi),
+            TextDecorationSkipInk => self.keyword(st::SkipInk::TABLE, lo, hi),
             Cursor => {
                 // 画像の指定（url(...), ...）は飛ばして、最後のキーワードを使う
                 let toks = &self.tk.toks;
@@ -1091,30 +1150,56 @@ impl<'a, N: Names> DeclParser<'a, N> {
         }
     }
 
+    // [safe | unsafe]? <位置>、[first | last]? baseline、justify-items だけ legacy && [left | right | center]
     fn align(&mut self, prop: Prop, lo: usize, hi: usize) -> Option<Val> {
-        // safe / unsafe と first / last は読み飛ばす
-        let p = self.parts(lo, hi)?;
-        let mut found = None;
-        let mut safe = false;
-        for &(a, b) in &p.0[..p.1] {
-            match self.ident(a, b)? {
-                k::SAFE => safe = true,
-                k::UNSAFE | k::FIRST | k::LAST | k::LEGACY => {}
-                _ if found.is_none() => found = Some(self.keyword(st::Align::TABLE, a, b)?),
-                _ => return None,
-            }
-        }
-        let mut v: Val = found?;
-        let al = st::Align::from_u8(v.v as u8);
-        // safe は 0x100 の印で持つ（キーワードは下 8 bit）
-        if safe {
-            v.v |= SAFE_BIT;
-        }
         use st::Align::*;
-        let ok = match prop {
-            Prop::JustifyContent | Prop::AlignContent => !matches!(al, Auto),
-            Prop::AlignItems | Prop::JustifyItems => !matches!(al, Auto | SpaceBetween | SpaceAround | SpaceEvenly),
-            _ => !matches!(al, SpaceBetween | SpaceAround | SpaceEvenly),
+        let p = self.parts(lo, hi)?;
+        let (lead, at) = match p.1 {
+            1 => (None, p.0[0]),
+            2 if self.ident(p.0[1].0, p.0[1].1)? == k::LEGACY => (Some(k::LEGACY), p.0[0]),
+            2 => (Some(self.ident(p.0[0].0, p.0[0].1)?), p.0[1]),
+            _ => return None,
+        };
+        if lead.is_none() && prop == Prop::JustifyItems && self.ident(at.0, at.1)? == k::LEGACY {
+            return Some(Val::kw(Normal as i32));
+        }
+        // safe などは印で持つ（キーワードは下 8 bit）
+        let mut v: Val = self.keyword(st::Align::TABLE, at.0, at.1)?;
+        let al = st::Align::from_u8(v.v as u8);
+        let content = matches!(prop, Prop::JustifyContent | Prop::AlignContent);
+        let across = matches!(prop, Prop::JustifyContent | Prop::JustifyItems | Prop::JustifySelf);
+        let place = match al {
+            Center | Start | End | FlexStart | FlexEnd => true,
+            SelfStart | SelfEnd => !content,
+            Left | Right => across,
+            _ => false,
+        };
+        let ok = match lead {
+            None => {
+                place
+                    || match al {
+                        Normal | Stretch => true,
+                        Baseline => prop != Prop::JustifyContent,
+                        SpaceBetween | SpaceAround | SpaceEvenly => content,
+                        Auto => matches!(prop, Prop::AlignSelf | Prop::JustifySelf),
+                        _ => false,
+                    }
+            }
+            Some(k::SAFE) => {
+                v.v |= SAFE_BIT;
+                place || al == Normal && !content
+            }
+            Some(k::UNSAFE) => {
+                v.v |= UNSAFE_BIT;
+                place || al == Normal && !content
+            }
+            Some(k::FIRST) => al == Baseline && prop != Prop::JustifyContent,
+            Some(k::LAST) => {
+                v.v |= LAST_BIT;
+                al == Baseline && prop != Prop::JustifyContent
+            }
+            Some(k::LEGACY) => prop == Prop::JustifyItems && matches!(al, Left | Right | Center),
+            _ => false,
         };
         ok.then_some(v)
     }
@@ -1155,11 +1240,19 @@ impl<'a, N: Names> DeclParser<'a, N> {
     // 2 つの辺（1〜2 個の値）
     fn pair(&mut self, a: Prop, b: Prop, lo: usize, hi: usize) -> bool {
         let Some(p) = self.parts(lo, hi) else { return false };
-        if p.1 == 0 || p.1 > 2 {
+        if p.1 == 0 {
             return false;
         }
-        let Some(first) = self.longhand(a, p.0[0].0, p.0[0].1) else { return false };
-        let second = if p.1 == 2 { self.longhand(b, p.0[1].0, p.0[1].1) } else { Some(first) };
+        // 揃え方は、safe や last などとその次の語で 1 つの値
+        let lead = matches!(self.ident(p.0[0].0, p.0[0].1), Some(k::SAFE | k::UNSAFE | k::FIRST | k::LAST | k::LEGACY)) && p.1 > 1;
+        let n = 1 + lead as usize;
+        let Some(first) = self.longhand(a, p.0[0].0, p.0[n - 1].1) else { return false };
+        let second = match b {
+            _ if p.1 > n => self.longhand(b, p.0[n].0, p.0[p.1 - 1].1),
+            // place-content の baseline は、justify-content では start になる
+            Prop::JustifyContent if first.v & 0xff == st::Align::Baseline as i32 => Some(Val::kw(st::Align::Start as i32)),
+            _ => Some(first),
+        };
         let Some(second) = second else { return false };
         self.push(a, first);
         self.push(b, second);
@@ -2459,7 +2552,7 @@ impl<'a, N: Names> DeclParser<'a, N> {
         let ok = self.declare(name, lo, hi);
         if ok && sided(name) {
             for d in &mut self.out[at..] {
-                if mirror(d.prop).is_some() {
+                if Flow::default().knows(d.prop) {
                     d.prop |= LOGICAL;
                 }
             }

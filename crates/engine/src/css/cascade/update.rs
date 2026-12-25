@@ -756,6 +756,7 @@ impl<'a> Cascade<'a> {
         styles.arrive();
         styles.mark_pseudo();
         styles.apply_zoom();
+        styles.apply_axes();
         up
     }
 

@@ -48,6 +48,8 @@ pub fn font_dims(measure: &mut dyn Measure, scale: i32) -> impl FnMut(&engine::c
             synth: 3,
             letter: 0,
             word: 0,
+            turn: 0,
+            glyphs: Default::default(),
         };
         // 1/64 画素 → 1/64 CSS px
         let mut css = |c: char| (measure.advance(spec, c) as i64 * 4096 / (scale * 64)).clamp(0, 1 << 24) as i32;
@@ -140,6 +142,16 @@ impl Resolver<'_> {
         self.screen()
     }
 
+    // grid の子か
+    fn in_grid(&self, node: NodeId, st: Style) -> bool {
+        let mut at = self.doc.flat_parent(node);
+        while at.and_then(|a| self.styles.used(a)).is_some_and(|p| p.boxs.display == Display::Contents) {
+            at = at.and_then(|a| self.doc.flat_parent(a));
+        }
+        matches!(st.boxs.position, Position::Static | Position::Relative | Position::Sticky)
+            && at.and_then(|a| self.styles.used(a)).is_some_and(|p| matches!(p.boxs.display, Display::Grid | Display::InlineGrid))
+    }
+
     /// 並べた格子のトラック。線の名前も付ける
     fn tracks(&self, id: u32, sizes: &[i32]) -> String {
         let list = self.styles.tracks(id);
@@ -212,6 +224,10 @@ impl Resolver<'_> {
             }
             "grid-template-columns" | "grid-template-rows" if matches!(st.boxs.display, Display::Grid | Display::InlineGrid) => {
                 let (axis, id) = if name.ends_with('s') && name.contains("col") { (0, st.grid.template_columns) } else { (1, st.grid.template_rows) };
+                // 親が grid でなければ、subgrid は none になる（CSS Grid 2 §9）
+                if self.styles.tracks(id).first() == Some(&Track::Subgrid) && !self.in_grid(node, st) {
+                    return Some("none".into());
+                }
                 let sizes = &self.layouter.grids.get(&(node.index() as u32))?[axis];
                 (!sizes.is_empty()).then(|| self.tracks(id, &sizes.iter().map(|&v| plain(v)).collect::<Vec<_>>()))
             }

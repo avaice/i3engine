@@ -4,6 +4,18 @@ use alloc::vec::Vec;
 
 use engine::css::Blend;
 
+/// 字の起こし方。字の並ぶ向き（FontSpec::turn）が縦のとき、どの字を画面の向きに立てるか
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Glyphs {
+    /// 立てない（横書きと、横倒し）
+    #[default]
+    Along,
+    /// 漢字やかなだけ
+    Mixed,
+    /// 全部
+    Upright,
+}
+
 /// 字の指定。px は画素数（HiDPI の倍率を掛けた後）
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct FontSpec {
@@ -24,6 +36,9 @@ pub struct FontSpec {
     /// letter-spacing と word-spacing（1/64 px。字の送り幅に足す）
     pub letter: i16,
     pub word: i16,
+    /// 字の並ぶ向き（右から、90 度時計回りが何回か）
+    pub turn: u8,
+    pub glyphs: Glyphs,
 }
 
 impl FontSpec {
@@ -144,6 +159,8 @@ pub struct FieldPlace {
 pub enum Item {
     /// 塗りつぶし（背景、枠線、下線、横線）
     Rect { rect: Rect, color: u32 },
+    /// 下線と上線。すぐ後ろに続く Text の字に掛かる所は描かない。all でなければ、CJK の字は避けない
+    Underline { rect: Rect, color: u32, all: bool },
     /// 文字。x は左端、y は基線。中身は DisplayList::text の start から len byte
     Text { x: i32, y: i32, font: FontSpec, color: u32, start: u32, len: u32 },
     /// 字の影。Text と同じ字を color で描いて、blur（1/16 px）だけぼかす。Entry の top / bottom は、ぼかしを含めた描く範囲

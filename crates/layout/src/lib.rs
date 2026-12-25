@@ -26,6 +26,7 @@ mod svg_inline;
 mod table;
 mod text;
 mod tree;
+mod turn;
 
 use tree::{Tree, TreeStyles};
 mod xform;
@@ -45,12 +46,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::css::{Color, Family, FontSynthesis, FontStyle, Len, LineHeight, Style, Styles, TextStyle, VerticalAlign, Visibility, TextWrapMode, WhiteSpaceCollapse};
-use engine::css::{OverflowWrap, TextTransform, WordBreak};
+use engine::css::{Axes, OverflowWrap, TextTransform, WordBreak};
 use engine::{Document, NodeId, NodeKind, names};
 
 use counter::Counters;
 use image::BgBoxes;
 use inline::Line;
+use turn::Turn;
 
 pub(crate) const NONE: u32 = u32::MAX;
 /// link_rects の番号につける印。リンクではなく、行内の要素の箱
@@ -223,19 +225,27 @@ pub(crate) struct BoxOpt {
     pub force_h: i32,
     /// 枠まで含めた高さの下限
     pub min_h: i32,
-    /// 余った幅の中央に置く（<center> の子）
+    /// 余った幅での寄せ方。<center> の中央 1、右 2。justify-self は左 3、中央 4、右 5（safe なら +3）
     pub center: u8,
     /// height・min-height・max-height を無視して、中身の高さを測る
     pub no_h: bool,
     /// 枠線の幅（上・右・下・左）を決め打つ（border-collapse: collapse のセル）
     pub bw: Option<[i32; 4]>,
+    /// 包含ブロックのうち使える幅と高さ（inset を除いた分。全部なら UNSET）
+    pub room: (i32, i32),
+}
+
+impl BoxOut {
+    pub fn blank(from: Mark) -> BoxOut {
+        BoxOut { x: 0, y: 0, w: 0, h: 0, mt: Margin::ZERO, mb: Margin::ZERO, ml: 0, mr: 0, empty: true, baseline: UNSET, from, deco: 0, bw: [0; 4], lines: incr::NO_OVER }
+    }
 }
 
 impl BoxOpt {
     pub const BLOCK: BoxOpt =
-        BoxOpt { wmode: WMode::Fill, bfc: false, auto_margin: true, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None };
+        BoxOpt { wmode: WMode::Fill, bfc: false, auto_margin: true, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None, room: (UNSET, UNSET) };
     pub const SHRINK: BoxOpt =
-        BoxOpt { wmode: WMode::Shrink, bfc: true, auto_margin: false, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None };
+        BoxOpt { wmode: WMode::Shrink, bfc: true, auto_margin: false, skip: 0, ordinal: 0, force_h: UNSET, min_h: 0, center: 0, no_h: false, bw: None, room: (UNSET, UNSET) };
 
     pub fn fixed(w: i32) -> BoxOpt {
         BoxOpt { wmode: WMode::Fixed(w), ..BoxOpt::SHRINK }
@@ -288,6 +298,8 @@ pub(crate) struct AbsItem {
     pub grid_size: Option<GridCb>,
     /// flex の子のとき、親の内容領域の幅と高さ
     pub flex_size: Option<(i32, i32)>,
+    /// 向きの違う箱から移したときの、親の内容領域（または置かれた領域）の大きさと揃え方
+    pub lean: Option<Lean>,
     pub fixed: bool,
     /// opacity: 0 の箱の中か
     pub mute: bool,
@@ -295,8 +307,18 @@ pub(crate) struct AbsItem {
     pub top: u32,
     /// x が右端の位置か（右から左の行）
     pub rtl: bool,
+    /// y が下端の位置か（向きの違う箱の中にあったもの）
+    pub up: bool,
     /// これを包含ブロックとする、位置指定した行内の要素（Lay::inline_cbs の番号。なければ u32::MAX）
     pub icb: u32,
+}
+
+/// 絶対配置の静的位置の揃え方。余りの何分の 2 だけ動かすかを、余りが正のときと負のときに分けて持つ
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Lean {
+    pub size: (i32, i32),
+    pub x: [i32; 2],
+    pub y: [i32; 2],
 }
 
 /// 位置指定した行内の要素（CSS Position 3 §2.1）。最初と最後の断片の内側の余白の端から、包含ブロックを作る
@@ -344,6 +366,8 @@ pub(crate) const F_STRICT: u16 = 8192; // line-break: strict（小さい仮名�
 pub(crate) const F_BSP: u16 = 4096; // white-space: break-spaces（行末の空白もぶら下げない）
 pub(crate) const F_SMCP: u16 = 1024; // font-variant-caps: small-caps（字を小さい大文字で作る）
 pub(crate) const F_SMCP_ALL: u16 = 2048; // all-small-caps（大文字も小さくする）
+pub(crate) const F_INK: u16 = 16384; // text-decoration-skip-ink が none でない
+pub(crate) const F_INK_ALL: u16 = 32768; // text-decoration-skip-ink: all（CJK の字も避ける）
 pub(crate) const F_NOHY: u16 = 512; // hyphens: none（&shy; で折らない）
 pub(crate) const F_ANYWHERE: u16 = 256; // F_OVERFLOW の折り目を、最小の幅にも数える
 
@@ -498,6 +522,20 @@ pub(crate) struct Lay<'a> {
     pub(crate) pct_miss: core::cell::Cell<bool>,
     /// カウンタの値
     pub(crate) counters: &'a Counters,
+    /// 縦書きの要素がある文書か
+    pub(crate) vertical: bool,
+    /// ルートの要素（向きは、ページ全体の向き）
+    pub(crate) root: u32,
+    /// 次に並べる箱の、余白の割合の基準（包含ブロックと向きが違うとき。なければ UNSET）
+    pub(crate) edge_base: i32,
+    /// 次に並べる箱の幅の割合を、決まらないものとして扱う（直交する箱で、行の長さの基準が決まっていないとき）
+    pub(crate) loose: bool,
+    /// 幅を測る grid が、auto-fill と auto-fit の列で埋める幅
+    pub(crate) fill: i32,
+    /// 字の上側が行の終わりにある行（vertical-lr）を描いている間、行の上端と下端の和。なければ UNSET
+    pub(crate) mirror: i32,
+    /// 直交する箱の幅。(要素, 行の長さ) ごと
+    pub(crate) crossed: BTreeMap<(u32, i32, bool), i32>,
 }
 
 /// 結果のうち、DisplayList に入れないもの（差分レイアウトで次に使う）
@@ -1024,7 +1062,7 @@ impl<'a> Lay<'a> {
         let width = viewport.width.clamp(1, 1 << 16);
         Lay {
             doc: Tree { doc, styles, counters },
-            styles: TreeStyles(styles),
+            styles: TreeStyles(styles, Axes::Down),
             m: measure,
             scale,
             vw: width * 64,
@@ -1077,6 +1115,13 @@ impl<'a> Lay<'a> {
             pct_miss: core::cell::Cell::new(false),
             inline_cbs: Vec::new(),
             counters,
+            vertical: styles.has_vertical(),
+            root: NONE,
+            edge_base: UNSET,
+            loose: false,
+            fill: 0,
+            mirror: UNSET,
+            crossed: BTreeMap::new(),
         }
     }
 
@@ -1115,12 +1160,35 @@ impl<'a> Lay<'a> {
             self.view_ov = n.index() as u32;
             self.out.locked = matches!(s.boxs.overflow_y, engine::css::Overflow::Hidden | engine::css::Overflow::Clip);
         }
-        let cx = Ctx { x: 0, w: self.vw, y: 0, pending: Margin::ZERO, top_escape: false, h: self.vh };
-        let out = self.layout_box(html, st, &cx, &BoxOpt { bfc: true, ..BoxOpt::BLOCK });
-        let bottom = out.y + out.h + out.mb.value();
-        let view = [0, 0, self.vw, self.vh.max(64)];
+        // ページ全体の向きは、body の writing-mode（CSS Writing Modes 4 §8）
+        self.root = html.index() as u32;
+        let whole = st.boxs.contained() == 0 && body.is_none_or(|b| b.1.boxs.contained() == 0);
+        let axes = body.filter(|_| whole).map_or(st, |b| b.1).text.writing_mode.axes();
+        let turn = Turn::of(axes);
+        self.styles.1 = axes;
+        let (w, h) = turn.size((self.vw, self.vh));
+        let cx = Ctx { x: 0, w, y: 0, pending: Margin::ZERO, top_escape: false, h };
+        let mut out = self.layout_box(html, self.styles.get(html).unwrap_or(st), &cx, &BoxOpt { bfc: true, ..BoxOpt::BLOCK });
+        let view = [0, 0, w, h.max(64)];
         self.abs_flush(0, view, true, html);
         self.top_flush(view, html);
+        self.styles.1 = Axes::Down;
+        let mut bottom = out.y + out.h + out.mb.value();
+        if axes != Axes::Down {
+            // 行の並びと字の進む向きの始まりを、画面の端に合わせる
+            let [x, y, w, h] = turn.quad([0, 0, w, h]);
+            let turn = Turn { dx: px_of(self.vw).min(-px_of(x)).max(0), dy: -px_of(y), ..turn };
+            debug_assert!(w >= 0 && h >= 0);
+            let from = Mark { e: 0, l: 0, a: 0, f: 0, r: 0, c: 0, u: 0 };
+            self.bake(from, &turn);
+            let own = Turn { dx: turn.dx * 64, dy: turn.dy * 64, ..turn };
+            [out.x, out.y, out.w, out.h] = own.quad([out.x, out.y, out.w, out.h]);
+            out.bw = turn::sides(axes, Axes::Down, out.bw);
+            bottom = out.y + out.h + self.len(st.size.margin[2], self.vw).unwrap_or(0);
+            if let Some(i) = self.inc.as_deref_mut() {
+                i.page = turn;
+            }
+        }
         // ページの高さ。ルートの箱からはみ出したもの（切り抜かれていないもの）も含める
         let mut height = px_of(bottom).max(0);
         let mut clips = 0;
@@ -1455,6 +1523,7 @@ impl<'a> Lay<'a> {
     }
 
     pub(crate) fn font(&mut self, t: &TextStyle) -> u16 {
+        let (glyphs, turn) = self.glyphs(t);
         let px = ((t.font_size.clamp(0, 1 << 20) as i64 * self.scale as i64 + 2048) >> 12).min(1000) as u16;
         let spec = FontSpec {
             mono: t.font_family != 0 && self.is_mono(t.font_family),
@@ -1466,6 +1535,8 @@ impl<'a> Lay<'a> {
             vary: if t.font_variations == 0 { 0 } else { self.m.variation(self.styles.font_variations(t.font_variations)) },
             features: self.features(t),
             synth: (t.font_synthesis_weight == FontSynthesis::Auto) as u8 | ((t.font_synthesis_style == FontSynthesis::Auto) as u8) << 1,
+            glyphs,
+            turn,
             letter: self.px(t.letter_spacing).clamp(-0x7000, 0x7000) as i16,
             word: self.px(t.word_spacing).clamp(-0x7000, 0x7000) as i16,
         };
@@ -1586,6 +1657,11 @@ impl<'a> Lay<'a> {
             engine::css::LineBreak::Anywhere => flags |= F_ANY | F_ANYWHERE,
             _ => {}
         }
+        match t.text_decoration_skip_ink {
+            engine::css::SkipInk::None => {}
+            engine::css::SkipInk::Auto => flags |= F_INK,
+            engine::css::SkipInk::All => flags |= F_INK | F_INK_ALL,
+        }
         if t.hyphens == engine::css::Hyphens::None {
             flags |= F_NOHY;
         }
@@ -1613,7 +1689,7 @@ impl<'a> Lay<'a> {
             deco_color: self.cur_deco.1,
             deco_th: self.cur_deco.2[0],
             deco_off: self.cur_deco.2[1],
-            trim: t.text_spacing_trim != engine::css::TextSpacingTrim::SpaceAll,
+            trim: t.text_spacing_trim != engine::css::TextSpacingTrim::SpaceAll && !self.styles.1.vertical(),
             cut: false,
             dx: 0,
             orig: 0,
@@ -1708,6 +1784,7 @@ impl<'a> Lay<'a> {
             e.bottom = e.bottom.saturating_add(dy);
             match &mut e.item {
                 Item::Rect { rect, .. }
+                | Item::Underline { rect, .. }
                 | Item::RRect { rect, .. }
                 | Item::RBorder { rect, .. }
                 | Item::PushRound { rect, .. }
@@ -1821,7 +1898,9 @@ impl<'a> Lay<'a> {
                 continue;
             }
             let at = |l: Len| self.len(l, 0).unwrap_or(0);
-            let (x, y) = (px_of(x + at(s.offset[0])), px_of(base + at(s.offset[1])));
+            // ずれは画面の向き
+            let (dx, dy) = Turn::between(Axes::Down, self.styles.1).way((at(s.offset[0]), at(s.offset[1])));
+            let (x, y) = (px_of(x + dx), px_of(base + dy));
             let blur = (at(s.blur).max(0) * RADIUS_UNIT / 64) as u32;
             let m = (blur as i32 * 3 / 2 + RADIUS_UNIT - 1) / RADIUS_UNIT + 1;
             let px = font.px.max(12) as i32;

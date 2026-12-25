@@ -44,7 +44,7 @@ fn check(dl: &DisplayList) {
             Item::Text { start, len, .. } | Item::TextShadow { start, len, .. } => {
                 assert!(dl.text.get(start as usize..(start + len) as usize).is_some(), "{e:?}");
             }
-            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Mask { rect, .. } => {
+            Item::Rect { rect, .. } | Item::Underline { rect, .. } | Item::Image { rect, .. } | Item::Mask { rect, .. } => {
                 assert!(rect.w >= 0 && rect.h >= 0)
             }
             Item::RRect { shape, .. } | Item::RBorder { shape, .. } => assert!((shape as usize) < dl.shapes.len()),
@@ -288,7 +288,7 @@ fn inline_background_and_decoration() {
     assert_eq!(rect(&dl, RED), r(24, 0, 24, 16));
     assert_eq!(text(&dl, "cd"), (28, 12));
     // 下線
-    let under: Vec<Rect> = rects(&dl, 0xFF00_0000);
+    let under: Vec<Rect> = dl.entries.iter().filter_map(|e| if let Item::Underline { rect, .. } = e.item { Some(rect) } else { None }).collect();
     assert_eq!(under.len(), 1);
     assert_eq!((under[0].x, under[0].w), (56, 16));
 }
@@ -849,7 +849,7 @@ fn items(dl: &DisplayList) -> Vec<String> {
         .iter()
         .filter_map(|e| Some(match e.item {
             Item::ImageSize { .. } | Item::Field { .. } | Item::TextShadow { .. } => return None,
-            Item::Rect { rect, color } => format!("rect {:06x} {},{} {}x{}", color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h),
+            Item::Rect { rect, color } | Item::Underline { rect, color, .. } => format!("rect {:06x} {},{} {}x{}", color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h),
             Item::Image { rect, image, .. } => format!("image {} {},{} {}x{}", dl.images[image as usize], rect.x, rect.y, rect.w, rect.h),
             Item::Mask { rect, image, color } => {
                 format!("mask {} {:06x} {},{} {}x{}", dl.images[image as usize], color & 0xFF_FFFF, rect.x, rect.y, rect.w, rect.h)
@@ -1794,4 +1794,115 @@ fn empty_editing_host_has_a_line() {
     assert_eq!(below("<div contenteditable>a</div>"), none + 16);
     assert_eq!(below("<div contenteditable=false></div>"), none);
     assert_eq!(below("<div contenteditable><div></div></div>"), none);
+}
+
+/// s だけの項目の（左, 基線, 向き）
+fn turned(dl: &DisplayList, s: &str) -> (i32, i32, u8) {
+    let found: Vec<_> = dl
+        .entries
+        .iter()
+        .filter_map(|e| match e.item {
+            Item::Text { x, y, font, start, len, .. } if &dl.text[start as usize..(start + len) as usize] == s => Some((x, y, font.turn)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{s}: {found:?}");
+    found[0]
+}
+
+#[test]
+fn vertical_blocks_stack_from_the_block_start() {
+    let css = "div { height: 100px } p { margin: 0; width: 30px; height: 20px } .a { background: red } .b { background: blue; margin-top: 7px }";
+    let place = |mode: &str| {
+        let dl = lay(&format!("<div style='writing-mode: {mode}; width: 200px'><p class=a></p><p class=b></p></div>"), css);
+        (rect(&dl, RED), rect(&dl, BLUE))
+    };
+    assert_eq!(place("vertical-rl"), (r(170, 0, 30, 20), r(140, 7, 30, 20)));
+    assert_eq!(place("vertical-lr"), (r(0, 0, 30, 20), r(30, 7, 30, 20)));
+    // sideways-lr の行は下から上へ進む
+    assert_eq!(place("sideways-lr"), (r(0, 80, 30, 20), r(30, 80, 30, 20)));
+}
+
+#[test]
+fn vertical_lines_wrap_at_the_height() {
+    let dl = lay("<div>漢字仮名</div>", "div { writing-mode: vertical-rl; width: 100px; height: 32px }");
+    let (first, second) = (turned(&dl, "漢字"), turned(&dl, "仮名"));
+    assert_eq!((first.0 - second.0, first.1), (16, second.1));
+    // 自動の幅は、行の数で決まる
+    let dl = lay("<div>漢字仮名</div>", "div { writing-mode: vertical-rl; float: left; height: 32px; background: red }");
+    assert_eq!(rect(&dl, RED), r(0, 0, 32, 32));
+}
+
+#[test]
+fn vertical_percentages_and_margins_use_the_inline_size() {
+    let css = "div { writing-mode: vertical-lr; width: 300px; height: 100px } p { margin: 0; padding-left: 10%; width: 50px; height: 50%; background: red }";
+    assert_eq!(rect(&lay("<div><p></p></div>", css), RED), r(0, 0, 60, 50));
+}
+
+#[test]
+fn absolute_boxes_shrink_to_the_room_left_by_their_insets() {
+    let css = "body { width: 200px; position: relative } p { position: absolute; margin: 0; left: 120px; background: red }";
+    assert_eq!(rect(&lay("<p>aaaaa aaaaa</p>", css), RED), r(120, 0, 80, 32));
+    let css = "body { width: 200px; position: relative; padding: 0 50px } p { position: absolute; margin: 0; left: 0; width: 50%; height: 5px; background: red }";
+    assert_eq!(rect(&lay("<p></p>", css), RED), r(0, 0, 150, 5));
+}
+
+#[test]
+fn underlines_know_whether_they_skip_ink() {
+    let inks = |css: &str| -> Vec<Option<bool>> {
+        lay("<p>ab</p>", css)
+            .entries
+            .iter()
+            .filter_map(|e| match e.item {
+                Item::Underline { all, .. } => Some(Some(all)),
+                Item::Rect { .. } => Some(None),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(inks("p { text-decoration: underline }"), [Some(false)]);
+    assert_eq!(inks("p { text-decoration: underline; text-decoration-skip-ink: all }"), [Some(true)]);
+    assert_eq!(inks("p { text-decoration: underline; text-decoration-skip-ink: none }"), [None]);
+    assert_eq!(inks("p { text-decoration: line-through }"), [None]);
+}
+
+// 期待値は Chromium 159 で測ったもの
+#[test]
+fn justify_self_moves_blocks_in_their_container() {
+    let at = |outer: &str, own: &str| {
+        let css = format!("body {{ width: 40px; margin: 0 100px; {outer} }} p {{ background: red; height: 20px; margin: 0; {own} }} b {{ display: block; width: 20px }}");
+        let r = rect(&lay("<p><b></b></p>", &css), RED);
+        (r.x - 100, r.w)
+    };
+    for (outer, own, want) in [
+        ("", "justify-self: center", (10, 20)),
+        ("", "justify-self: flex-end", (20, 20)),
+        ("", "justify-self: last baseline", (0, 20)),
+        ("", "justify-self: end; margin-right: 5px", (15, 20)),
+        ("", "justify-self: end; margin: 0 auto; width: 10px", (15, 10)),
+        ("", "justify-self: stretch", (0, 40)),
+        ("", "justify-self: center; width: 60px", (-10, 60)),
+        ("", "justify-self: safe end; width: 60px", (0, 60)),
+        ("", "justify-self: self-end; direction: rtl", (0, 20)),
+        ("direction: rtl", "justify-self: center; width: 60px", (-10, 60)),
+        ("justify-items: center", "", (10, 20)),
+        ("justify-items: center", "justify-self: normal", (0, 40)),
+    ] {
+        assert_eq!(at(outer, own), want, "{outer} / {own}");
+    }
+    let css = "body { width: 40px; margin: 0; justify-items: right } span { justify-items: center } p { background: red; height: 20px; margin: 0 }";
+    assert_eq!(rect(&lay("<span><p></p></span>", css), RED).w, 40);
+}
+
+#[test]
+fn absolute_boxes_that_overflow_stay_in_the_containing_block() {
+    let at = |own: &str| {
+        let css = format!("body {{ width: 100px; height: 100px; margin: 0; position: relative }} p {{ position: absolute; background: red; width: 60px; height: 60px; margin: 10px 0 0; inset: 40px 20px 20px 40px; {own} }}");
+        let r = rect(&lay("<p></p>", &css), RED);
+        (r.x, r.y)
+    };
+    assert_eq!(at("place-self: unsafe end"), (20, 20));
+    assert_eq!(at("place-self: safe end"), (40, 50));
+    assert_eq!(at("place-self: start"), (40, 40));
+    assert_eq!(at("place-self: end; inset: 0 60px 60px 0"), (0, 10));
 }

@@ -461,6 +461,7 @@ impl<'a> Lay<'a> {
 fn leaf_x(item: &Item) -> Option<(i32, i32)> {
     match item {
         Item::Rect { rect, .. }
+        | Item::Underline { rect, .. }
         | Item::RRect { rect, .. }
         | Item::RBorder { rect, .. }
         | Item::BoxShadow { rect, .. }

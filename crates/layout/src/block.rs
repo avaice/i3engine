@@ -1,7 +1,7 @@
 // 箱 1 つ: 幅と余白を決め、背景と枠線を出し、中身を種類ごとに並べる
 use alloc::string::String;
 
-use engine::css::{Align, BorderCollapse, BoxSizing, Direction, Display, Float, ListStylePosition, ListStyleType, Overflow, Position, Pseudo, Style, TextWrapStyle, Visibility};
+use engine::css::{Align, Axes, BorderCollapse, BoxSizing, Display, Float, ListStylePosition, ListStyleType, Overflow, Position, Pseudo, Style, TextWrapStyle, Visibility};
 use engine::{NodeId, names};
 
 mod multicol;
@@ -10,6 +10,7 @@ pub(crate) use multicol::BreakSt;
 use crate::inline::Flow;
 use crate::replaced::Repl;
 use crate::scroll::scrolls;
+use crate::turn::sides;
 use crate::*;
 
 const D_BG: u8 = 1;
@@ -186,22 +187,85 @@ impl<'a> Lay<'a> {
         Some(if border_box { v - vx } else { v }.max(0))
     }
 
-    /// 流れの中にある箱で、親が右から左の向きか
-    fn in_rtl_flow(&self, node: NodeId, st: Style<'a>) -> bool {
-        if !matches!(st.boxs.position, Position::Static | Position::Relative) {
-            return false;
+    // 幅の割合の基準が決まらないときの大きさの指定
+    #[inline(never)]
+    fn unbased(sz: &engine::css::SizeStyle) -> engine::css::SizeStyle {
+        let mut sz = sz.clone();
+        let auto = |l: Len, to: Len| if matches!(l, Len::Percent(_) | Len::Calc(_) | Len::Stretch) { to } else { l };
+        sz.width = auto(sz.width, Len::Auto);
+        sz.min_width = auto(sz.min_width, Len::Auto);
+        sz.max_width = auto(sz.max_width, Len::None);
+        sz
+    }
+
+    /// 枠まで含む高さを、max-height と min-height に収める
+    pub(crate) fn held_h(&self, st: Style<'a>, cx: &Ctx, h: i32) -> i32 {
+        let sz = st.size;
+        let side = |i: usize| self.len(sz.padding[i], cx.w).unwrap_or(0).max(0) + self.px(st.border.width[i]);
+        let vx = side(0) + side(2);
+        let limit = |l: Len| self.height_of(l, cx.h, vx, st.boxs.box_sizing == BoxSizing::BorderBox, 0).map(|v| v + vx);
+        let h = limit(sz.max_height).map_or(h, |m| h.min(m));
+        limit(sz.min_height).map_or(h, |m| h.max(m))
+    }
+
+    /// 左右の余白が決まっている箱の、余り free の中での位置。いつもどおり左に寄せるなら None
+    pub(crate) fn settle(&self, node: NodeId, st: Style<'a>, center: u8, free: i32) -> Option<i32> {
+        let just = match center {
+            0..3 => self.in_rtl_flow(node, st).then_some(2),
+            safe @ 6.. if free >= 0 => Some(safe - 6),
+            6.. => Some(if self.in_rtl_flow(node, st) { 2 } else { 0 }),
+            hard => Some(hard - 3),
+        };
+        just.map(|side| if side == 1 { free / 2 } else { free * (side == 2) as i32 })
+    }
+
+    /// 流れの中のブロックの justify-self を、BoxOpt::center の値にする。揃えないなら None
+    pub(crate) fn block_justify(&self, node: NodeId, st: Style<'a>) -> Option<u8> {
+        let outer = self.container(node)?;
+        // justify-items は行内の箱に効かないので、その子の auto は normal になる
+        if st.flex.justify_self == Align::Auto && (outer.flex.justify_items == Align::Normal || self.inline_parent(node)) {
+            return None;
         }
-        // 包含ブロックは、行内の祖先を飛ばした最も近い祖先
+        let side = match Self::justify_of(outer, st) {
+            Align::Center => 1,
+            Align::Left => 0,
+            Align::Right => 2,
+            Align::Start | Align::FlexStart | Align::Baseline => 2 * crate::turn::rtl(&outer.text) as u8,
+            Align::End | Align::FlexEnd => 2 * !crate::turn::rtl(&outer.text) as u8,
+            _ => return None,
+        };
+        Some(3 + side + 3 * Self::justify_safe(outer, st) as u8)
+    }
+
+    fn inline_parent(&self, node: NodeId) -> bool {
+        let mut n = self.doc.flat_parent(node);
+        while n.and_then(|a| self.styles.get(a)).is_some_and(|p| p.boxs.display == Display::Contents) {
+            n = n.and_then(|a| self.doc.flat_parent(a));
+        }
+        n.and_then(|a| self.styles.get(a)).is_some_and(|p| p.boxs.display.is_inline())
+    }
+
+    // 包含ブロックになる、行内の祖先を飛ばした最も近い祖先
+    fn container(&self, node: NodeId) -> Option<Style<'a>> {
         let mut n = self.doc.flat_parent(node);
         while let Some(a) = n {
-            let Some(p) = self.styles.get(a) else { return false };
+            let p = self.styles.get(a)?;
             if !p.boxs.display.is_inline() && p.boxs.display != Display::Contents {
-                return p.text.direction == Direction::Rtl
-                    && !matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+                return Some(p);
             }
             n = self.doc.flat_parent(a);
         }
-        false
+        None
+    }
+
+    /// 流れの中にある箱で、親が右から左の向きか
+    pub(crate) fn in_rtl_flow(&self, node: NodeId, st: Style<'a>) -> bool {
+        if !matches!(st.boxs.position, Position::Static | Position::Relative) {
+            return false;
+        }
+        self.container(node).is_some_and(|p| {
+            crate::turn::rtl(&p.text) && !matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+        })
     }
 
     /// 大きさを中身から決めないか（contain: size と container-type）。(幅, 高さ)
@@ -226,7 +290,8 @@ impl<'a> Lay<'a> {
 
     /// 外の回り込みを避けて置く箱か（新しいブロック整形文脈を作るか）
     pub(crate) fn makes_bfc(&self, node: NodeId, st: Style<'a>) -> bool {
-        scrolls(self.overflow(node, st).0)
+        self.axes_of(node, st) != self.styles.1
+            || scrolls(self.overflow(node, st).0)
             || st.boxs.contained() & (engine::css::CONTAIN_LAYOUT | engine::css::CONTAIN_PAINT) != 0
             || st.boxs.container_type & engine::css::CONTAINER_SIZE != 0
             || st.boxs.cont != engine::css::Continue::Normal
@@ -267,22 +332,7 @@ impl<'a> Lay<'a> {
             Stack::Ctx(z) => self.stack_begin(Item::Layer { len: 0, z, node: node.index() as u32, late: Self::late(st) }),
         };
         let from = self.mark();
-        let mut out = BoxOut {
-            x: cx.x,
-            y: cx.y,
-            w: 0,
-            h: 0,
-            mt: Margin::ZERO,
-            mb: Margin::ZERO,
-            ml: 0,
-            mr: 0,
-            empty: true,
-            baseline: UNSET,
-            from,
-            deco: 0,
-            bw: [0; 4],
-            lines: incr::NO_OVER,
-        };
+        let mut out = BoxOut { x: cx.x, y: cx.y, ..BoxOut::blank(from) };
         if self.depth >= MAX_DEPTH {
             if let Some(i) = self.inc.as_mut() {
                 i.deep = true;
@@ -304,13 +354,12 @@ impl<'a> Lay<'a> {
         // multicol の中では、中を分けない箱の切れ目は覚えない（箱ごと 1 つのかたまり）
         let atomic = self.brk.is_some() && self.mc_atomic(node, st);
         let kept = if atomic { self.brk.take() } else { None };
-        // スタックを節約するため、前準備・中身（ここで再帰する）・後始末を別の関数に分ける
-        let mut g = self.box_prep(node, st, cx, opt);
-        if let Some(l) = self.legend(node) {
-            self.legend_box(l, st, &mut g);
+        let axes = self.axes_of(node, st);
+        if axes == self.styles.1 {
+            self.box_steps(node, st, cx, opt, &mut out);
+        } else {
+            self.turned_box(node, st, cx, opt, axes, &mut out);
         }
-        let inner = self.box_content(node, st, &g, opt);
-        self.box_finish(node, st, cx, &mut g, &inner, &mut out);
         if atomic {
             self.brk = kept;
             if Self::mc_in_flow_block(st) && let Some(b) = self.brk.as_deref_mut() {
@@ -331,6 +380,17 @@ impl<'a> Lay<'a> {
         out
     }
 
+    // スタックを節約するため、前準備・中身（ここで再帰する）・後始末を別の関数に分ける
+    #[inline]
+    pub(crate) fn box_steps(&mut self, node: NodeId, st: Style<'a>, cx: &Ctx, opt: &BoxOpt, out: &mut BoxOut) {
+        let mut g = self.box_prep(node, st, cx, opt);
+        if let Some(l) = self.legend(node) {
+            self.legend_box(l, st, &mut g);
+        }
+        let inner = self.box_content(node, st, &g, opt);
+        self.box_finish(node, st, cx, &mut g, &inner, out);
+    }
+
     /// 親が子の背景と枠線を描き直す（伸ばしたとき）。r は枠の外側
     pub(crate) fn deco_child(&mut self, node: NodeId, out: &BoxOut, st: Style<'a>, r: [i32; 4]) {
         if let Some(i) = self.inc.as_mut() {
@@ -349,8 +409,19 @@ impl<'a> Lay<'a> {
     fn box_prep(&mut self, node: NodeId, st: Style<'a>, cx: &Ctx, opt: &BoxOpt) -> Geo {
         let doc = self.doc;
         let base = cx.w;
-        let sz = st.size;
-        let pad_of = |s: &Self, i: usize| s.len(sz.padding[i], base).unwrap_or(0).max(0);
+        let open;
+        let sz = if core::mem::take(&mut self.loose) {
+            open = Self::unbased(st.size);
+            &open
+        } else {
+            st.size
+        };
+        // 余白と詰め物の割合の基準（包含ブロックの行の長さ）
+        let edge = match core::mem::replace(&mut self.edge_base, UNSET) {
+            UNSET => base,
+            v => v,
+        };
+        let pad_of = |s: &Self, i: usize| s.len(sz.padding[i], edge).unwrap_or(0).max(0);
         let pad = [pad_of(self, 0), pad_of(self, 1), pad_of(self, 2), pad_of(self, 3)];
         let b = st.border;
         let mut bw = [self.px(b.width[0]), self.px(b.width[1]), self.px(b.width[2]), self.px(b.width[3])];
@@ -367,13 +438,14 @@ impl<'a> Lay<'a> {
         }
         let hx = pad[1] + pad[3] + bw[1] + bw[3];
         let vx = pad[0] + pad[2] + bw[0] + bw[2];
-        let ml_a = self.len(sz.margin[3], base);
-        let mr_a = self.len(sz.margin[1], base);
+        let ml_a = self.len(sz.margin[3], edge);
+        let mr_a = self.len(sz.margin[1], edge);
         let (mut ml, mut mr) = (ml_a.unwrap_or(0), mr_a.unwrap_or(0));
         let border_box = st.boxs.box_sizing == BoxSizing::BorderBox;
 
         // 幅
-        let avail = (base - ml - mr - hx).max(0);
+        let room = if opt.room.0 == UNSET || repl.is_some() { base } else { opt.room.0 };
+        let avail = (room - ml - mr - hx).max(0);
         let mut repl_h = 0;
         let mut cw;
         if let Some(k) = repl {
@@ -413,8 +485,8 @@ impl<'a> Lay<'a> {
         } else {
             let spec = self.width_of(sz.width, base, hx, border_box);
             // 縦横比があって高さが決まっていれば、幅は高さから
-            let ratio = st.boxs.aspect_ratio.ratio.filter(|r| r.0 > 0 && r.1 > 0 && sz.width == Len::Auto && !is_table);
-            let mv = self.len(sz.margin[0], base).unwrap_or(0) + self.len(sz.margin[2], base).unwrap_or(0);
+            let ratio = st.boxs.aspect_ratio.ratio.filter(|r| r.0 > 0 && r.1 > 0 && matches!(sz.width, Len::Auto | Len::MinContent | Len::MaxContent | Len::FitContent) && !is_table);
+            let mv = self.len(sz.margin[0], edge).unwrap_or(0) + self.len(sz.margin[2], edge).unwrap_or(0);
             let high = |s: &Self, l: Len| if opt.no_h { None } else { s.height_of(l, cx.h, vx, border_box, mv) };
             let across = |h: i32, (rw, rh): (i32, i32)| {
                 let (ex, ey) = if border_box { (hx, vx) } else { (0, 0) };
@@ -439,8 +511,14 @@ impl<'a> Lay<'a> {
                 // stretch: 余白を除いた包含ブロックいっぱい
                 avail
             } else if opt.wmode == WMode::Shrink || keyword || is_table {
-                let (mn, mx) = self.intrinsic(node, st);
-                let (mn, mx) = (mn - hx, mx - hx);
+                let pct = |l: Len| matches!(l, Len::Percent(_) | Len::Calc(_) | Len::Stretch);
+                let tall = if pct(sz.height) || opt.force_h != UNSET { definite.unwrap_or(UNSET) } else { UNSET };
+                let grid = matches!(disp, Display::Grid | Display::InlineGrid);
+                let most = if grid && pct(sz.max_width) { self.limit_w(node, st, sz.max_width, base, hx, border_box, avail).unwrap_or(UNSET) } else { UNSET };
+                let (mn, mx) = if tall == UNSET && most == UNSET { self.intrinsic(node, st) } else { self.intrinsic_known(node, st, tall, most) };
+                // 測った幅の余白に、割合の分は入っていない
+                let own = [1, 3].iter().map(|&i| self.len(sz.padding[i], UNSET).unwrap_or(0).max(0) + bw[i]).sum::<i32>();
+                let (mn, mx) = (mn - own, mx - own);
                 match (spec, sz.width) {
                     // 表は、指定の幅より中身が広ければ広がる
                     (Some(w), _) => {
@@ -468,6 +546,9 @@ impl<'a> Lay<'a> {
             }
             if let Some(m) = self.limit_w(node, st, sz.max_width, base, hx, border_box, avail) {
                 cw = cw.min(m);
+                if is_table {
+                    cw = cw.max(self.intrinsic_content(node, st).0 - hx);
+                }
             }
             if let Some(m) = self.limit_w(node, st, sz.min_width, base, hx, border_box, avail) {
                 cw = cw.max(m);
@@ -475,10 +556,11 @@ impl<'a> Lay<'a> {
         }
         let cw = cw.max(0);
         if opt.auto_margin {
-            let mut free = base - cw - hx - ml - mr;
+            let room = if opt.room.0 == UNSET { base } else { opt.room.0 };
+            let mut free = room - cw - hx - ml - mr;
             // 10.3.3: 幅と左右の余白が全部決まっていて合わないとき、包含ブロックが右から左なら左の余白で合わせる
-            if ml_a.is_some() && mr_a.is_some() && self.in_rtl_flow(node, st) {
-                ml += free;
+            if ml_a.is_some() && mr_a.is_some() && let Some(d) = self.settle(node, st, opt.center, free) {
+                ml += d;
                 free = 0;
             }
             if free > 0 {
@@ -496,8 +578,8 @@ impl<'a> Lay<'a> {
         }
 
         // 縦の位置
-        let own_mt = self.len(sz.margin[0], base).unwrap_or(0);
-        let own_mb = self.len(sz.margin[2], base).unwrap_or(0);
+        let own_mt = self.len(sz.margin[0], edge).unwrap_or(0);
+        let own_mb = self.len(sz.margin[2], edge).unwrap_or(0);
         let ov = self.overflow(node, st) != (Overflow::Visible, Overflow::Visible);
         let bfc = self.box_bfc(node, st, opt, repl.is_some());
         let mt = Margin::of(own_mt);
@@ -728,7 +810,16 @@ impl<'a> Lay<'a> {
         if let Some(k) = g.repl {
             r.h = g.repl_h;
             if g.visible {
-                r.baseline = self.replaced_draw(node, st, k, cx0, cy0, g.cw, g.repl_h);
+                r.baseline = if self.styles.1 == Axes::Down {
+                    self.replaced_draw(node, st, k, cx0, cy0, g.cw, g.repl_h)
+                } else {
+                    self.upright(|s, turn| {
+                        let [x, y, w, h] = turn.quad([cx0, cy0, g.cw, g.repl_h]);
+                        let st = s.styles.get(node).unwrap_or(st);
+                        s.replaced_draw(node, st, k, x, y, w, h);
+                    });
+                    UNSET
+                };
             }
         } else if g.is_table {
             (r.h, r.baseline) = self.table(node, st, cx0, cy0, g.cw, if g.spec_h != UNSET { g.spec_h.max(g.min_h) } else { g.min_h });
@@ -777,7 +868,7 @@ impl<'a> Lay<'a> {
         // 縦横比から決まった高さも、子の割合の基準になる（min_h はその高さを含む）
         fl.cb_h = if g.spec_h == UNSET && g.ratio_h != UNSET { g.min_h } else { g.spec_h };
         if disp == Display::ListItem && g.visible && st.text.list_style_position == ListStylePosition::Outside {
-            let rtl = st.text.direction == engine::css::Direction::Rtl;
+            let rtl = crate::turn::rtl(&st.text);
             self.marker(node, st, if rtl { cx0 + g.cw } else { cx0 }, cy0, opt.ordinal, rtl);
         }
         if !g.bfc && let Some(c) = self.clamp.as_deref_mut() {
@@ -912,6 +1003,9 @@ impl<'a> Lay<'a> {
         if g.max_h != UNSET {
             h = h.min(g.max_h);
         }
+        if g.is_table {
+            h = h.max(content_h);
+        }
         let h = h.max(g.min_h).clamp(0, POS);
         let (bwid, bh) = (cw + hx, h + vx);
 
@@ -979,10 +1073,15 @@ impl<'a> Lay<'a> {
             self.box_clip_end(node, st, g, from, [bx, y0, bwid, bh], &bw);
         }
         if g.dmask & D_FADE != 0 {
-            let tf = self.box_transform(node, st, [bx, y0, bwid, bh], &bw, &pad);
-            self.fade_end(from.e as usize, node, st, (px_of(bx), px_of(y0)), Some([bx, y0, bwid, bh]), tf);
-            if self.masked(node, st) {
-                let k = self.mask_end(from.e as usize, node, st, &BgBoxes::new([bx, y0, bwid, bh], bw, pad));
+            let axes = self.styles.1;
+            let k = self.regrouped(from.e as usize, |s, turn| {
+                let st = s.styles.get(node).unwrap_or(st);
+                let (r, bw, pad) = (turn.quad([bx, y0, bwid, bh]), sides(axes, Axes::Down, bw), sides(axes, Axes::Down, pad));
+                let tf = s.box_transform(node, st, r, &bw, &pad);
+                s.fade_end(from.e as usize, node, st, (px_of(r[0]), px_of(r[1])), Some(r), tf);
+                if s.masked(node, st) { s.mask_end(from.e as usize, node, st, &BgBoxes::new(r, bw, pad)) } else { 0 }
+            });
+            if k > 0 {
                 if let Some(i) = self.inc.as_mut() {
                     i.moved(from.r as usize, k);
                 }
@@ -998,7 +1097,9 @@ impl<'a> Lay<'a> {
         // position: relative はずらすだけ
         if st.boxs.position == Position::Relative {
             let sz = st.size;
-            let dx = self.len(sz.inset[3], cx.w).or_else(|| self.len(sz.inset[1], cx.w).map(|v| -v)).unwrap_or(0);
+            let (left, right) = (self.len(sz.inset[3], cx.w), self.len(sz.inset[1], cx.w).map(|v| -v));
+            // 両方あるとき、包含ブロックが右から左なら right を使う（CSS 2.2 §9.4.3）
+            let dx = if self.in_rtl_flow(node, st) { right.or(left) } else { left.or(right) }.unwrap_or(0);
             let dy = self.abs_len(sz.inset[0]).or_else(|| self.abs_len(sz.inset[2]).map(|v| -v)).unwrap_or(0);
             if dx != 0 || dy != 0 {
                 let to = self.mark();
@@ -1054,6 +1155,7 @@ impl<'a> Lay<'a> {
     #[inline(never)]
     fn box_images(&mut self, node: NodeId, st: Style<'a>, g: &mut Geo, from: Mark, r: [i32; 4], bw: &[i32; 4], pad: &[i32; 4]) -> u32 {
         let mut gap = 0u32;
+        let axes = self.styles.1;
         let [bx, y0, bwid, bh] = r;
         let color = !self.has_mask(node, st) && self.color_clipped(st);
         // ルートか body の背景は、キャンバスに描く
@@ -1062,10 +1164,14 @@ impl<'a> Lay<'a> {
             // 背景画像とマスクは、背景色と枠線の後、中身の前に入れる。末尾に出してから、その位置へ回す
             let start = self.out.entries.len();
             if self.has_mask(node, st) {
-                self.mask(st, [bx, y0, bwid, bh]);
+                self.upright(|s, turn| s.mask(st, turn.quad([bx, y0, bwid, bh])));
             } else {
-                self.background_images(st, &BgBoxes::new([bx, y0, bwid, bh], *bw, *pad), color, None);
-                self.border_image(st, [bx, y0, bwid, bh], bw);
+                self.upright(|s, turn| {
+                    let st = s.styles.get(node).unwrap_or(st);
+                    let (r, bw, pad) = (turn.quad([bx, y0, bwid, bh]), sides(axes, Axes::Down, *bw), sides(axes, Axes::Down, *pad));
+                    s.background_images(st, &BgBoxes::new(r, bw, pad), color, None);
+                    s.border_image(st, r, &bw);
+                });
             }
             // 文字で切り抜く背景は、中身の文字の形を使う
             self.text_masks(start, self.out.entries.len(), from.e as usize..start);
@@ -1175,7 +1281,12 @@ impl<'a> Lay<'a> {
         let clipped = self.color_clipped(st);
         if st.border.background_image != 0 || clipped {
             let start = self.out.entries.len();
-            self.background_images(st, &BgBoxes::new(r, *bw, *pad), clipped, None);
+            let axes = self.styles.1;
+            self.upright(|s, turn| {
+                let st = s.styles.get(node).unwrap_or(st);
+                let b = BgBoxes::new(turn.quad(r), sides(axes, Axes::Down, *bw), sides(axes, Axes::Down, *pad));
+                s.background_images(st, &b, clipped, None);
+            });
             let k = self.out.entries.len() - start;
             self.out.entries[from + n_out + (mask & D_BG) as usize..].rotate_right(k);
         }
@@ -1396,6 +1507,7 @@ impl<'a> Lay<'a> {
         for i in range {
             match self.out.entries[i].item {
                 Item::Rect { rect, .. }
+                | Item::Underline { rect, .. }
                 | Item::RRect { rect, .. }
                 | Item::RBorder { rect, .. }
                 | Item::Backdrop { rect, .. }
@@ -1406,6 +1518,10 @@ impl<'a> Lay<'a> {
                     if rect.w > 0 && rect.h > 0 {
                         grow(rect.x, rect.y, rect.x.saturating_add(rect.w), rect.y.saturating_add(rect.h))
                     }
+                }
+                Item::Text { x, y, font, start, len, .. } | Item::TextShadow { x, y, font, start, len, .. } if self.vertical => {
+                    let r = self.text_extent(x, y, font, start, len);
+                    grow(r[0], r[1], r[2], r[3]);
                 }
                 Item::TextShadow { x, y, font, start, len, blur, .. } => {
                     let Some(s) = self.out.text.get(start as usize..(start + len) as usize) else { continue };
@@ -1733,6 +1849,16 @@ impl<'a> Lay<'a> {
         }
     }
 
+    /// grid か flex の子だった絶対配置の箱を、静的位置からずらす量。grid と flex は、それぞれの余り
+    pub(crate) fn static_offset(&self, it: &AbsItem, grid: (i32, i32), flex: (i32, i32)) -> Option<(i32, i32)> {
+        let st = self.styles.get(it.node)?;
+        let parent = self.doc.flat_parent(it.node).and_then(|p| self.styles.get(p))?;
+        if it.flex_size.is_some() {
+            return Some(Self::flex_offset(parent, st, flex.0, flex.1));
+        }
+        it.grid_size.is_some().then(|| (Self::grid_offset(parent, st, grid.0, true, true), Self::grid_offset(parent, st, grid.1, false, true)))
+    }
+
     pub(crate) fn abs_box(&mut self, it: AbsItem, cb: [i32; 4], host: NodeId) {
         let Some(st) = self.styles.get(it.node) else { return };
         self.mute += it.mute as u32;
@@ -1756,25 +1882,42 @@ impl<'a> Lay<'a> {
         let bottom = self.len(ins[2], cbh);
         let left = self.len(ins[3], cbw);
         // 両側の inset が決まった軸の、自分の揃え方（normal は、大きさが auto なら伸ばす）
-        let own = |a: Align| if matches!(a, Align::Auto | Align::Normal | Align::Stretch) { None } else { Some(a) };
-        let js = own(st.flex.justify_self).filter(|_| left.is_some() && right.is_some());
-        let aself = own(st.flex.align_self).filter(|_| top.is_some() && bottom.is_some());
+        let outer = self.styles.get(host);
+        let own = |a: Align, inline| match a {
+            Align::Auto | Align::Normal | Align::Stretch => None,
+            _ => Some(outer.map_or(a, |o| crate::turn::own_side(a, &o.text, &st.text, inline))),
+        };
+        let js = own(st.flex.justify_self, true).filter(|_| left.is_some() && right.is_some());
+        let aself = own(st.flex.align_self, false).filter(|_| top.is_some() && bottom.is_some());
         let mut opt = BoxOpt::SHRINK;
         let mut cx = Ctx { x: cbx, w: cbw, y: cby, pending: Margin::ZERO, top_escape: false, h: cbh };
         if let (Some(l), Some(r)) = (left, right) {
             cx.x = cbx + l;
-            cx.w = (cbw - l - r).max(0);
+            opt.room.0 = (cbw - l - r).max(0);
             opt.auto_margin = true;
             if st.size.width == Len::Auto && js.is_none() && self.replaced_kind(it.node).is_none() {
                 // 表は中身の幅のまま
                 if !matches!(st.boxs.display, Display::Table | Display::InlineTable) {
-                    opt.wmode = WMode::Fill;
+                    let turned = self.axes_of(it.node, st).vertical() != self.styles.1.vertical();
+                    let m = |i: usize| self.len(st.size.margin[i], cbw).unwrap_or(0);
+                    opt.wmode = if turned { WMode::Fixed((opt.room.0 - m(1) - m(3)).max(0)) } else { WMode::Fill };
                 }
             }
         } else if let Some(l) = left {
             cx.x = cbx + l;
-        } else if right.is_none() {
+            opt.room.0 = (cbw - l).max(0);
+        } else if let Some(r) = right {
+            opt.room.0 = (cbw - r).max(0);
+        } else {
             cx.x = sx;
+            // 静的位置から、行が進む側の端まで
+            if it.grid_size.is_none() && it.flex_size.is_none() && it.lean.is_none() {
+                opt.room.0 = if it.rtl { sx - cbx } else { cbx + cbw - sx }.clamp(0, cbw);
+            }
+        }
+        if matches!(st.boxs.display, Display::Table | Display::InlineTable) {
+            // 表は、負の inset でも、包含ブロックより広くはしない（Chrome などと同じ）
+            opt.room.0 = opt.room.0.min(cbw);
         }
         if st.size.width == Len::Stretch && self.replaced_kind(it.node).is_none() {
             // stretch: inset と余白を除いた、包含ブロックいっぱい
@@ -1783,6 +1926,7 @@ impl<'a> Lay<'a> {
         }
         if let (Some(t), Some(b)) = (top, bottom) {
             cx.y = cby + t;
+            opt.room.1 = (cbh - t - b).max(0);
             // 幅と縦横比から高さが決まる箱は伸ばさない
             let shaped = st.size.width != Len::Auto && st.boxs.aspect_ratio.ratio.is_some_and(|r| r.0 > 0 && r.1 > 0);
             if st.size.height == Len::Auto && aself.is_none() && !shaped && self.replaced_kind(it.node).is_none() {
@@ -1792,8 +1936,14 @@ impl<'a> Lay<'a> {
             }
         } else if let Some(t) = top {
             cx.y = cby + t;
-        } else if bottom.is_none() {
+            opt.room.1 = (cbh - t).max(0);
+        } else if let Some(b) = bottom {
+            opt.room.1 = (cbh - b).max(0);
+        } else {
             cx.y = sy;
+            if it.grid_size.is_none() && it.flex_size.is_none() && it.lean.is_none() {
+                opt.room.1 = if it.up { sy - cby } else { cby + cbh - sy }.clamp(0, cbh);
+            }
         }
         if st.size.height == Len::Stretch && self.replaced_kind(it.node).is_none() {
             let m = self.len(st.size.margin[0], cbw).unwrap_or(0) + self.len(st.size.margin[2], cbw).unwrap_or(0);
@@ -1803,21 +1953,18 @@ impl<'a> Lay<'a> {
         let out = self.layout_box(it.node, st, &cx, &opt);
         let mut dx = 0;
         let mut dy = 0;
-        if it.grid_size.is_some()
-            && let Some(parent) = self.doc.flat_parent(it.node).and_then(|p| self.styles.get(p))
-        {
+        // 上の余白は、箱の位置に含まれている
+        let mt = out.y - cx.y;
+        let free = |(w, h): (i32, i32)| (w - out.ml - out.w - out.mr, h - mt - out.h - out.mb.value());
+        let lean = match it.lean {
+            Some(v) => {
+                let (fx, fy) = free(v.size);
+                Some((fx * v.x[(fx < 0) as usize] / 2, fy * v.y[(fy < 0) as usize] / 2))
+            }
             // 両側が auto の軸だけ、親の内容領域を静的位置の基準にする。
-            if left.is_none() && right.is_none() {
-                dx = Self::grid_offset(parent, st, gw - out.ml - out.w - out.mr, true);
-            }
-            if top.is_none() && bottom.is_none() {
-                dy = Self::grid_offset(parent, st, gh - out.mt.value() - out.h - out.mb.value(), false);
-            }
-        }
-        if let Some((fw, fh)) = it.flex_size
-            && let Some(parent) = self.doc.flat_parent(it.node).and_then(|p| self.styles.get(p))
-        {
-            let (fx, fy) = Self::flex_offset(parent, st, fw - out.ml - out.w - out.mr, fh - out.mt.value() - out.h - out.mb.value());
+            None => self.static_offset(&it, free((gw, gh)), free(it.flex_size.unwrap_or_default())),
+        };
+        if let Some((fx, fy)) = lean {
             if left.is_none() && right.is_none() {
                 dx = fx;
             }
@@ -1827,12 +1974,12 @@ impl<'a> Lay<'a> {
         }
         if let (Some(t), Some(b)) = (top, bottom) {
             // 10.6.4: 余りは auto の余白が受け取る
-            let free = cbh - t - b - out.mt.value() - out.h - out.mb.value();
+            let free = cbh - t - b - mt - out.h - out.mb.value();
             dy = match (st.size.margin[0] == Len::Auto, st.size.margin[2] == Len::Auto) {
                 (true, true) => free / 2,
                 (true, false) => free,
                 (false, true) => 0,
-                _ => aself.map_or(0, |a| Self::self_offset(a, free, st.flex.safe & 4 != 0, false)),
+                _ => aself.map_or(0, |a| Self::abs_offset(a, st, 4, free, [t, b], false)),
             };
         }
         if let (Some(l), Some(r)) = (left, right)
@@ -1840,15 +1987,18 @@ impl<'a> Lay<'a> {
             && st.size.margin[1] != Len::Auto
         {
             let free = cbw - l - r - out.ml - out.w - out.mr;
-            let rtl = self.styles.get(host).is_some_and(|s| s.text.direction == Direction::Rtl);
+            let rtl = outer.is_some_and(|s| crate::turn::rtl(&s.text));
             dx = match js {
-                Some(a) => Self::self_offset(a, free, st.flex.safe & 32 != 0, rtl),
+                Some(a) => Self::abs_offset(a, st, 32, free, [l, r], rtl),
                 None if rtl => free,
                 None => 0,
             };
         }
         if left.is_none() && right.is_none() && it.rtl {
             dx = -(out.ml + out.w + out.mr);
+        }
+        if top.is_none() && bottom.is_none() && it.up {
+            dy = -(mt + out.h + out.mb.value());
         }
         if let (None, Some(r)) = (left, right) {
             dx = cbx + cbw - r - out.mr - out.w - out.x;

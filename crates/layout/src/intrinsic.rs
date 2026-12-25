@@ -54,6 +54,10 @@ struct Ts {
 impl<'a> Lay<'a> {
     /// 箱の幅の（最小, 最大）。枠まで含み、外の余白は含まない
     pub(crate) fn intrinsic(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
+        let axes = self.axes_of(node, st);
+        if axes != self.styles.1 {
+            return self.turned_width(node, axes, false);
+        }
         let i = node.index();
         if self.memo.is_empty() {
             self.memo.resize(self.doc.len(), (UNSET, 0));
@@ -67,7 +71,7 @@ impl<'a> Lay<'a> {
             return (0, 0);
         }
         self.depth += 1;
-        let r = self.intrinsic_inner(node, st, false);
+        let r = self.intrinsic_inner(node, st, false, UNSET);
         self.depth -= 1;
         if let Some(m) = self.memo.get_mut(i) {
             *m = r;
@@ -75,7 +79,19 @@ impl<'a> Lay<'a> {
         r
     }
 
-    fn intrinsic_inner(&mut self, node: NodeId, st: Style<'a>, ignore_w: bool) -> (i32, i32) {
+    /// 自分の内容の高さ h と、max-width の割合の結果 max_w（どちらも決まらなければ UNSET）を使って測る。キャッシュしない
+    pub(crate) fn intrinsic_known(&mut self, node: NodeId, st: Style<'a>, h: i32, max_w: i32) -> (i32, i32) {
+        if self.depth >= MAX_DEPTH {
+            return (0, 0);
+        }
+        self.depth += 1;
+        self.fill = if max_w == UNSET { 0 } else { max_w };
+        let r = self.intrinsic_inner(node, st, false, h);
+        self.depth -= 1;
+        r
+    }
+
+    fn intrinsic_inner(&mut self, node: NodeId, st: Style<'a>, ignore_w: bool, known_h: i32) -> (i32, i32) {
         let sz = st.size;
         let outer = (matches!(st.boxs.display, Display::Table | Display::InlineTable) && st.text.border_collapse == BorderCollapse::Collapse)
             .then(|| self.table_outer(node, st));
@@ -87,7 +103,9 @@ impl<'a> Lay<'a> {
             let (w, _) = self.replaced_size(node, st, k, (0, self.intr_h), LIM, true, ignore_w);
             // 幅が割合の画像は、いくらでも縮む
             let ratio_only = (ignore_w || matches!(sz.width, Len::Auto)) && self.ratio_only(node, st, k);
-            let mn = if ratio_only || matches!(sz.width, Len::Percent(_)) || matches!(sz.max_width, Len::Percent(_)) { self.abs_len(sz.min_width).map_or(0, fix).min(w) } else { w };
+            // 割合で縮むのは、その要素の行の向きだけ
+            let along = st.text.writing_mode.axes().vertical() == self.styles.1.vertical();
+            let mn = if ratio_only || along && (matches!(sz.width, Len::Percent(_)) || matches!(sz.max_width, Len::Percent(_))) { self.abs_len(sz.min_width).map_or(0, fix).min(w) } else { w };
             return (mn + hx, w + hx);
         }
         let d = st.boxs.display;
@@ -100,8 +118,8 @@ impl<'a> Lay<'a> {
             _ => {
                 // 高さが決まっている箱の中の、割合の高さの置換要素は、その高さで幅を決める
                 let vx = p(self, 0) + p(self, 2);
-                let own_h = self.abs_len(sz.height).map(|v| if bb { (v - vx).max(0) } else { v.max(0) });
-                let outer_h = core::mem::replace(&mut self.intr_h, own_h.unwrap_or(UNSET));
+                let own_h = self.abs_len(sz.height).map(|v| if bb { (v - vx).max(0) } else { v.max(0) }).unwrap_or(known_h);
+                let outer_h = core::mem::replace(&mut self.intr_h, own_h);
                 let (a, b) = match d {
                     Display::Table | Display::InlineTable => self.table_intrinsic(node, st),
                     _ if Self::size_contained(st).0 => {
@@ -109,7 +127,12 @@ impl<'a> Lay<'a> {
                         (w, w)
                     }
                     Display::Flex | Display::InlineFlex => self.flex_intrinsic(node, st),
-                    Display::Grid | Display::InlineGrid => self.grid_intrinsic(node, st),
+                    Display::Grid | Display::InlineGrid => {
+                        if let Some(v) = self.abs_len(sz.max_width) {
+                            self.fill = fix(v);
+                        }
+                        self.grid_intrinsic(node, st)
+                    }
                     _ => self.flow_intrinsic(st, self.doc.flat_first_child(node), None),
                 };
                 self.intr_h = outer_h;
@@ -142,11 +165,15 @@ impl<'a> Lay<'a> {
 
     /// width の指定を無視した、中身だけの幅（枠まで含む）。キャッシュしない
     pub(crate) fn intrinsic_content(&mut self, node: NodeId, st: Style<'a>) -> (i32, i32) {
+        let axes = self.axes_of(node, st);
+        if axes != self.styles.1 {
+            return self.turned_width(node, axes, true);
+        }
         if self.depth >= MAX_DEPTH {
             return (0, 0);
         }
         self.depth += 1;
-        let r = self.intrinsic_inner(node, st, true);
+        let r = self.intrinsic_inner(node, st, true, UNSET);
         self.depth -= 1;
         r
     }

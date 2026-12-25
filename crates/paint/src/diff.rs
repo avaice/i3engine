@@ -42,8 +42,8 @@ impl Sum {
     }
 
     fn font(&mut self, f: FontSpec) {
-        let FontSpec { mono, bold, italic, px, weight, family, vary, features, synth, letter, word } = f;
-        self.all([mono as i32 | (bold as i32) << 1 | (italic as i32) << 2 | (synth as i32) << 8, px as i32, weight as i32, family as i32, vary as i32, features as i32, letter as i32, word as i32]);
+        let FontSpec { mono, bold, italic, px, weight, family, vary, features, synth, letter, word, turn, glyphs } = f;
+        self.all([mono as i32 | (bold as i32) << 1 | (italic as i32) << 2 | (synth as i32) << 8 | (turn as i32) << 16 | (glyphs as i32) << 18, px as i32, weight as i32, family as i32, vary as i32, features as i32, letter as i32, word as i32]);
     }
 
     fn filters(&mut self, list: &DisplayList, (start, n): (u32, u32)) {
@@ -85,6 +85,11 @@ impl Sum {
         match entry.item {
             Item::Rect { rect, color } => {
                 self.add(1);
+                self.rect(rect);
+                self.add(color as u64);
+            }
+            Item::Underline { rect, color, all } => {
+                self.add(if all { 102 } else { 101 });
                 self.rect(rect);
                 self.add(color as u64);
             }
@@ -188,10 +193,14 @@ pub fn area(list: &DisplayList, at: usize) -> Bounds {
     let of = |r: Rect, by: i32| (r.x.saturating_sub(by), r.x.saturating_add(r.w.max(0)).saturating_add(by));
     let chars = |x: i32, font: FontSpec, len: u32, by: i32| {
         let px = font.px.max(12) as i32;
+        if font.turn != 0 {
+            return (x.saturating_sub(px * 2 + by), x.saturating_add(px * 2 + by));
+        }
         (x.saturating_sub(px + by), x.saturating_add((len as i32).saturating_add(2).saturating_mul(px * 2)).saturating_add(by))
     };
     let (x0, x1) = match entry.item {
         Item::Rect { rect, .. }
+        | Item::Underline { rect, .. }
         | Item::RRect { rect, .. }
         | Item::RBorder { rect, .. }
         | Item::Repeat { rect, .. }

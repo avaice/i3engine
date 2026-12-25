@@ -144,7 +144,7 @@ word-break overflow-wrap letter-spacing word-spacing text-indent list-style-type
 visibility direction cursor border-collapse border-spacing-x border-spacing-y caption-side empty-cells
 fill stroke stroke-width fill-opacity stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray
 stroke-dashoffset fill-rule clip-rule text-anchor dominant-baseline image-rendering font-synthesis-weight font-synthesis-style block-ellipsis
-quotes tab-size text-shadow list-style-image pointer-events -webkit-text-fill-color text-underline-offset text-spacing-trim hyphens text-align-last line-break text-justify
+quotes tab-size text-shadow list-style-image pointer-events -webkit-text-fill-color text-underline-offset text-spacing-trim hyphens text-align-last line-break text-justify writing-mode text-orientation text-decoration-skip-ink
 """.split()] + [(n, False) for n in """
 display stop-color stop-opacity position float clear box-sizing overflow-x overflow-y z-index opacity vertical-align
 text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness table-layout text-overflow content
@@ -218,7 +218,7 @@ flex-grow flex-shrink flex-basis justify-content align-items align-self align-co
 opacity background-size background-origin background-clip mask mask-image mask-position mask-size mask-repeat mask-origin mask-clip mask-composite clip-path box-shadow user-select appearance
 animation animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction
 animation-fill-mode animation-play-state transition transition-property transition-duration transition-timing-function transition-delay
-transform transform-origin transform-style perspective perspective-origin backface-visibility filter""".split():
+transform transform-origin transform-style perspective perspective-origin backface-visibility filter writing-mode text-orientation""".split():
     ALIASES["-webkit-" + _n] = _n
 for _n in "box-sizing border-radius opacity box-shadow user-select appearance".split():
     ALIASES["-moz-" + _n] = _n

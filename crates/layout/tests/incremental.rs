@@ -131,6 +131,17 @@ const DECLS: &[&str] = &[
     "font-weight: bold",
     "word-break: break-all",
     "border-collapse: collapse",
+    "writing-mode: vertical-rl",
+    "justify-self: center",
+    "justify-items: self-end",
+    "writing-mode: vertical-lr; height: 90px",
+    "writing-mode: horizontal-tb",
+    "writing-mode: vertical-rl; text-orientation: upright",
+    "writing-mode: sideways-lr",
+    "direction: rtl",
+    "position: absolute; align-self: center",
+    "display: grid; grid-template-rows: 20px auto",
+    "grid-column: span 2; display: grid; grid-template: subgrid / subgrid",
 ];
 
 const CLASSES: &[&str] = &["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"];

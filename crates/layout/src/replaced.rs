@@ -3,7 +3,7 @@ use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 
-use engine::css::{BoxSizing, Display, Pseudo, Style, Visibility};
+use engine::css::{Axes, BoxSizing, Display, Pseudo, Style, Visibility};
 use engine::{Namespace, NodeId, NodeKind, names};
 
 use crate::incr::image_key;
@@ -204,6 +204,7 @@ impl<'a> Lay<'a> {
             Repl::Media => self.media_size(node).filter(|n| n.0 > 0 && n.1 > 0),
             _ => return None,
         };
+        let own = if self.styles.1.vertical() { own.map(|(w, h)| (h, w)) } else { own };
         match css {
             Some(r) if !st.boxs.aspect_ratio.auto => Some(r),
             _ => own.or(css),
@@ -410,6 +411,16 @@ impl<'a> Lay<'a> {
     /// 中身の大きさ（幅, 高さ）。base と cb_h は包含ブロックの幅と高さ、avail は使える幅
     /// intr は、中身から幅を決めるための問い合わせ（割合の指定は効かないものとする）
     pub(crate) fn replaced_size(&mut self, node: NodeId, st: Style<'a>, k: Repl, (base, cb_h): (i32, i32), avail: i32, intr: bool, no_w: bool) -> (i32, i32) {
+        let axes = self.styles.1;
+        if axes.vertical() {
+            // 置換要素の中身は、いつも画面の向き
+            self.styles.1 = Axes::Down;
+            let st = self.styles.get(node).unwrap_or(st);
+            let room = if cb_h == UNSET { LIM } else { cb_h };
+            let (w, h) = self.replaced_size(node, st, k, (cb_h.max(0), if intr { UNSET } else { base }), room, cb_h == UNSET, false);
+            self.styles.1 = axes;
+            return (h, w);
+        }
         let doc = self.doc;
         let sz = st.size;
         let bb = st.boxs.box_sizing == BoxSizing::BorderBox;

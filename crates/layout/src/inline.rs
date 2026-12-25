@@ -38,6 +38,8 @@ struct AtomBox {
     to: Mark,
     asc: i32,
     desc: i32,
+    /// 行の上端（1）か下端（-1）に合わせる箱か。ほかは 0
+    edge: i8,
     link: u32,
 }
 
@@ -309,7 +311,7 @@ impl<'a> Lay<'a> {
         if fl.align.is_some() {
             (ln.align, ln.align_last, ln.no_justify) = (fl.align.unwrap_or(ln.align), fl.align, false);
         }
-        ln.rtl = pst.text.direction == engine::css::Direction::Rtl;
+        ln.rtl = crate::turn::rtl(&pst.text);
         // スクロールする箱は、スクロール位置で省略の場所が変わるので、並べるときには入れない
         if matches!(pst.boxs.overflow_x, engine::css::Overflow::Hidden | engine::css::Overflow::Clip) {
             ln.tov = pst.boxs.text_overflow[1];
@@ -452,7 +454,7 @@ impl<'a> Lay<'a> {
             (_, Some(b)) => self.len(l, b),
             _ => None,
         };
-        let rtl = st.text.direction == engine::css::Direction::Rtl;
+        let rtl = crate::turn::rtl(&st.text);
         let dx = match (v(ins[3], Some(cbw)), v(ins[1], Some(cbw))) {
             (Some(l), Some(r)) => if rtl { -r } else { l },
             (Some(l), None) => l,
@@ -529,7 +531,7 @@ impl<'a> Lay<'a> {
                 ln.has_abs = true;
             }
             let x = fl.x + if ln.rtl { fl.w } else { 0 };
-            self.abs.push(AbsItem { node, x, y, grid_size: None, flex_size: None, fixed: st.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(node).map_or(0, |i| i as u32 + 1), rtl: ln.rtl, icb: u32::MAX });
+            self.abs.push(AbsItem { node, x, y, grid_size: None, flex_size: None, lean: None, fixed: st.boxs.position == Position::Fixed, mute: self.mute != 0, top: self.doc.top_layer(node).map_or(0, |i| i as u32 + 1), rtl: ln.rtl, up: false, icb: u32::MAX });
             return false;
         }
         let repl = self.replaced_kind(node);
@@ -723,8 +725,10 @@ impl<'a> Lay<'a> {
             let at = fade as usize;
             let [x0, _, x1, _] = self.extent(at + 1..self.out.entries.len(), [0.0; 3]);
             if x0 < x1 || self.abs.len() > d.abs as usize {
-                let Item::PushOpacity { rect, .. } = self.out.entries[at].item else { return };
-                self.fade_end(at, NodeId::from_index(d.id as usize), st, (rect.x, rect.y), None, None);
+                self.regrouped(at, |s, _| {
+                    let Item::PushOpacity { rect, .. } = s.out.entries[at].item else { return };
+                    s.fade_end(at, NodeId::from_index(d.id as usize), st, (rect.x, rect.y), None, None);
+                });
             } else {
                 // 何も描かなかった
                 self.out.entries[at].item = Item::Body;
@@ -792,6 +796,12 @@ impl<'a> Lay<'a> {
             TextAlign::WebkitRight => 2,
             _ => 0,
         };
+        if let Some(v) = self.block_justify(node, st) {
+            opt.center = v;
+            if opt.wmode == WMode::Fill {
+                opt.wmode = WMode::Shrink;
+            }
+        }
         let mut top_escape = fl.at_top && fl.collapse_top;
         let mut cx =
             Ctx { x: fl.x, w: fl.w, y: fl.y, pending: if top_escape { Margin::ZERO } else { fl.pending }, top_escape, h: fl.cb_h };
@@ -1040,9 +1050,18 @@ impl<'a> Lay<'a> {
         if muted {
             self.mute += 1;
         }
-        let up = ln.tsts[ln.cur_st() as usize].shift;
+        let outer = ln.tsts[ln.cur_st() as usize];
+        let up = outer.shift;
         let hide = muted || ln.istack.iter().any(|e| e.muted);
         let mut t = self.tst(st, up);
+        // 親の字と、この箱の行の高さの範囲をそろえる
+        let above = t.asc + (t.lh - t.asc - t.desc) / 2;
+        t.shift += match st.boxs.vertical_align {
+            VerticalAlign::Middle => self.half_x(&outer) + t.lh / 2 - above,
+            VerticalAlign::TextTop => outer.asc - above,
+            VerticalAlign::TextBottom => t.lh - above - outer.desc,
+            _ => 0,
+        };
         if hide {
             t.flags |= F_MUTE;
         }
@@ -1120,7 +1139,7 @@ impl<'a> Lay<'a> {
             d.rel = [outer[0] + d.own[0], outer[1] + d.own[1]];
             if positioned {
                 d.cb = self.inline_cbs.len() as u32;
-                self.inline_cbs.push(InlineCb { node, items: Vec::new(), first: [UNSET; 4], last: [UNSET; 4], top: fl.y + fl.pending.value(), rtl: st.text.direction == engine::css::Direction::Rtl });
+                self.inline_cbs.push(InlineCb { node, items: Vec::new(), first: [UNSET; 4], last: [UNSET; 4], top: fl.y + fl.pending.value(), rtl: crate::turn::rtl(&st.text) });
             }
             ln.decos.push(d);
             deco = (ln.decos.len() - 1) as u32;
@@ -1172,24 +1191,40 @@ impl<'a> Lay<'a> {
         let to = self.mark();
         let w = out.ml + out.w + out.mr;
         let h = (out.y + out.h + out.mb.value()).max(0);
-        let base = if out.baseline != UNSET { out.y + out.baseline } else { h };
+        let base = match out.baseline {
+            // 縦書きの字の基準線は、字の真ん中にある
+            UNSET if self.central(ln.tsts[0].font) => h / 2,
+            UNSET => h,
+            v if self.flipped() => h - out.y - v,
+            v => out.y + v,
+        };
         self.atom_place(ln, fl, st.boxs.vertical_align, from, to, w, h, base, wrap);
+    }
+
+    // x-height の半分
+    fn half_x(&mut self, t: &TextSt) -> i32 {
+        match self.fonts.get(t.font as usize).map(|f| f.spec).map(|spec| self.m.heights(spec).0) {
+            Some(x) if x > 0 => x / 2,
+            _ => t.size / 4,
+        }
     }
 
     // 行内の箱を行に置く。base は箱の上端から見た基準線
     fn atom_place(&mut self, ln: &mut Line, fl: &mut Flow, va: VerticalAlign, from: Mark, to: Mark, w: i32, h: i32, base: i32, wrap: bool) {
         let strut = ln.tsts[0];
         let cur = ln.tsts[ln.cur_st() as usize];
-        // top と bottom は行の箱の端に合わせる（line-height の余白を含む）
-        let half = (strut.lh - strut.asc - strut.desc) / 2;
-        let (strut_asc, strut_desc) = (strut.asc + half, strut.lh - strut.asc - half);
+        let edge = match va {
+            VerticalAlign::Top => 1,
+            VerticalAlign::Bottom => -1,
+            _ => 0,
+        };
         let (asc, desc) = match va {
             VerticalAlign::Middle => {
-                let a = h / 2 + strut.size / 4;
+                let a = h / 2 + self.half_x(&strut);
                 (a, h - a)
             }
-            VerticalAlign::Top => (strut_asc, h - strut_asc),
-            VerticalAlign::Bottom => (h - strut_desc, strut_desc),
+            // 行の高さが決まってから、flush_line が合わせる
+            VerticalAlign::Top | VerticalAlign::Bottom => (0, h),
             VerticalAlign::TextTop => (strut.asc, h - strut.asc),
             VerticalAlign::TextBottom => (h - strut.desc, strut.desc),
             va => {
@@ -1203,7 +1238,7 @@ impl<'a> Lay<'a> {
                 (base + up, h - base - up)
             }
         };
-        ln.atoms.push(AtomBox { from, to, asc, desc, link: self.cur_link });
+        ln.atoms.push(AtomBox { from, to, asc, desc, edge, link: self.cur_link });
         ln.segs.push(Seg { kind: ATOM, st: ln.cur_st(), a: (ln.atoms.len() - 1) as u32, b: h as u32, w });
         ln.word_w += w;
         ln.word_content = true;
@@ -1223,7 +1258,7 @@ impl<'a> Lay<'a> {
     /// 字と同じように折る箱を足す。last は中の最後の字
     pub(crate) fn atom_push(&mut self, ln: &mut Line, from: Mark, to: Mark, w: i32, asc: i32, desc: i32, last: Option<char>) {
         let up = ln.tsts[ln.cur_st() as usize].shift;
-        ln.atoms.push(AtomBox { from, to, asc: asc + up, desc: desc - up, link: self.cur_link });
+        ln.atoms.push(AtomBox { from, to, asc: asc + up, desc: desc - up, edge: 0, link: self.cur_link });
         ln.segs.push(Seg { kind: ATOM, st: ln.cur_st(), a: (ln.atoms.len() - 1) as u32, b: (asc + desc) as u32, w });
         ln.word_w += w;
         ln.word_content = true;
@@ -1493,7 +1528,8 @@ impl<'a> Lay<'a> {
         self.note_src(start, l, n16, c);
         if text::complex(c) {
             ln.complex = true;
-            ln.bidi |= bidi::rtl(c);
+            // 起こす字だけの縦書きでは、どの字も左から右として並べる
+            ln.bidi |= bidi::rtl(c) && !self.fonts.get(font as usize).is_some_and(|f| f.spec.glyphs == crate::display::Glyphs::Upright);
         }
         let pending = ln.segs.len() > ln.committed;
         match ln.segs.last_mut() {
@@ -1696,6 +1732,7 @@ impl<'a> Lay<'a> {
         let half = (strut.lh - strut.asc - strut.desc) / 2;
         let (mut asc, mut desc) = (strut.asc + half, strut.lh - strut.asc - half);
         let mut last = 0u32;
+        let mut edges = false;
         for s in &ln.segs[..n] {
             match s.kind {
                 TEXT | SPACE => {
@@ -1709,10 +1746,32 @@ impl<'a> Lay<'a> {
                 }
                 ATOM => {
                     let a = &ln.atoms[s.a as usize];
-                    asc = asc.max(a.asc);
-                    desc = desc.max(a.desc);
+                    if a.edge == 0 {
+                        asc = asc.max(a.asc);
+                        desc = desc.max(a.desc);
+                    } else {
+                        edges = true;
+                    }
                 }
                 _ => {}
+            }
+        }
+        if edges {
+            // 上端か下端に合わせる箱は、はみ出す分だけ行を反対側へ広げる
+            for s in ln.segs[..n].iter().filter(|s| s.kind == ATOM) {
+                match ln.atoms[s.a as usize].edge {
+                    0 => {}
+                    v if v > 0 => desc = desc.max(s.b as i32 - asc),
+                    _ => asc = asc.max(s.b as i32 - desc),
+                }
+            }
+            for s in ln.segs[..n].iter().filter(|s| s.kind == ATOM) {
+                let a = &mut ln.atoms[s.a as usize];
+                let h = s.b as i32;
+                match a.edge {
+                    0 => {}
+                    v => (a.asc, a.desc) = if v > 0 { (asc, h - asc) } else { (h - desc, desc) },
+                }
             }
         }
         let h = (asc + desc).max(0);
@@ -1739,9 +1798,9 @@ impl<'a> Lay<'a> {
         let top = fl.y;
         fl.y = cl(fl.y.saturating_add(h));
         let base = top + asc;
-        fl.last_base = base;
+        fl.last_base = if self.flipped() { top + desc } else { base };
         if fl.first_base == UNSET {
-            fl.first_base = base;
+            fl.first_base = fl.last_base;
         }
         let free = (ln.avail - ln.line_w).max(0);
         let (align, last_justify) = match ln.align_last {
@@ -1752,7 +1811,7 @@ impl<'a> Lay<'a> {
         let over = if ln.rtl { (ln.line_w - (ln.avail - SLACK)).max(0) } else { 0 };
         let x0 = fl.x - over
             + ln.xoff
-            + if ln.first { ln.indent } else { 0 }
+            + if ln.first && !ln.rtl { ln.indent } else { 0 }
             + match align {
                 TextAlign::Center | TextAlign::WebkitCenter => free / 2,
                 TextAlign::Right | TextAlign::WebkitRight => free,
@@ -1791,6 +1850,11 @@ impl<'a> Lay<'a> {
             (n, seen) = self.reorder(ln, n, x0);
         }
         let part = self.part_begin(true);
+        if self.flipped() {
+            self.mirror = top + top + h;
+        }
+        // ずれは行の並ぶ向き。行の座標では、字の下側が正
+        let under = if self.flipped() { -1 } else { 1 };
         let frags_at = self.out.entries.len();
         // 折り返しは opacity: 0 の要素の途中でも起きる。描くかどうかは字や箱ごとに見る
         let mute = self.mute;
@@ -1835,18 +1899,16 @@ impl<'a> Lay<'a> {
             frags.sort_unstable_by_key(|f| f.0);
             for &(_, d, x0, x1, left, right) in &frags {
                 let dc = ln.decos[d as usize];
-                let (fx0, fx1, fbase) = (x0 + dc.rel[0], x1 + dc.rel[0], base - dc.shift + dc.rel[1]);
+                let (fx0, fx1, fbase) = (x0 + dc.rel[0], x1 + dc.rel[0], base - dc.shift + dc.rel[1] * under);
                 self.inline_rect(&dc, fx0, fx1, fbase);
                 if dc.group == NONE {
                     self.inline_frag(&dc, fx0, fx1, fbase, left, right);
                 }
                 if let Some(r) = self.inline_cbs.get_mut(dc.cb as usize) {
-                    let pad = [
-                        fx0 + if left { dc.bw[3] } else { 0 },
-                        fbase - dc.asc - dc.pad[0],
-                        fx1 - if right { dc.bw[1] } else { 0 },
-                        fbase + dc.desc + dc.pad[1],
-                    ];
+                    let (y0, y1) = (fbase - dc.asc - dc.pad[0], fbase + dc.desc + dc.pad[1]);
+                    let y0 = if self.mirror == UNSET { y0 } else { self.mirror - fbase - dc.desc - dc.pad[0] };
+                    let y1 = if self.mirror == UNSET { y1 } else { self.mirror - fbase + dc.asc + dc.pad[1] };
+                    let pad = [fx0 + if left { dc.bw[3] } else { 0 }, y0, fx1 - if right { dc.bw[1] } else { 0 }, y1];
                     if r.first[0] == UNSET {
                         r.first = pad;
                     }
@@ -1912,13 +1974,14 @@ impl<'a> Lay<'a> {
                             self.decoration(&t, x, b, w, false);
                         }
                         if ink && seen {
-                            self.text_shadows(x - t.dx, b, &t, s.a, len);
-                            self.text_item(x - t.dx, b, t.font, t.color, s.a, len, top, top + h);
+                            let y = self.over(b, 0);
+                            self.text_shadows(x - t.dx, y, &t, s.a, len);
+                            self.text_item(x - t.dx, y, t.font, t.color, s.a, len, top, top + h);
                         }
                         if t.deco != 0 && seen {
                             self.decoration(&t, x, b, w, true);
                         }
-                        self.link_rect(t.link, x, b - t.asc, w, t.asc + t.desc);
+                        self.link_rect(t.link, x, self.over(b - t.asc, t.asc + t.desc), w, t.asc + t.desc);
                     }
                     x = x.saturating_add(w);
                     i = j;
@@ -1926,7 +1989,7 @@ impl<'a> Lay<'a> {
                 }
                 ATOM => {
                     let a = ln.atoms[s.a as usize];
-                    let ay = base - a.asc;
+                    let ay = self.over(base - a.asc, s.b as i32);
                     let rel = live.iter().fold([0; 2], |r, o| [r[0] + ln.decos[o.deco as usize].own[0], r[1] + ln.decos[o.deco as usize].own[1]]);
                     self.shift(a.from, a.to, snap(x + rel[0]), snap(ay + rel[1]));
                     self.link_rect(a.link, x, ay, s.w, s.b as i32);
@@ -1943,6 +2006,7 @@ impl<'a> Lay<'a> {
             self.close_inline(ln, &mut live);
         }
         self.mute = mute;
+        self.mirror = UNSET;
         if let Some(i) = self.inc.as_mut() {
             i.line([px_of(x0), px_of(top), px_of(x), px_of(top + h)]);
         }
@@ -1989,7 +2053,7 @@ impl<'a> Lay<'a> {
             for &(_, e, x0, x1, left, right) in &ln.frags {
                 let dc = ln.decos[e as usize];
                 if dc.group == d {
-                    let (dx, dy) = (dc.rel[0] - inner[0], dc.rel[1] - inner[1]);
+                    let (dx, dy) = (dc.rel[0] - inner[0], (dc.rel[1] - inner[1]) * if self.flipped() { -1 } else { 1 });
                     self.inline_frag(&dc, x0 + dx, x1 + dx, base - dc.shift + dy, left, right);
                 }
             }
@@ -2023,13 +2087,15 @@ impl<'a> Lay<'a> {
             TextAlign::Start | TextAlign::Justify if ln.rtl => free,
             _ => 0,
         };
-        fl.x + ln.xoff + if ln.first { ln.indent } else { 0 } + off
+        fl.x + ln.xoff + if ln.first && !ln.rtl { ln.indent } else { 0 } + off
     }
 
     /// 行の中の絶対配置の箱の静的位置。もとが行内の箱なら行の中のその場所、ブロックなら手前に中身があれば行の下
     fn place_abs(&mut self, ln: &Line, n: usize, left: i32, x0: i32, top: i32, h: i32) {
         let rel = |d: u32| ln.decos[d as usize].rel;
         let mut open: Vec<[i32; 2]> = ln.open.iter().map(|o| rel(o.0)).collect();
+        // 右から左の行は、行の右端から左へ数える
+        let (x0, dir) = if ln.rtl { (ln.segs[..n].iter().fold(x0, |x, s| x.saturating_add(s.w)), -1) } else { (x0, 1) };
         let (mut x, mut seen) = (x0, false);
         for s in &ln.segs[..n] {
             match s.kind {
@@ -2045,7 +2111,7 @@ impl<'a> Lay<'a> {
                 }
                 _ => seen = true,
             }
-            x = x.saturating_add(s.w);
+            x = x.saturating_add(s.w.saturating_mul(dir));
         }
     }
 
@@ -2333,6 +2399,7 @@ impl<'a> Lay<'a> {
     }
 
     fn decoration(&mut self, t: &TextSt, x: i32, base: i32, w: i32, over: bool) {
+        let central = self.central(t.font);
         // 太さは画素に切り下げる（0 でなければ 1 画素以上）
         let th = if t.deco_th == DECO_AUTO { (t.size / 14).max(64) } else { t.deco_th.max(0) };
         if th <= 0 {
@@ -2340,20 +2407,23 @@ impl<'a> Lay<'a> {
         }
         let th = (th & !63).max(64);
         let style = t.deco >> 3 & 7;
+        let ink = t.flags & (F_INK | F_INK_ALL);
         if !over && t.deco & engine::css::UNDERLINE != 0 {
-            let y = if t.deco_off == DECO_AUTO { base + (t.size / 14).max(64) } else { base + t.deco_off };
-            self.deco_line(x, y, w, th, style, t.deco_color);
+            let y = if central { base + t.desc + if t.deco_off == DECO_AUTO { 0 } else { t.deco_off } } else if t.deco_off == DECO_AUTO { base + (t.size / 14).max(64) } else { base + t.deco_off };
+            self.deco_line(x, y, w, th, style, t, ink);
         }
         if over && t.deco & engine::css::LINE_THROUGH != 0 {
-            self.deco_line(x, base - t.size * 9 / 32, w, th, style, t.deco_color);
+            self.deco_line(x, if central { base - th / 2 } else { base - t.size * 9 / 32 }, w, th, style, t, 0);
         }
         if !over && t.deco & engine::css::OVERLINE != 0 {
-            self.deco_line(x, base - t.asc, w, th, style, t.deco_color);
+            self.deco_line(x, base - t.asc, w, th, style, t, ink);
         }
     }
 
-    /// 線 1 本。style は TextDecorationStyle の番号（実線、二重線、点線、破線、波線）
-    fn deco_line(&mut self, x: i32, y: i32, w: i32, th: i32, style: u8, color: u32) {
+    /// 線 1 本。style は TextDecorationStyle の番号（実線、二重線、点線、破線、波線）。ink は字を避けるかの印
+    #[allow(clippy::too_many_arguments)]
+    fn deco_line(&mut self, x: i32, y: i32, w: i32, th: i32, style: u8, t: &TextSt, ink: u16) {
+        let color = t.deco_color;
         // 点や波の数が増えすぎる幅は、実線にする
         let step = match style {
             2 => th * 2,
@@ -2364,8 +2434,8 @@ impl<'a> Lay<'a> {
         let style = if step > 0 && w / step > 2048 { 0 } else { style };
         match style {
             1 => {
-                self.rect(x, y, w, th, color);
-                self.rect(x, y + th * 2, w, th, color);
+                self.solid(x, self.over(y, th), w, th, color, ink);
+                self.solid(x, self.over(y + th * 2, th), w, th, color, ink);
             }
             // 模様は絶対位置の格子に合わせる（要素をまたいでも続く）
             2 | 3 => {
@@ -2373,7 +2443,7 @@ impl<'a> Lay<'a> {
                 // 始まりがこの範囲に入る点・破線を、切らずに描く
                 let mut p = (x + period - 1).div_euclid(period) * period;
                 while p < x + w {
-                    self.rect(p, y, on, th, color);
+                    self.rect(p, self.over(y, th), on, th, color);
                     p += period;
                 }
             }
@@ -2383,25 +2453,49 @@ impl<'a> Lay<'a> {
                 while p < x + w {
                     let h = [0, 1, 2, 1][(p.div_euclid(th) & 3) as usize];
                     let (a, b) = (p.max(x), (p + th).min(x + w));
-                    self.rect(a, y + th * h, b - a, th, color);
+                    self.rect(a, self.over(y + th * h, th), b - a, th, color);
                     p += th;
                 }
             }
-            _ => self.rect(x, y, w, th, color),
+            _ => self.solid(x, self.over(y, th), w, th, color, ink),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solid(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, ink: u16) {
+        let n = self.out.entries.len();
+        self.rect(x, y, w, h, color);
+        if ink != 0 {
+            for e in &mut self.out.entries[n..] {
+                if let Item::Rect { rect, color } = e.item {
+                    e.item = Item::Underline { rect, color, all: ink & F_INK_ALL != 0 };
+                }
+            }
         }
     }
 
     /// 行内の箱の 1 行ぶんの場所を覚える（リンクの場所と同じ列に入れる）
     fn inline_rect(&mut self, d: &IDeco, x0: i32, x1: i32, base: i32) {
-        let (x, y) = (px_of(x0), px_of(base - d.asc - d.pad[0] - d.bw[0]));
-        let (w, h) = (px_of(x1) - x, px_of(base + d.desc + d.pad[1] + d.bw[2]) - y);
+        let [top, bottom] = self.frag_span(d, base);
+        let (x, y) = (px_of(x0), px_of(top));
+        let (w, h) = (px_of(x1) - x, px_of(bottom) - y);
         self.link_rects.push((INLINE | d.id, Rect { x, y, w: w.max(0), h: h.max(0) }));
+    }
+
+    // 行内の箱の、枠まで含めた上端と下端
+    fn frag_span(&self, d: &IDeco, base: i32) -> [i32; 2] {
+        let (before, after) = (d.pad[0] + d.bw[0], d.pad[1] + d.bw[2]);
+        if self.mirror == UNSET {
+            [base - d.asc - before, base + d.desc + after]
+        } else {
+            let base = self.mirror - base;
+            [base - d.desc - before, base + d.asc + after]
+        }
     }
 
     // 行内の箱の 1 行ぶん
     fn inline_frag(&mut self, d: &IDeco, x0: i32, x1: i32, base: i32, left: bool, right: bool) {
-        let top = base - d.asc - d.pad[0] - d.bw[0];
-        let bottom = base + d.desc + d.pad[1] + d.bw[2];
+        let [top, bottom] = self.frag_span(d, base);
         let (w, h) = (x1 - x0, bottom - top);
         if w <= 0 || d.node == NONE || self.mute != 0 {
             return;
@@ -2425,7 +2519,7 @@ impl<'a> Lay<'a> {
         ln.align = st.text.text_align;
         ln.align_last = align_last(st.text.text_align_last);
         ln.no_justify = st.text.text_justify == engine::css::TextJustify::None;
-        ln.rtl = st.text.direction == engine::css::Direction::Rtl;
+        ln.rtl = crate::turn::rtl(&st.text);
         ln.indent = 0;
         ln.avail = fl.w + SLACK;
         self.text(&mut ln, fl, s, 0);

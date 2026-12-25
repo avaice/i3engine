@@ -32,6 +32,7 @@ pub fn range(entry: &Entry) -> (i32, i32) {
         // ぼかしやずれで、箱の外まで描く
         Item::BoxShadow { .. } | Item::TextShadow { .. } => (entry.top, entry.bottom),
         Item::Rect { rect, .. }
+        | Item::Underline { rect, .. }
         | Item::RRect { rect, .. }
         | Item::RBorder { rect, .. }
         | Item::Repeat { rect, .. }
@@ -45,6 +46,7 @@ pub fn range(entry: &Entry) -> (i32, i32) {
         }
         // 変換した絵は、写した後の範囲（layout が top と bottom に入れている）
         Item::PushOpacity { .. } | Item::Masked { .. } => (entry.top, entry.bottom),
+        Item::Text { font, .. } if font.turn != 0 => (entry.top.saturating_sub(font.px as i32), entry.bottom.saturating_add(font.px as i32)),
         Item::Text { y, font, .. } => {
             let px = font.px.max(12) as i32;
             (entry.top.min(y.saturating_sub(px * 3 / 2)), entry.bottom.max(y.saturating_add(px * 3 / 4)))

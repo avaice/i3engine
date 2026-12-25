@@ -123,16 +123,27 @@ impl<'a> Lay<'a> {
             let at = self.mark();
             let f = self.ruby_flow(r.text, r.text_st, [kid, None], tw, w, text.gaps);
             // 注釈の下端を、最初の行の字の上端につける
-            let top = if b.first_base == UNSET { 0 } else { b.first_base - t.asc.min(t.size * 9 / 10) } - f.y;
+            let ink = if self.central(t.font) { t.size / 2 } else { t.asc.min(t.size * 9 / 10) };
+            let (top, own) = if self.flipped() {
+                let base = if b.last_base == UNSET { 0 } else { b.last_base };
+                (base + ink, (base - t.desc).max(0))
+            } else {
+                let top = if b.first_base == UNSET { 0 } else { b.first_base - ink } - f.y;
+                (top, top)
+            };
             let to = self.mark();
             self.shift(at, to, 0, snap(top));
             let rect = Rect { x: px_of((w - tw) / 2), y: px_of(snap(top)), w: px_of(tw), h: px_of(f.y) };
             self.link_rects.push((INLINE | r.text.index() as u32, rect));
             // 箱の上端を 0 にそろえる
             let to = self.mark();
-            self.shift(from, to, 0, snap(-top));
+            self.shift(from, to, 0, snap(-own));
             let line = if b.last_base == UNSET { 0 } else { b.last_base };
-            (asc, desc) = ((line - top).max(0), if b.last_base == UNSET { 0 } else { t.desc });
+            (asc, desc) = if self.flipped() {
+                ((top + f.y - line).max(0), line - own)
+            } else {
+                ((line - top).max(0), if b.last_base == UNSET { 0 } else { t.desc })
+            };
         }
         self.depth -= 1;
         if let (Some(i), Some(o)) = (self.inc.as_mut(), over) {

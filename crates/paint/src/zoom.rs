@@ -133,6 +133,7 @@ impl Builder<'_> {
         let k = self.k;
         Some(match item {
             Item::Rect { rect: r, color } => Item::Rect { rect: rect(r, k), color },
+            Item::Underline { rect: r, color, all } => Item::Underline { rect: rect(r, k), color, all },
             Item::Text { x, y, font, color, start, len } => Item::Text { x: at(x, k), y: at(y, k), font: self.font(font), color, start: self.text(start, len)?, len },
             Item::TextShadow { x, y, font, color, start, len, blur } => {
                 Item::TextShadow { x: at(x, k), y: at(y, k), font: self.font(font), color, start: self.text(start, len)?, len, blur: (blur as f64 * k + 0.5) as u32 }
@@ -209,7 +210,7 @@ mod tests {
     #[test]
     fn scales_rects_and_text_sizes() {
         let r = Rect { x: 10, y: 20, w: 30, h: 40 };
-        let font = layout::FontSpec { mono: false, bold: false, italic: false, px: 10, weight: 400, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0 };
+        let font = layout::FontSpec { mono: false, bold: false, italic: false, px: 10, weight: 400, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0, turn: 0, glyphs: Default::default() };
         let mut list = DisplayList::default();
         list.text.push_str("xAb");
         let item = |item| Entry { top: 0, bottom: 100, item };

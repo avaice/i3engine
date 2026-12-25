@@ -258,7 +258,7 @@ fn never_panics() {
         spec(32),
         spec(33),
         spec(u16::MAX),
-        FontSpec { mono: true, bold: true, italic: true, px: 28, weight: 700, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0 },
+        FontSpec { mono: true, bold: true, italic: true, px: 28, weight: 700, family: 0, vary: 0, features: 0, synth: 3, letter: 0, word: 0, turn: 0, glyphs: Default::default() },
     ];
     for &font in &fonts {
         common::metrics(&mut loaded, font);
@@ -589,4 +589,35 @@ fn overlaid_places_are_erased_after_scrolling() {
         painter.draw(&mut pixels, WIDTH, area, scroll, None);
         assert!(pixels == whole(&mut page(), area, scroll, None), "scroll {scroll}");
     }
+}
+
+#[test]
+fn underlines_skip_the_ink_of_the_text() {
+    let area = Rect { x: 0, y: 0, w: 400, h: 100 };
+    // 線の上で、線の色のままの画素の数
+    let kept = |text: &str, all: Option<bool>| {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        let rect = Rect { x: 10, y: 54, w: 60, h: 2 };
+        let item = match all {
+            Some(all) => Item::Underline { rect, color: 0xFFFF_0000, all },
+            None => Item::Rect { rect, color: 0xFFFF_0000 },
+        };
+        page.list.entries.push(Entry { top: 54, bottom: 56, item });
+        let start = page.list.text.len() as u32;
+        page.list.text.push_str(text);
+        let item = Item::Text { x: 10, y: 50, font: spec(32), color: 0xFF00_0000, start, len: text.len() as u32 };
+        page.list.entries.push(Entry { top: 20, bottom: 60, item });
+        let mut painter = painter(page.list);
+        while painter.missing().is_some() {
+            assert!(common::load(&mut painter));
+        }
+        let pixels = whole(&mut painter, area, 0, None);
+        (10..70).filter(|&x| at(&pixels, x, 54) & 0xFF_FFFF == 0xFF_0000).count()
+    };
+    assert_eq!(kept("nnn", Some(false)), 60);
+    let (skip, plain) = (kept("ppp", Some(false)), kept("ppp", None));
+    assert!(skip > 0 && skip + 6 < plain, "{skip} {plain}");
+    // 漢字は、all のときだけ避ける
+    assert_eq!(kept("鬱", Some(false)), kept("鬱", None));
 }
