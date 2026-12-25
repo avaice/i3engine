@@ -192,6 +192,11 @@ impl Vm {
         self.aborting && self.entered > 0
     }
 
+    /// 打ち切られてから、まだ次の呼び出しを始めていないか
+    pub fn aborted(&self) -> bool {
+        self.aborting
+    }
+
     #[inline(always)]
     fn enter(&mut self) -> R<()> {
         if self.aborting {

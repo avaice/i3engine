@@ -45,11 +45,22 @@ pub struct Link {
 }
 
 impl Link {
-    /// 同じスレッドの Vm なので、呼び出しの間は動かず、捨てられもしない
-    #[allow(clippy::mut_from_ref)]
-    fn vm(&self) -> Option<&mut Vm> {
-        unsafe { self.vm.get().as_mut() }
+    fn peek(&self) -> Option<&Vm> {
+        // SAFETY: 指す先は link の約束で生きている
+        unsafe { self.vm.get().as_ref() }
     }
+}
+
+/// 相手の Vm で f をする。相手から戻って来たスクリプトがこの Vm を触れるように、f の間は、今の借用から作ったポインタで自分を指す。
+/// 相手がもうなければ None
+fn visit<T>(vm: &mut Vm, link: &Link, f: impl FnOnce(&mut Vm) -> T) -> Option<T> {
+    let own = page(vm).frames.anchor.as_ref()?.0.vm.clone();
+    let before = own.replace(vm);
+    // SAFETY: 指す先は link の約束で生きている。相手が途中まで動いていれば、相手の visit が入れたポインタなので、
+    // 相手の借用から分かれたものになる。f の間は vm を使わない
+    let out = unsafe { link.vm.get().as_mut() }.map(f);
+    own.set(before);
+    out
 }
 
 /// この Page の Link。Page と一緒に捨てる
@@ -191,17 +202,24 @@ pub fn set_parent(vm: &mut Vm, referrer: &str, name: &str, origins: &[String]) {
     vm.roots.truncate(base);
 }
 
-/// この文書を指すもの。vm は、Page を捨てるまで場所が変わらないこと
-pub fn link(vm: &mut Vm) -> Link {
+/// この文書を指すもの
+///
+/// # Safety
+/// Page を捨てるまで、Vm を捨てず、場所も変えないこと（Box に入れたまま使う）。
+/// この文書か、link でつながった文書のスクリプトが動いている間は、Page も捨てないこと。つながった文書は同じスレッドで動かすこと
+pub unsafe fn link(vm: &mut Vm) -> Link {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let ptr: *mut Vm = vm;
     page(vm).frames.anchor.get_or_insert_with(|| Anchor(Link { vm: Rc::new(Cell::new(ptr)), serial: NEXT.fetch_add(1, Ordering::Relaxed) })).0.clone()
 }
 
 /// この文書を、parent の iframe el の中に出すものにする（スクリプトを動かす前に呼ぶ）
-pub fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
-    let own = link(vm);
-    if let Some(outer) = parent.vm() {
+///
+/// # Safety
+/// link と同じ
+pub unsafe fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
+    let own = unsafe { link(vm) };
+    if let Some(outer) = parent.peek() {
         page(outer).frames.children.insert(el.index() as u32, own);
         page(vm).frames.parent = Some((parent.clone(), el));
     }
@@ -211,7 +229,7 @@ pub fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
 fn peer(vm: &Vm, to: u32) -> Option<&Link> {
     let state = &page(vm).frames;
     let link = if to == PARENT { &state.parent.as_ref()?.0 } else { state.children.get(&to)? };
-    let other = link.vm()?;
+    let other = link.peek()?;
     let own = crate::security::origin(vm);
     (own != "null" && own == crate::security::origin(other) && page(vm).security.app == page(other).security.app).then_some(link)
 }
@@ -228,50 +246,72 @@ fn remote_call(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let text = vm.to_rust(arg(args, 1));
     let Some(link) = peer(vm, to).cloned() else { return Ok(Value::UNDEFINED) };
     let from = page(vm).frames.parent.as_ref().filter(|_| to == PARENT).map(|(_, el)| *el);
-    let Some(other) = link.vm() else { return Ok(Value::UNDEFINED) };
-    let Some(hook) = page(other).frames.hook else { return Ok(Value::UNDEFINED) };
     if !page(vm).frames.called.iter().any(|old| old.serial == link.serial) {
         page(vm).frames.called.push(link.clone());
     }
-    // 使えるスタックは、2 つの Vm で合わせて数える
-    other.stack_base = other.stack_base.max(vm.stack_base);
-    let base = other.roots.len();
-    let from = match from {
-        Some(el) => crate::binding::wrap(other, el),
-        None => Value::smi(1),
-    };
-    other.roots.push(from);
-    let text = other.new_str(&text);
-    other.roots.push(text);
-    let global = other.global;
-    let answer = other.call(hook, global, &[Value::smi(2), from, text]);
-    other.roots.truncate(base);
-    match answer {
-        Ok(answer) if answer != Value::UNDEFINED => {
-            let answer = other.to_rust(answer);
-            Ok(vm.new_str(&answer))
-        }
-        Ok(_) => Ok(Value::UNDEFINED),
-        Err(_) => Err(vm.range_error("Maximum call stack size exceeded")),
+    let stack_base = vm.stack_base;
+    match visit(vm, &link, |other| serve(other, stack_base, from, &text)) {
+        Some(Ok(Some(answer))) => Ok(vm.new_str(&answer)),
+        // 相手の中で打ち切られたら、呼んだ側も打ち切る
+        Some(Err(e)) if Vm::is_abort(e) => Err(vm.abort()),
+        Some(Err(_)) => Err(vm.range_error("Maximum call stack size exceeded")),
+        Some(Ok(None)) | None => Ok(Value::UNDEFINED),
     }
 }
 
-/// 呼んだ相手の microtask を回す。回したら true（こちらに足されたかもしれない）
-pub(crate) fn settle(vm: &mut Vm) -> bool {
+// 頼まれた側。from は頼んだ iframe（None なら親）
+fn serve(vm: &mut Vm, stack_base: usize, from: Option<NodeId>, text: &str) -> R<Option<String>> {
+    let Some(hook) = page(vm).frames.hook else { return Ok(None) };
+    // 使えるスタックは、2 つの Vm で合わせて数える
+    vm.stack_base = vm.stack_base.max(stack_base);
+    let base = vm.roots.len();
+    let from = match from {
+        Some(el) => crate::binding::wrap(vm, el),
+        None => Value::smi(1),
+    };
+    vm.roots.push(from);
+    let text = vm.new_str(text);
+    vm.roots.push(text);
+    let global = vm.global;
+    let answer = vm.call(hook, global, &[Value::smi(2), from, text]);
+    vm.roots.truncate(base);
+    let answer = answer?;
+    Ok((answer != Value::UNDEFINED).then(|| vm.to_rust(answer)))
+}
+
+/// 呼んだ相手の microtask を回す
+pub(crate) enum Settled {
+    /// 回す相手がない
+    Idle,
+    /// 回した（こちらに足されたかもしれない）
+    Ran,
+    /// 相手の中で打ち切られた。残りの相手は次に回す
+    Aborted,
+}
+
+pub(crate) fn settle(vm: &mut Vm) -> Settled {
     if page(vm).frames.settling || page(vm).frames.called.is_empty() {
-        return false;
+        return Settled::Idle;
     }
     page(vm).frames.settling = true;
-    for link in core::mem::take(&mut page(vm).frames.called) {
-        if let Some(other) = link.vm()
-            && !page(other).frames.settling
-        {
+    let mut out = Settled::Ran;
+    let mut links = core::mem::take(&mut page(vm).frames.called).into_iter();
+    for link in links.by_ref() {
+        let aborted = visit(vm, &link, |other| {
+            if page(other).frames.settling {
+                return false;
+            }
             other.note_stack();
-            crate::events::checkpoint(other);
+            crate::events::drain(other)
+        });
+        if aborted == Some(true) {
+            out = Settled::Aborted;
+            break;
         }
     }
+    page(vm).frames.called.extend(links);
     page(vm).frames.settling = false;
-    true
+    out
 }
 
 /// 知らせが届いた。from は出した iframe（None なら親から、Some(None) なら分からない）

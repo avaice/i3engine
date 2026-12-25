@@ -16,6 +16,10 @@ impl web::Embedder for Host {
     fn now(&mut self) -> f64 {
         0.0
     }
+    fn alert(&mut self, message: &str) -> Result<(), web::Abort> {
+        self.0.borrow_mut().push(format!("alert {message}"));
+        if message == "stop" { Err(web::Abort) } else { Ok(()) }
+    }
     fn has_frames(&mut self) -> bool {
         true
     }
@@ -54,10 +58,11 @@ impl Tab {
     // この文書の最初の iframe の中に、inner を出す
     fn hold(&mut self, inner: &mut Tab, origins: &[&str]) {
         let el = self.frame();
-        let link = frames::link(&mut self.vm);
+        // SAFETY: Vm は Box の中にあり、Tab（Vm と Page）はスクリプトの外で捨てる
+        let link = unsafe { frames::link(&mut self.vm) };
         let origins: Vec<String> = origins.iter().map(|o| o.to_string()).collect();
         frames::set_parent(&mut inner.vm, "", "", &origins);
-        frames::connect(&mut inner.vm, &link, el);
+        unsafe { frames::connect(&mut inner.vm, &link, el) };
     }
 }
 
@@ -145,6 +150,45 @@ fn deep_calls() {
     inner.run("var back = (n) => parent.ping(n + 1);");
     outer.run(r##"function ping(n) { return document.querySelector("#f").contentWindow.back(n); } try { ping(0); } catch (e) { console.log(e.name); }"##);
     check(&log, "RangeError");
+}
+
+// 相手の中で打ち切られたら、呼んだ側も catch や finally を通らずに終わる
+#[test]
+fn aborts() {
+    let log = Log(Default::default());
+    let (mut outer, mut inner) = pair(&log);
+    outer.run(r##"
+        var w = document.querySelector("#f").contentWindow;
+        function relay() { try { w.alert("stop"); } catch { console.log("caught"); } finally { console.log("finally"); } }
+        try { for (;;) relay(); } catch { console.log("caught"); }
+        console.log("went on");
+    "##);
+    check(&log, "alert stop");
+    // 外 → 中 → 外 → 中
+    inner.run("var bounce = () => { try { parent.relay(); } catch { console.log('caught'); } console.log('went on'); };");
+    outer.run("try { w.bounce(); } catch { console.log('caught'); } console.log('went on');");
+    check(&log, "alert stop");
+    // 次のスクリプトは動く
+    outer.run("w.alert('hi'); console.log('next');");
+    check(&log, "alert hi\nnext");
+}
+
+// 打ち切られた microtask の残りは、相手の中のものも含めて、同じ checkpoint では回さない
+#[test]
+fn aborts_microtasks() {
+    let log = Log(Default::default());
+    let (mut outer, mut inner) = pair(&log);
+    outer.run(r##"var w = document.querySelector("#f").contentWindow; w.document; for (let i = 0; i < 3; i++) Promise.resolve().then(() => { w.alert("stop"); console.log("went on"); });"##);
+    check(&log, "alert stop");
+    outer.run("");
+    check(&log, "alert stop");
+    outer.run("");
+    check(&log, "alert stop");
+    outer.run("");
+    check(&log, "");
+    inner.run("var queue = () => { for (let i = 0; i < 3; i++) Promise.resolve().then(() => alert('stop')); };");
+    outer.run("w.queue();");
+    check(&log, "alert stop");
 }
 
 // 出どころが違う文書や、出どころを持たない文書には触れない

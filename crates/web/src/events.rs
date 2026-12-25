@@ -18,6 +18,7 @@ use i3engine_js::vm::NativeFn;
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::{iface, node_of, proto, wrap};
+use crate::frames::Settled;
 use crate::page;
 
 pub const TAG_EVENT: i32 = 10;
@@ -2086,13 +2087,25 @@ pub(crate) fn error_hook(vm: &mut Vm, e: Value) -> bool {
 /// マイクロタスクを回し、処理されなかった reject を unhandledrejection にする。
 /// スクリプトの途中（DOM の操作が別のスクリプトを動かしたときなど）では、終わるまで回さない
 pub fn checkpoint(vm: &mut Vm) {
+    drain(vm);
+}
+
+/// checkpoint の中身。途中で打ち切られたら true（残りは次の checkpoint で回す）
+pub(crate) fn drain(vm: &mut Vm) -> bool {
     if !vm.frames.is_empty() {
-        return;
+        return false;
     }
-    checkpoint_jobs(vm);
+    if checkpoint_jobs(vm) {
+        return true;
+    }
     // 別のフレームを呼んでいたら、相手の microtask も回す。それがこちらに足したものも回す
-    while crate::frames::settle(vm) {
-        checkpoint_jobs(vm);
+    loop {
+        match crate::frames::settle(vm) {
+            Settled::Idle => break,
+            Settled::Aborted => return true,
+            Settled::Ran if checkpoint_jobs(vm) => return true,
+            Settled::Ran => {}
+        }
     }
     // 回し終えたあとの後始末（呼ぶ側が仕掛けたときだけ）
     for _ in 0..4 {
@@ -2109,14 +2122,19 @@ pub fn checkpoint(vm: &mut Vm) {
             }
         }
     }
+    false
 }
 
-fn checkpoint_jobs(vm: &mut Vm) {
+// 途中で打ち切られたら true
+fn checkpoint_jobs(vm: &mut Vm) -> bool {
     run_jobs_and_imports(vm);
     loop {
+        if vm.aborted() {
+            return true;
+        }
         let list = vm.take_rejections();
         if list.is_empty() {
-            return;
+            return false;
         }
         let base = vm.roots.len();
         vm.roots.extend(list.iter().flat_map(|&(p, r, _)| [p, r]));
