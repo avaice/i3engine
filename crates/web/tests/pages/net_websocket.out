@@ -42,6 +42,12 @@ code 0 open1 error3 close3 1006 "" false
 [socket] ws://test/bad-frame?long
 [error] WebSocket connection to 'ws://test/bad-frame?long' failed: Message is too large
 long 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?over
+[error] WebSocket connection to 'ws://test/bad-frame?over' failed: Message is too large
+over 0 open1 error3 close3 1006 "" false
+[socket] ws://test/bad-frame?over-parts
+[error] WebSocket connection to 'ws://test/bad-frame?over-parts' failed: Message is too large
+over-parts 0 open1 error3 close3 1006 "" false
 [socket] ws://test/remote-close
 remote-close 0 open1 close3 1005 "" true
 [socket] ws://test/remote-close?code=4000&reason=bye

@@ -20,7 +20,7 @@ const thrown = (f) => { try { return f(); } catch (e) { return e.name; } };
   await run(at + 'echo', [], { open(ws) { ws.send(new Uint8Array(70000)); ws.send('y'.repeat(300)); }, message(ws, e) { big += e.data.size ?? e.data.length; if (typeof e.data === 'string') ws.close(); } });
   console.log('big', big);
   console.log(await run(at + 'fragments', [], { message(ws, e) { if (e.data.startsWith('あ')) ws.close(); } }));
-  for (const q of ['masked', 'reserved', 'opcode', 'continue', 'utf8', 'ping', 'code', 'long']) console.log(q, await run(at + 'bad-frame?' + q));
+  for (const q of ['masked', 'reserved', 'opcode', 'continue', 'utf8', 'ping', 'code', 'long', 'over', 'over-parts']) console.log(q, await run(at + 'bad-frame?' + q));
   for (const p of ['remote-close', 'remote-close?code=4000&reason=bye', 'remote-close?abrupt=1', 'invalid', 'wrong_accept_key', 'handshake_protocol', 'simple_handshake']) console.log(p, await run(at + p));
   console.log(await run(at + 'echo', 'other'));
   console.log('connecting', await new Promise((done) => { const ws = new WebSocket(at + 'echo'), out = [thrown(() => ws.send('a'))]; ws.onclose = (e) => done(out.concat(e.code, e.wasClean).join()); ws.onerror = () => out.push('error'); ws.close(); out.push(ws.readyState); }));
