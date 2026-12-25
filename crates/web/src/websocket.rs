@@ -517,7 +517,13 @@ fn buffered(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(vm.number(n as f64))
 }
 
+/// N.hasSockets() → アプリが WebSocket に対応しているか
+fn has_sockets(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(if page(vm).embedder.has_sockets() { Value::TRUE } else { Value::FALSE })
+}
+
 pub(crate) fn natives(vm: &mut Vm, n: Value) {
+    builtins::method(vm, n, "hasSockets", 0, has_sockets);
     builtins::method(vm, n, "setSocketHook", 1, set_hook);
     builtins::method(vm, n, "socketOpen", 3, open);
     builtins::method(vm, n, "socketSend", 3, send_message);

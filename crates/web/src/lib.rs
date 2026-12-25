@@ -98,6 +98,10 @@ pub trait Embedder {
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
 
     // ---- WebSocket（結果は websocket::opened / received / sent / closed で返す） ----
+    /// WebSocket を使えるか。false なら、ページから見えないままにする
+    fn has_sockets(&mut self) -> bool {
+        false
+    }
     /// url へ TCP（wss なら TLS）でつなぎ始める。client は要求元（cookie の扱いに使う）。できなければ false
     fn socket_open(&mut self, _id: u32, _url: &url::Url, _client: &security::Client) -> bool {
         false

@@ -66,7 +66,7 @@
   for (const k of ['url', 'readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType', 'close', 'send']) Object.defineProperty(WebSocket.prototype, k, { enumerable: true });
   onProps(WebSocket.prototype, ['open', 'error', 'close', 'message']);
   Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, { value: 'WebSocket', configurable: true });
-  defG('WebSocket', WebSocket);
+  if (N.hasSockets()) defG('WebSocket', WebSocket);
 
   function closed(ws, code, reason, wasClean, failed) {
     const s = ws[kWS];
