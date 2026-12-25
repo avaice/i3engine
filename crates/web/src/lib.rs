@@ -121,9 +121,9 @@ pub trait Embedder {
     fn clipboard_write(&mut self, _text: &str) -> bool {
         false
     }
-    /// このページで clipboard_write が使えるか（navigator.permissions の答え）
-    fn has_clipboard_write(&mut self) -> bool {
-        false
+    /// このページで clipboard_write が使えるか（navigator.permissions の答え）。決めないアプリでは prompt と答える
+    fn has_clipboard_write(&mut self) -> Option<bool> {
+        None
     }
     fn cookie_get(&mut self, _url: &str) -> alloc::string::String {
         alloc::string::String::new()
