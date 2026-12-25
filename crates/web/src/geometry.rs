@@ -729,15 +729,16 @@ fn indicated(vm: &mut Vm) -> Indicated {
 }
 
 /// :target の要素を、今の URL に合わせる
-pub(crate) fn update_target(vm: &mut Vm) {
+pub fn update_target(vm: &mut Vm) {
     page(vm).target = match indicated(vm) {
         Indicated::Element(el) => Some(el),
         _ => None,
     };
 }
 
-/// URL の # が指すところまでスクロールする。focus なら、そこへフォーカスも移す。指すものがなければ false
-pub fn scroll_to_fragment(vm: &mut Vm, focus: bool) -> bool {
+/// URL の # が指すところまでスクロールする。指すものがなければ false。
+/// 文書が伸びて合わせ直すときは again にして、ウィンドウだけを動かす（中の箱とフォーカスは利用者が動かしているかもしれない）
+pub fn scroll_to_fragment(vm: &mut Vm, again: bool) -> bool {
     match indicated(vm) {
         Indicated::Nothing => return false,
         Indicated::Top => {
@@ -746,8 +747,12 @@ pub fn scroll_to_fragment(vm: &mut Vm, focus: bool) -> bool {
         }
         Indicated::Element(el) => {
             page(vm).target = Some(el);
+            if again {
+                align_in(vm, None, el, 0, 3, false);
+                return true;
+            }
             align_all(vm, el, 0, 3, false);
-            if focus && !crate::input::focus_element(vm, el) {
+            if !crate::input::focus_element(vm, el) {
                 crate::Page::set_focus(vm, None);
             }
         }
