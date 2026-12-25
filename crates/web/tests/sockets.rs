@@ -53,6 +53,9 @@ impl web::Embedder for Wire {
     fn socket_open(&mut self, _id: u32, _url: &web::url::Url, _client: &web::security::Client) -> bool {
         true
     }
+    fn socket_room(&mut self, _id: u32, len: usize) -> bool {
+        len <= 1000
+    }
     fn socket_send(&mut self, _id: u32, data: Vec<u8>) {
         self.sent.borrow_mut().push(data);
     }
@@ -94,6 +97,10 @@ fn pongs_and_failure() {
     }
     web::Page::run_script(&mut vm, "console.log(ws.bufferedAmount)", "test");
 
+    // 溜められないものは渡されず、bufferedAmount には数える
+    web::Page::run_script(&mut vm, "ws.send('x'.repeat(1001)); console.log(ws.bufferedAmount)", "test");
+    assert!(sent.borrow().is_empty());
+
     web::websocket::failed(&mut vm, 1, "full");
-    assert_eq!(out.borrow().join("\n"), "open undefined\n0\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
+    assert_eq!(out.borrow().join("\n"), "open undefined\n0\n1001\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
 }

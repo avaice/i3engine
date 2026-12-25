@@ -497,7 +497,8 @@ fn send_message(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))? as u32;
     let Some(data) = bytes_of(vm, arg(args, 1)) else { return Ok(Value::FALSE) };
     let op = if vm.to_boolean(arg(args, 2)) { TEXT } else { BINARY };
-    let ready = find(vm, id).is_some_and(|socket| socket.open && !socket.closing);
+    // 溜められるかは、フレームを作る（写しができる）前に調べる
+    let ready = find(vm, id).is_some_and(|socket| socket.open && !socket.closing) && page(vm).embedder.socket_room(id, data.len());
     if ready {
         send_frame(vm, id, op, data, data.len());
     }
