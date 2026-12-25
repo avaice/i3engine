@@ -74,6 +74,21 @@ fn pongs_and_failure() {
     web::websocket::sent(&mut vm, 1, 4);
     assert_eq!(sent.borrow().iter().map(|data| pong(data)).collect::<Vec<_>>(), [(0x8A, b'a'), (0x8A, b'c')]);
 
+    // 送りきらないうちに次を送り続けても、送った分は bufferedAmount から減る
+    sent.borrow_mut().clear();
+    web::websocket::sent(&mut vm, 1, 7);
+    web::Page::run_script(&mut vm, "ws.send('x'.repeat(100)); ws.send('x'.repeat(100))", "test");
+    for _ in 0..200 {
+        let n = sent.borrow_mut().remove(0).len();
+        web::websocket::sent(&mut vm, 1, n);
+        web::Page::run_script(&mut vm, "ws.send('x'.repeat(100)); if (ws.bufferedAmount > 8192) throw ws.bufferedAmount", "test");
+    }
+    while !sent.borrow().is_empty() {
+        let n = sent.borrow_mut().remove(0).len();
+        web::websocket::sent(&mut vm, 1, n);
+    }
+    web::Page::run_script(&mut vm, "console.log(ws.bufferedAmount)", "test");
+
     web::websocket::failed(&mut vm, 1, "full");
-    assert_eq!(out.borrow().join("\n"), "open undefined\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
+    assert_eq!(out.borrow().join("\n"), "open undefined\n0\nWebSocket connection to 'ws://a.test/' failed: full\nerror undefined\nclose 1006");
 }

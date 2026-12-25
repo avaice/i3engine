@@ -308,7 +308,7 @@ fn send(vm: &Vm, id: u32, data: Vec<u8>, payload: usize) {
     if let Some(socket) = find(vm, id) {
         socket.unsent += data.len();
         match socket.queue.back_mut() {
-            Some(last) if last.0 + data.len() <= MERGE => *last = (last.0 + data.len(), last.1 + payload),
+            Some(last) if last.0.max(last.1) + data.len() <= MERGE => *last = (last.0 + data.len(), last.1 + payload),
             _ => socket.queue.push_back((data.len(), payload)),
         }
         page(vm).embedder.socket_send(id, data);
