@@ -7,7 +7,7 @@ struct Host {
     out: Rc<RefCell<Vec<String>>>,
     policy: Autoplay,
     now: Rc<RefCell<f64>>,
-    clipboard: bool,
+    clipboard: Option<bool>,
 }
 impl web::Embedder for Host {
     fn console(&mut self, _level: u8, m: &str) {
@@ -23,7 +23,7 @@ impl web::Embedder for Host {
     fn autoplay(&mut self) -> Autoplay {
         self.policy
     }
-    fn has_clipboard_write(&mut self) -> bool {
+    fn has_clipboard_write(&mut self) -> Option<bool> {
         self.clipboard
     }
 }
@@ -39,7 +39,11 @@ impl Run {
     fn new(policy: Autoplay, body: &str, code: &str) -> Run {
         let (out, now) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(0.0)));
         let mut vm = i3engine_js::Vm::new(64 << 20);
-        let host = Host { out: out.clone(), policy, now: now.clone(), clipboard: policy == Autoplay::Allowed };
+        let host = Host { out: out.clone(), policy, now: now.clone(), clipboard: match policy {
+            Autoplay::Allowed => Some(true),
+            Autoplay::AfterActivation => None,
+            Autoplay::Blocked => Some(false),
+        } };
         let page = web::Page::new(&mut vm, engine::parse(body.as_bytes()), Box::new(host));
         web::Page::set_url(&mut vm, "file:///a.html");
         let mut r = Run { out, now, page, vm };
@@ -124,11 +128,30 @@ fn autoplay() {
     // 動画のコントロールは、利用者の操作
     let mut r = Run::new(Blocked, "<video id=x controls src=a.mp4></video>", "x.load()");
     let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
-    assert!(media::control(&r.vm, x, ControlAction::TogglePlayback));
+    assert!(media::control(&mut r.vm, x, ControlAction::TogglePlayback));
     r.js("S(x); x.pause(); P(x)");
     assert_eq!(r.take(), "play play");
+    // 文書への操作でもあるので、ほかの要素も再生できる
+    let mut r = Run::new(AfterActivation, "<video id=x controls src=a.mp4></video>", &format!("x.load(); {new}"));
+    let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
+    assert!(media::control(&mut r.vm, x, ControlAction::TogglePlayback));
+    r.wait(6000);
+    r.js("P(v)");
+    assert_eq!(r.take(), "play");
+    // 利用者が音を消しただけでは、ページがあとで音を出せるようにならない
+    for (times, want) in [(1, "NotAllowedError stop"), (2, "play")] {
+        let mut r = Run::new(Blocked, "<video id=x controls src=a.mp4></video>", "x.load()");
+        let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
+        for _ in 0..times {
+            assert!(media::control(&mut r.vm, x, ControlAction::ToggleMute));
+        }
+        r.wait(6000);
+        r.js("x.muted = false; P(x)");
+        assert_eq!(r.take(), want, "{times}");
+    }
 
     let query = "for (const d of [{ name: 'clipboard-write' }, { name: 'x' }, {}]) navigator.permissions.query(d).then((s) => console.log(s.name, s.state), (e) => console.log(e.name))";
     assert_eq!(Run::new(Allowed, "", query).take(), "clipboard-write granted TypeError TypeError");
+    assert_eq!(Run::new(AfterActivation, "", query).take(), "clipboard-write prompt TypeError TypeError");
     assert_eq!(Run::new(Blocked, "", query).take(), "clipboard-write denied TypeError TypeError");
 }

@@ -286,7 +286,8 @@
       if (Object(descriptor) !== descriptor || descriptor.name === undefined) throw new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined.");
       const name = String(descriptor.name);
       if (!permissions.includes(name)) throw new TypeError(`Failed to execute 'query' on 'Permissions': '${name}' is not a supported permission.`);
-      return Object.assign(new EventTarget(), { name, state: name !== 'clipboard-write' ? 'prompt' : N.hasClipboardWrite() ? 'granted' : 'denied', onchange: null });
+      const allowed = name === 'clipboard-write' ? N.hasClipboardWrite() : undefined;
+      return Object.assign(new EventTarget(), { name, state: allowed === undefined ? 'prompt' : allowed ? 'granted' : 'denied', onchange: null });
     },
   });
   class MediaMetadata {

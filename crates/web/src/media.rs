@@ -26,7 +26,8 @@ pub use ::media::{Converter, Filter, Limits, PixelLayout, VideoFrame};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Autoplay {
     Allowed,
-    /// 文書が操作を 1 度でも受けたあと
+    /// この文書が操作を 1 度でも受けたあと。
+    /// 同じサイトの前の文書や、出どころが同じ外の文書が受けた操作は、エンジンからは見えない。Chrome のようにそれも数えるアプリは、そのとき Allowed を返す
     AfterActivation,
     /// 操作の直後と、そのとき再生した要素だけ
     Blocked,
@@ -144,7 +145,8 @@ pub enum ControlAction {
     SeekBy(f64),
 }
 
-pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
+/// 利用者がコントロールを使った。文書への操作としても数える
+pub fn control(vm: &mut Vm, node: NodeId, action: ControlAction) -> bool {
     let p = page(vm);
     if !has_video_controls(&p.doc, node) {
         return false;
@@ -154,6 +156,7 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
     if player.error().is_some() {
         return false;
     }
+    crate::input::activate(vm);
     match action {
         ControlAction::TogglePlayback if player.paused() => {
             s.unlocked = true;
@@ -166,8 +169,8 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
             player.pause();
         }
         ControlAction::ToggleMute => {
-            s.unlocked = true;
             player.set_muted(!player.muted());
+            s.unlocked |= !silent(s);
         }
         ControlAction::SeekFraction(position) => {
             let duration = player.duration();
