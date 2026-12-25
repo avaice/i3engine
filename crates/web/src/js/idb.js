@@ -440,6 +440,7 @@ class IDBFactory {
   constructor(t) { if (t !== tok) illegal(); }
   open(name, version = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
+    if (!N.mayStore()) throw dom('Access is denied for this document.', 'SecurityError');
     name = String(name);
     let v;
     if (version !== undefined) {
@@ -455,12 +456,14 @@ class IDBFactory {
   }
   deleteDatabase(name) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'deleteDatabase' on 'IDBFactory': 1 argument required, but only 0 present.");
+    if (!N.mayStore()) throw dom('Access is denied for this document.', 'SecurityError');
     const D = dbOf(String(name)), r = new IDBOpenDBRequest(tok);
     D.queue.push({ req: r, del: true });
     idbTask(() => dbNext(D));
     return r;
   }
   databases() {
+    if (!N.mayStore()) return Promise.reject(dom('Access is denied for this document.', 'SecurityError'));
     return Promise.resolve([...idbs.values()].filter((D) => D.version > 0).map((D) => ({ name: D.name, version: D.version })));
   }
   cmp(a, b) {

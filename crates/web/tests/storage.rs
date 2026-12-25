@@ -1,0 +1,51 @@
+//! 利用者が、サイトに Cookie と localStorage を使わせないと決めたとき
+use std::cell::RefCell;
+use std::rc::Rc;
+use web::security::{Context, Storage};
+
+struct Host(Rc<RefCell<Vec<String>>>);
+impl web::Embedder for Host {
+    fn console(&mut self, _level: u8, m: &str) {
+        self.0.borrow_mut().push(m.to_string());
+    }
+    fn now(&mut self) -> f64 {
+        0.0
+    }
+    fn cookie_get(&mut self, _url: &str) -> String {
+        "a=1".into()
+    }
+    fn cookie_set(&mut self, _url: &str, cookie: &str) {
+        self.0.borrow_mut().push(format!("set {cookie}"));
+    }
+}
+
+fn run(storage: Storage, third_party: bool) -> String {
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(out.clone())));
+    web::Page::set_url(&mut vm, "https://example.com/");
+    web::Page::set_security(&mut vm, Context { storage, third_party, ..Context::default() });
+    let code = "const t = (f) => { try { return f() ? 'ok' : 'no'; } catch (e) { return e.name; } };
+        document.cookie = 'b=2';
+        console.log(document.cookie, navigator.cookieEnabled, t(() => localStorage), t(() => sessionStorage), t(() => indexedDB.open('x')), t(() => indexedDB.deleteDatabase('x')));
+        indexedDB.databases().then((l) => console.log(l.length), (e) => console.log(e.name));";
+    web::Page::run_script(&mut vm, code, "t");
+    web::Page::run_timers(&mut vm);
+    out.borrow().join("\n")
+}
+
+// Vm は 1 プロセスに同時に 1 つの前提なので、順に動かす
+#[test]
+fn storage() {
+    let on = "set b=2\na=1 true ok ok ok ok\n0";
+    let off = " false SecurityError SecurityError SecurityError SecurityError\nSecurityError";
+    for (storage, third_party, want) in [
+        (Storage::Allowed, false, on),
+        (Storage::Allowed, true, on),
+        (Storage::FirstParty, false, on),
+        (Storage::FirstParty, true, off),
+        (Storage::Blocked, false, off),
+    ] {
+        assert_eq!(run(storage, third_party), want, "{storage:?} {third_party}");
+    }
+}

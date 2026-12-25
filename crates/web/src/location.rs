@@ -274,7 +274,7 @@ fn cookie_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     cookie_check(vm)?;
     let p = page(vm);
     let url = p.url.clone();
-    let c = p.embedder.cookie_get(&url);
+    let c = if p.security.may_store() { p.embedder.cookie_get(&url) } else { String::new() };
     Ok(vm.new_str(&c))
 }
 
@@ -282,8 +282,10 @@ fn cookie_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     cookie_check(vm)?;
     let c = rs(vm, arg(args, 0))?;
     let p = page(vm);
-    let url = p.url.clone();
-    p.embedder.cookie_set(&url, &c);
+    if p.security.may_store() {
+        let url = p.url.clone();
+        p.embedder.cookie_set(&url, &c);
+    }
     Ok(Value::UNDEFINED)
 }
 

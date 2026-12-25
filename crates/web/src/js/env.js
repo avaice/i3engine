@@ -214,7 +214,7 @@ const navProps = {
   platform: () => 'Linux x86_64',
   language: () => navEnv()[11],
   languages: () => { const l = navEnv()[11]; return l.startsWith('en') ? [l, 'en'].filter((x, i, a) => a.indexOf(x) === i) : [l, 'en-US', 'en']; },
-  onLine: () => true, cookieEnabled: () => true, hardwareConcurrency: () => 2, deviceMemory: () => 2, maxTouchPoints: () => 0,
+  onLine: () => true, cookieEnabled: () => N.mayStore(), hardwareConcurrency: () => 2, deviceMemory: () => 2, maxTouchPoints: () => 0,
   webdriver: () => false, doNotTrack: () => null, pdfViewerEnabled: () => false,
   plugins: () => plugins, mimeTypes: () => mimeTypes,
   userAgentData: () => uaData,

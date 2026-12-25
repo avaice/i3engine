@@ -17,6 +17,16 @@ use crate::url::Url;
 
 // ---- 文書の決まり ----
 
+/// Cookie と localStorage を使わせる範囲。利用者が、一番外の文書のサイトごとに決める
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Storage {
+    #[default]
+    Allowed,
+    /// 別のサイトの iframe と通信には使わせない
+    FirstParty,
+    Blocked,
+}
+
 /// 文書を開くときにアプリが決める（`Page::set_security`）
 #[derive(Clone, Default)]
 pub struct Context {
@@ -30,6 +40,7 @@ pub struct Context {
     pub third_party: bool,
     /// 文書を取ってきた相手の場所
     pub space: Space,
+    pub storage: Storage,
 }
 
 /// 通信の要求元
@@ -43,9 +54,19 @@ pub struct Client {
     pub secure: bool,
     pub third_party: bool,
     pub space: Space,
+    pub storage: Storage,
 }
 
 impl Context {
+    /// この文書が Cookie と localStorage を使えるか
+    pub fn may_store(&self) -> bool {
+        match self.storage {
+            Storage::Allowed => true,
+            Storage::FirstParty => !self.third_party,
+            Storage::Blocked => false,
+        }
+    }
+
     /// url の文書の出どころ
     pub fn origin(&self, url: &str) -> String {
         match Url::parse(url, None) {
@@ -57,7 +78,7 @@ impl Context {
     pub fn client(&self, url: &str) -> Client {
         let secure = self.secure || url.starts_with("https:");
         let space = if self.app || url.starts_with("file:") { Space::Loopback } else { self.space };
-        Client { url: String::from(url), origin: self.origin(url), csp: self.csp.clone(), app: self.app, secure, third_party: self.third_party, space }
+        Client { url: String::from(url), origin: self.origin(url), csp: self.csp.clone(), app: self.app, secure, third_party: self.third_party, space, storage: self.storage }
     }
 }
 
@@ -610,7 +631,7 @@ impl crate::Page {
     /// 文書の決まりを決める（set_url のあと、スクリプトを動かす前に呼ぶ）
     pub fn set_security(vm: &mut Vm, context: Context) {
         vm.eval_allowed = context.csp.allows_eval();
-        if context.sandbox.blocks(Sandbox::ORIGIN) {
+        if context.sandbox.blocks(Sandbox::ORIGIN) || !context.may_store() {
             let g = vm.global;
             for name in ["localStorage", "sessionStorage"] {
                 builtins::accessor(vm, g, name, Some(no_storage), None);
@@ -626,7 +647,8 @@ impl crate::Page {
 }
 
 fn no_storage(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
-    Err(crate::encoding::dom_error(vm, "Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.", "SecurityError"))
+    let why = if context(vm).may_store() { "The document is sandboxed and lacks the 'allow-same-origin' flag." } else { "Access is denied for this document." };
+    Err(crate::encoding::dom_error(vm, &alloc::format!("Failed to read the 'localStorage' property from 'Window': {why}"), "SecurityError"))
 }
 
 /// 今の文書の、通信の要求元としての様子
@@ -663,6 +685,10 @@ pub(crate) fn inline_handler(vm: &mut Vm, text: &str) -> bool {
 fn refuse(vm: &mut Vm, what: &str) -> bool {
     page(vm).embedder.console(2, &alloc::format!("Refused to execute {} because it violates the document's Content Security Policy.", what));
     false
+}
+
+fn js_may_store(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
+    Ok(Value::bool(context(vm).may_store()))
 }
 
 fn js_origin(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
@@ -718,6 +744,7 @@ pub(crate) fn worker_policy(vm: &mut Vm, text: &str) {
 
 pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "origin", 0, js_origin);
+    builtins::method(vm, n, "mayStore", 0, js_may_store);
     builtins::method(vm, n, "sameOrigin", 1, js_same_origin);
     builtins::method(vm, n, "simpleHeader", 2, js_simple_header);
     builtins::method(vm, n, "integrityOk", 2, js_integrity);
