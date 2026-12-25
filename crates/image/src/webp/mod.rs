@@ -157,6 +157,9 @@ pub fn memory(bytes: &[u8], fit: Option<(u32, u32)>) -> Option<u64> {
 pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>) -> Result<Image, Error> {
     let parts = parts(bytes).ok_or(Error::Broken)?;
     let (width, height) = frame_size(&parts).ok_or(Error::Broken)?;
+    if width == 0 || height == 0 {
+        return Err(Error::Broken);
+    }
     let (canvas_w, canvas_h) = parts.canvas.unwrap_or((width, height));
     if canvas_w as u64 * canvas_h as u64 > MAX_PIXELS || width as u64 * height as u64 > MAX_PIXELS {
         return Err(Error::TooLarge);
