@@ -618,7 +618,8 @@ const commands = {
     record(host, false, () => {
       clear(host);
       const range = theSelection.getRangeAt(0);
-      const f = range.createContextualFragment(v);
+      // <script> は、innerHTML と同じく動かさない
+      const f = fragmentFrom(range.startContainer.nodeType === ELEMENT ? range.startContainer : range.startContainer.parentElement, v);
       const last = f.lastChild;
       const next = nextLeaf(host, range.startContainer, range.startOffset, false);
       range.insertNode(f);

@@ -148,6 +148,7 @@ fn editing() {
         ("a|", &["compose=k", "compose="], "a|"),
         ("|", &["js=document.execCommand('insertText', false, 'ab')"], "ab|"),
         ("a|b", &["js=document.execCommand('insertHTML', false, '<b>x</b>')"], "a<b>x|</b>b"),
+        ("a|b", &["js=document.execCommand('insertHTML', false, '<b>x</b><script>console.log(1)</script><i>y</i>')"], "a<b>x</b><script>console.log(1)</script><i>y|</i>b"),
         ("a|", &["js=h.onbeforeinput = e => { if (e.data === 'x') e.preventDefault(); }", "type=xyx"], "ay|"),
     ];
     let mut bad = Vec::new();
