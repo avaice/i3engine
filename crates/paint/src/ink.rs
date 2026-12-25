@@ -12,6 +12,9 @@ use crate::{Faces, draw_line};
 const DILATE: i32 = 13; // 字との間の上限
 const FAINT: u32 = 0x30; // これより薄い画素は、墨に数えない
 
+// 字を調べる広さの上限（画素）。超えたら、字を避けない
+const MAX_CANVAS: usize = 1 << 23;
+
 // 線を途切れさせない字（漢字、かな、ハングル、全角の記号）
 fn plain(c: char) -> bool {
     matches!(c, '\u{1100}'..='\u{11FF}' | '\u{2E80}'..='\u{A4CF}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..='\u{3FFFF}')
@@ -37,6 +40,9 @@ pub fn pieces<'a>(faces: &mut Faces, text: &str, items: impl Iterator<Item = &'a
         return vec![rect];
     }
     let size = ((area.x1 - area.x0) as usize, (area.y1 - area.y0) as usize);
+    if size.0.saturating_mul(size.1) > MAX_CANVAS {
+        return vec![rect];
+    }
     let mut canvas = vec![0u32; size.0 * size.1];
     let from = (x as i64 - area.x0 as i64, y as i64 - area.y0 as i64);
     draw(faces, &mut canvas, size, from, spec, text, all);

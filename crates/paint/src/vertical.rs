@@ -109,9 +109,12 @@ impl Faces {
     }
 }
 
+// 描かれる字の大きさの上限（ページのフォント）
+const MAX_PX: u16 = 1000;
+
 /// 字が掛かる範囲（画面の座標）。(x, y) は始まりの基準線、wide は長さ（px）
 pub fn reach(spec: FontSpec, (x, y): (i64, i64), wide: i64) -> Bounds {
-    let px = spec.px.max(12) as i64;
+    let px = spec.px.clamp(12, MAX_PX) as i64;
     let at = |v: i64| v.clamp(i32::MIN as i64 / 2, i32::MAX as i64 / 2) as i32;
     let (up, down) = if spec.glyphs == Glyphs::Along { (px * 3 / 2, px * 3 / 4 + 1) } else { (px * 9 / 8, px * 9 / 8 + 1) };
     match spec.turn {

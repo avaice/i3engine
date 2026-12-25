@@ -627,21 +627,27 @@ fn underlines_skip_the_ink_of_the_text() {
 // 線は字の高さより太く指定できる。字と重なる所だけを調べる
 #[test]
 fn huge_underlines_look_only_near_the_text() {
-    let mut page = Page::default();
-    page.list.background = 0xFFFF_FFFF;
-    let rect = Rect { x: 10, y: 54, w: 200, h: i32::MAX / 2 };
-    page.list.entries.push(Entry { top: 54, bottom: i32::MAX, item: Item::Underline { rect, color: 0xFFFF_0000, all: false } });
-    page.list.text.push_str("ppp");
-    let item = Item::Text { x: 10, y: 50, font: spec(32), color: 0xFF00_0000, start: 0, len: 3 };
-    page.list.entries.push(Entry { top: 20, bottom: 60, item });
-    let mut painter = painter(page.list);
-    while painter.missing().is_some() {
-        assert!(common::load(&mut painter));
-    }
+    let shown = |px: u16| {
+        let mut page = Page::default();
+        page.list.background = 0xFFFF_FFFF;
+        let rect = Rect { x: 10, y: 54, w: 200, h: i32::MAX / 2 };
+        page.list.entries.push(Entry { top: 54, bottom: i32::MAX, item: Item::Underline { rect, color: 0xFFFF_0000, all: false } });
+        page.list.text.push_str("ppp");
+        let item = Item::Text { x: 10, y: 50, font: spec(px), color: 0xFF00_0000, start: 0, len: 3 };
+        page.list.entries.push(Entry { top: 20, bottom: 60, item });
+        let mut painter = painter(page.list);
+        while painter.missing().is_some() {
+            assert!(common::load(&mut painter));
+        }
+        painter
+    };
+    let mut painter = shown(32);
     for scroll in [0, 1000] {
         let pixels = whole(&mut painter, ALL, (0, scroll), None);
         // 字のある所は途切れ、ない所は続く
         assert_eq!(at(&pixels, 20, HEIGHT - 1) & 0xFF_FFFF, 0xFF_FFFF);
         assert_eq!(at(&pixels, 200, HEIGHT - 1) & 0xFF_FFFF, 0xFF_0000);
     }
+    // 拡大を重ねて、字の大きさの指定が大きくなっても、調べる広さは増えない
+    whole(&mut shown(u16::MAX), ALL, (0, 0), None);
 }

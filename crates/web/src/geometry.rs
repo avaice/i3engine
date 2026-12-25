@@ -645,8 +645,8 @@ fn align_in(vm: &mut Vm, scroller: Option<NodeId>, el: NodeId, block: u8, inline
     let (ox, oy, vw, vh, rtl, wm) = match scroller {
         None => {
             let (w, h) = viewport(vm);
-            let root = root_element(vm);
-            let (rtl, wm) = match root {
+            // ページ全体の向きは、body の指定で決まる
+            let (rtl, wm) = match body(vm).or_else(|| root_element(vm)) {
                 Some(r) => (style_of(vm, r, "direction") == "rtl", style_of(vm, r, "writing-mode")),
                 None => (false, alloc::string::String::new()),
             };

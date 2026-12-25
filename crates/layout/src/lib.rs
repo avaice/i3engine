@@ -526,6 +526,8 @@ pub(crate) struct Lay<'a> {
     pub(crate) vertical: bool,
     /// ページの始まりが右端で、左へはみ出すか
     pub(crate) leftward: bool,
+    /// ページの左端と右端（画素）
+    pub(crate) sides: (i32, i32),
     /// ルートの要素（向きは、ページ全体の向き）
     pub(crate) root: u32,
     /// 次に並べる箱の、余白の割合の基準（包含ブロックと向きが違うとき。なければ UNSET）
@@ -1119,6 +1121,7 @@ impl<'a> Lay<'a> {
             counters,
             vertical: styles.has_vertical(),
             leftward: false,
+            sides: (0, 0),
             root: NONE,
             edge_base: UNSET,
             loose: false,
@@ -1227,11 +1230,17 @@ impl<'a> Lay<'a> {
             }
         }
         self.out.height = height.min(POS / 64);
+        if let Some(i) = self.inc.as_deref() {
+            let over = i.page.span(i.kids_extent(0));
+            self.out.height = self.out.height.max(over[3].min(POS / 64));
+            self.sides = if self.leftward { (over[0].clamp(-POS / 64, 0), over[2].clamp(0, px_of(self.vw).max(0))) } else { (0, over[2].clamp(0, POS / 64)) };
+        }
         // 背景画像は、ルートの箱を基準に、キャンバス全体へ
         if self.no_bg[0] != NONE && canvas.border.background_image != 0 && self.mute == 0 {
             let sz = st.size;
             let pad = [0, 1, 2, 3].map(|i| self.len(sz.padding[i], self.vw).unwrap_or(0).max(0));
-            let rect = [0, 0, self.vw, (self.out.height as i32).saturating_mul(64).max(self.vh)];
+            let (left, right) = (self.sides.0 * 64, (self.sides.1 * 64).max(self.vw));
+            let rect = [left, 0, right - left, (self.out.height as i32).saturating_mul(64).max(self.vh)];
             self.canvas_at = self.out.entries.len() as u32;
             let boxes = BgBoxes::new([out.x, out.y, out.w, out.h], out.bw, pad);
             self.background_images(canvas, &boxes, false, Some(rect));

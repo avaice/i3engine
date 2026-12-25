@@ -84,11 +84,6 @@ fn set_containers(layouter: &Layouter, doc: &Document, styles: &mut Styles, view
     styles.set_containers(&sizes)
 }
 
-// 箱 s の中の、行の長さ
-fn line(s: Style<'_>, [_, _, w, h]: [i32; 4]) -> i32 {
-    if s.text.writing_mode.axes().vertical() { h } else { w }
-}
-
 impl Resolver<'_> {
     /// 画素 → 1/64 CSS px
     fn css(&self, px: i32) -> i32 {
@@ -114,6 +109,12 @@ impl Resolver<'_> {
         Some([x + e[3], y + e[0], (w - e[1] - e[3]).max(0), (h - e[0] - e[2]).max(0)])
     }
 
+    // 要素 node の箱の中の、行の長さ。ルートの中は、ページ全体の向き（body の writing-mode）で並ぶ
+    fn line(&self, node: NodeId, s: Style<'_>, [_, _, w, h]: [i32; 4]) -> i32 {
+        let root = self.doc.parent(node) == Some(self.doc.root());
+        if if root { self.layouter.sideways() } else { s.text.writing_mode.axes().vertical() } { h } else { w }
+    }
+
     // 画面と、行の長さ
     fn screen(&self) -> ([i32; 4], i32) {
         let (w, h) = (self.css(self.viewport.width), self.css(self.viewport.height));
@@ -128,7 +129,7 @@ impl Resolver<'_> {
                 && let Some(s) = self.styles.used(a)
                 && let Some(r) = self.inner(a, s, true)
             {
-                return (r, line(s, r));
+                return (r, self.line(a, s, r));
             }
             at = self.doc.flat_parent(a);
         }
@@ -143,7 +144,7 @@ impl Resolver<'_> {
                 && (s.border.transform != 0 || !fixed && s.boxs.position != Position::Static)
                 && let Some(r) = self.inner(a, s, false)
             {
-                return (r, line(s, r));
+                return (r, self.line(a, s, r));
             }
             at = self.doc.flat_parent(a);
         }

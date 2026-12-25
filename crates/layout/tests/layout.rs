@@ -1961,3 +1961,29 @@ fn hidden_overflow_locks_the_page_per_axis() {
     assert_eq!(locked("body { overflow-x: hidden }"), (true, false));
     assert_eq!(locked("html { overflow: hidden }"), (true, true));
 }
+
+#[test]
+fn computed_percentages_in_the_body_follow_the_principal_writing_mode() {
+    let doc = engine::parse("<!doctype html><body><div></div>".as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("body { writing-mode: vertical-rl; padding-top: 5%; margin: 10% } ", Origin::Author, None);
+    let mut styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let viewport = Viewport { width: 800, height: 600, scale: 64 };
+    let mut lay = Layouter::new();
+    lay.layout(&doc, &styles, viewport, &mut Fixed);
+    let html = doc.children(doc.root()).last().unwrap();
+    let body = doc.children(html).last().unwrap();
+    let mut get = |name: &str| layout::computed_style(&lay, &doc, &mut styles, &sheets, viewport, body, "", name);
+    assert_eq!(["padding-top", "margin-top", "margin-right"].map(&mut get), ["30px", "60px", "60px"]);
+}
+
+// ルートの背景は、横にはみ出した所まで敷く
+#[test]
+fn canvas_backgrounds_reach_the_sides_of_the_page() {
+    let covered = |css: &str| {
+        let dl = lay("<body><p></p>", &format!("body {{ background: linear-gradient(red, blue) }} p {{ width: 900px; height: 10px; margin: 0 }} {css}"));
+        dl.entries.iter().find_map(|e| if let Item::Gradient { rect, .. } | Item::Repeat { rect, .. } = e.item { Some((rect.x, rect.x + rect.w)) } else { None })
+    };
+    assert_eq!(covered(""), Some((0, 900)));
+    assert_eq!(covered("body { writing-mode: vertical-rl }"), Some((-100, 800)));
+}

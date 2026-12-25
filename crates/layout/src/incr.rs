@@ -1566,10 +1566,8 @@ impl Layouter {
         self.offsets = core::mem::take(&mut l.offsets);
         self.grids = core::mem::take(&mut l.grids);
         let Some(inc) = l.inc.take() else { unreachable!() };
-        let over = inc.page.span(inc.kids_extent(0));
         self.page = inc.page;
-        self.sides = if l.leftward { (over[0].clamp(-POS / 64, 0), over[2].clamp(0, viewport.width.max(0))) } else { (0, over[2].clamp(0, POS / 64)) };
-        l.out.height = l.out.height.max(over[3].min(POS / 64));
+        self.sides = l.sides;
         let inc = *inc;
         self.recs = inc.recs;
         self.slots = inc.slots;
