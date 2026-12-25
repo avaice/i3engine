@@ -427,6 +427,15 @@ impl<'a> Lay<'a> {
                 k += 1;
             }
         }
+        // filter を掛けた要素の、絵の範囲を持つ印の (要素, 表示リストの番号)
+        let mut groups: Vec<(u32, u32)> = Vec::new();
+        if let Some(at) = cbs.iter().filter(|r| r.fixed && !r.items.is_empty()).map(|r| r.at as usize).min() {
+            groups.extend(self.out.entries.iter().enumerate().skip(at + 1).filter(|(_, e)| matches!(e.item, Item::PushOpacity { .. })).filter_map(|(i, _)| match self.out.entries[i - 1].item {
+                Item::Layer { node, .. } => Some((node, i as u32)),
+                _ => None,
+            }));
+            groups.sort_unstable();
+        }
         for r in cbs {
             if r.items.is_empty() {
                 continue;
@@ -444,23 +453,24 @@ impl<'a> Lay<'a> {
                 self.abs_box(it, cb, r.node);
             }
             if r.fixed {
-                self.widen_group(r.node, r.at as usize..start);
+                let id = r.node.index() as u32;
+                let from = groups.partition_point(|g| g.0 < id);
+                let to = groups.partition_point(|g| g.0 <= id);
+                self.widen_group(r.node, &groups[from..to], start);
             }
         }
     }
 
-    /// filter を掛けた行内の要素 node の絵の範囲を、range の後ろに置いたものまで広げる
-    fn widen_group(&mut self, node: NodeId, range: core::ops::Range<usize>) {
-        let [x0, y0, x1, y1] = self.extent(range.end..self.out.entries.len(), [0.0; 3]);
+    /// filter を掛けた行内の要素 node の絵の範囲（groups の番号の印）を、start から後ろに置いたものまで広げる
+    fn widen_group(&mut self, node: NodeId, groups: &[(u32, u32)], start: usize) {
+        let [x0, y0, x1, y1] = self.extent(start..self.out.entries.len(), [0.0; 3]);
         let Some(st) = self.styles.get(node).filter(|_| x0 < x1 && y0 < y1 && self.styles.1 == Axes::Down) else { return };
         let scale = self.scale as f32 / 64.0;
         let (_, grow) = crate::xform::filters(self.styles.filters(st.border.filter), st.text.color, scale, |l| self.len(l, 0).unwrap_or(0), &[], &mut Vec::new());
         let more = [x0 - grow[0], y0 - grow[1], x1 + grow[2], y1 + grow[3]];
-        for i in range.start + 1..range.end {
-            let (Item::Layer { node: n, .. }, Item::PushOpacity { rect, alpha, transform }) = (self.out.entries[i - 1].item, self.out.entries[i].item) else { continue };
-            if n != node.index() as u32 {
-                continue;
-            }
+        for &(_, i) in groups {
+            let i = i as usize;
+            let Item::PushOpacity { rect, alpha, transform } = self.out.entries[i].item else { continue };
             let Some(t) = self.out.transforms.get_mut(transform as usize) else { continue };
             let [x0, y0, x1, y1] = crate::incr::around([rect.x, rect.y, rect.x + rect.w, rect.y + rect.h], more);
             // 行内の要素は変換しないので、行列は範囲によらない

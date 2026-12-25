@@ -209,7 +209,7 @@ impl<'a> Tree<'a> {
         if is_generated(n) || self.counters.letter(n).is_some() {
             return false;
         }
-        core::iter::successors(self.doc.prev_sibling(n), |&n| self.doc.prev_sibling(n)).find(|&n| matches!(self.doc.kind(n), NodeKind::Text | NodeKind::Element)).is_some_and(|n| self.doc.kind(n) == NodeKind::Text)
+        core::iter::successors(self.doc.flat_prev_sibling(n), |&n| self.doc.flat_prev_sibling(n)).find(|&n| matches!(self.doc.kind(n), NodeKind::Text | NodeKind::Element)).is_some_and(|n| self.doc.kind(n) == NodeKind::Text)
     }
 
     pub fn flat_children(self, n: NodeId) -> impl Iterator<Item = NodeId> + use<'a> {

@@ -36,6 +36,8 @@ enum Kind {
     Atomic,
     /// 箱の、中身のない所。どこでも分けられる
     Room,
+    /// 回り込みの箱の中の、分けない所。段の分け方には数えず、空いた所をここで分けないためだけに使う
+    Solid,
 }
 
 /// 段の始まり
@@ -83,10 +85,20 @@ impl BreakSt {
 
     /// 回り込みの箱の中の切れ目を加える。中身のない箱だけが、段に分かれる
     pub(crate) fn floated(&mut self, inner: BreakSt) {
-        if inner.units.iter().all(|u| u.kind == Kind::Room) {
-            for u in inner.units {
-                self.room(u.top, u.bottom);
+        let empty = inner.units.iter().all(|u| matches!(u.kind, Kind::Room | Kind::Solid));
+        for u in inner.units {
+            match u.kind {
+                Kind::Room if empty => self.room(u.top, u.bottom),
+                Kind::Room => {}
+                _ => self.solid(u.top, u.bottom),
             }
+        }
+    }
+
+    /// 回り込みの、分けない所
+    pub(crate) fn solid(&mut self, top: i32, bottom: i32) {
+        if self.units.len() < MAX_UNITS && bottom > top {
+            self.units.push(Unit { top, bottom, blk: 0, kind: Kind::Solid });
         }
     }
 
@@ -250,6 +262,7 @@ impl<'a> Lay<'a> {
         self.brk = outer;
         let to = self.mark();
         units.sort_by_key(|u| u.top);
+        let solids = solids(&mut units);
         let info = run_info(&units);
 
         // 列の高さ
@@ -264,7 +277,7 @@ impl<'a> Lay<'a> {
                 let (mut lo, mut hi) = (0, span / 64 + 1);
                 while lo < hi {
                     let mid = (lo + hi) / 2;
-                    if pack(&units, &info, mid * 64, MAX_COLS, &mut starts) <= cols.n {
+                    if pack(&units, &info, &solids, mid * 64, MAX_COLS, &mut starts) <= cols.n {
                         hi = mid;
                     } else {
                         lo = mid + 1;
@@ -274,7 +287,7 @@ impl<'a> Lay<'a> {
                 avail.map_or(bal, |a| bal.min(a))
             }
         };
-        pack(&units, &info, h, MAX_COLS, &mut starts);
+        pack(&units, &info, &solids, h, MAX_COLS, &mut starts);
         let k = starts.len().max(1);
         // 各列の始まりの y（長い列での）と、描く範囲
         let mut tops: Vec<i32> = (0..k).map(|i| if i == 0 { y0 } else { starts[i].top }).collect();
@@ -576,8 +589,24 @@ fn run_info(units: &[Unit]) -> Vec<(u32, u32)> {
     v
 }
 
+/// 上から順に並んだ units から Solid を抜いて、重なるものをまとめた範囲にする
+fn solids(units: &mut Vec<Unit>) -> Vec<(i32, i32)> {
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    units.retain(|u| {
+        if u.kind != Kind::Solid {
+            return true;
+        }
+        match out.last_mut() {
+            Some(last) if u.top < last.1 => last.1 = last.1.max(u.bottom),
+            _ => out.push((u.top, u.bottom)),
+        }
+        false
+    });
+    out
+}
+
 /// 高さ h の列に詰めたときの、各列の始まりを starts に入れて、列の数を返す
-fn pack(units: &[Unit], info: &[(u32, u32)], h: i32, cap: usize, starts: &mut Vec<Start>) -> usize {
+fn pack(units: &[Unit], info: &[(u32, u32)], solids: &[(i32, i32)], h: i32, cap: usize, starts: &mut Vec<Start>) -> usize {
     starts.clear();
     let k = units.len();
     if k == 0 {
@@ -593,23 +622,33 @@ fn pack(units: &[Unit], info: &[(u32, u32)], h: i32, cap: usize, starts: &mut Ve
         if starts.len() >= cap {
             return cap;
         }
-        let limit = top.saturating_add(h);
-        let mut j = next;
-        let empty = room <= top;
-        while let Some(u) = units.get(j) {
-            // 段の先頭にあるものは、収まらなくても置く
-            let first = u.top <= top || j == next && empty;
-            if u.kind == Kind::Room && limit > top && u.top < limit {
-                room = room.max(u.bottom);
-            } else if u.bottom > limit && !first {
-                break;
+        let mut limit = top.saturating_add(h);
+        let before = room;
+        let c = loop {
+            room = before;
+            let mut j = next;
+            let empty = room <= top;
+            while let Some(u) = units.get(j) {
+                // 段の先頭にあるものは、収まらなくても置く
+                let first = u.top <= top || j == next && empty;
+                if u.kind == Kind::Room && limit > top && u.top < limit {
+                    room = room.max(u.bottom);
+                } else if u.bottom > limit && !first {
+                    break;
+                }
+                j += 1;
             }
-            j += 1;
-        }
-        if j == k && (room <= limit || limit <= top) {
-            return starts.len();
-        }
-        let c = (next + 1..=j).rev().find(|&c| c == k || ok(c)).unwrap_or(j);
+            if j == k && (room <= limit || limit <= top) {
+                return starts.len();
+            }
+            let c = (next + 1..=j).rev().find(|&c| c == k || ok(c)).unwrap_or(j);
+            // 空いた所を分ける位置が回り込みの行などに掛かるなら、その上で分ける
+            let over = solids.partition_point(|s| s.0 < limit).checked_sub(1).map(|i| solids[i]);
+            match over {
+                Some((from, to)) if to > limit && from > top && room > limit && units.get(c).is_none_or(|u| u.top > limit) => limit = from,
+                _ => break c,
+            }
+        };
         if room > limit && units.get(c).is_none_or(|u| u.top > limit) {
             // 空いた所を、段の終わりで分ける
             (next, top, end) = (c, limit, limit);

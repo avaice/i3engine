@@ -142,6 +142,16 @@ impl Document {
         self.nodes[n as usize].next
     }
 
+    #[inline]
+    pub(crate) fn flat_prev_raw(&self, n: u32) -> u32 {
+        if !self.slot_of.is_empty()
+            && let Some(&(slot, i)) = self.slot_of.get(&n)
+        {
+            return self.slotted.get(&slot).and_then(|l| l.get((i as usize).checked_sub(1)?)).copied().unwrap_or(NONE);
+        }
+        self.nodes[n as usize].prev
+    }
+
     // 表示上の木にないもの（割り当てのない host の子、使われない slot の中身）の親は NONE
     #[inline]
     pub(crate) fn flat_parent_raw(&self, n: u32) -> u32 {
@@ -170,6 +180,10 @@ impl Document {
 
     pub fn flat_next_sibling(&self, n: NodeId) -> Option<NodeId> {
         self.link(self.flat_next_raw(n.0))
+    }
+
+    pub fn flat_prev_sibling(&self, n: NodeId) -> Option<NodeId> {
+        self.link(self.flat_prev_raw(n.0))
     }
 
     pub fn flat_parent(&self, n: NodeId) -> Option<NodeId> {

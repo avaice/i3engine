@@ -412,6 +412,25 @@ fn table_rows_and_spans() {
     assert_eq!(rect(&dl, RED).h, 48);
 }
 
+// slot に割り当てた文字列は、間に割り当てのない要素があっても 1 回だけ並べる
+#[test]
+fn combined_text_joins_slotted_text_nodes() {
+    let mut doc = engine::parse(format!("<!doctype html><x-a id=h>{}</x-a>", "1<i slot=none></i>".repeat(4)).as_bytes());
+    let host = doc.element_by_id(doc.root(), "h").unwrap();
+    let root = doc.attach_shadow(host).unwrap();
+    let inner = doc.parse_fragment(host, "<slot></slot>");
+    doc.append_child(root, inner);
+    let slot = doc.first_child(root).unwrap();
+    let texts: Vec<_> = doc.children(host).filter(|&n| doc.kind(n) == engine::NodeKind::Text).collect();
+    doc.set_assigned(slot, &texts);
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(BASE, Origin::Author, None);
+    sheets.add("x-a { display: block; writing-mode: vertical-rl; text-combine-upright: all }", Origin::Author, None);
+    let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let dl = layout::layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+    assert_eq!(dl.text, "1111");
+}
+
 #[test]
 fn flex_row() {
     let css = "#f { display: flex; width: 300px } #f div { height: 10px } #a { background: red } #b { background: green } #c { background: blue }";
@@ -1624,6 +1643,21 @@ fn columns_split_tall_boxes() {
     assert_eq!(place("<div id=m><i></i><p></p></div>", "i { display: block; height: 50px } p { height: 80px; contain: size }"), [(100, 0, 80)]);
 }
 
+// 高さを決めた箱は、中の回り込みの行を避けて段に分ける
+#[test]
+fn columns_split_boxes_between_the_lines_of_a_float() {
+    for float in ["<b>aa bb cc dd ee ff</b>", "<b><u>aa bb cc dd ee ff</u></b>", "<b class=s>aa bb cc dd ee ff</b>"] {
+        let dl = lay(
+            &format!("<div id=m><p>{float}</p></div>"),
+            "#m { columns: 3; column-gap: 0; width: 300px; height: 40px; column-fill: auto } p { margin: 0; height: 100px } b { float: left; width: 16px } u { display: block; height: 96px } .s { contain: size; width: 80px; height: 32px; margin-top: 20px }",
+        );
+        for word in ["aa", "bb", "cc", "dd", "ee", "ff"] {
+            let shown = dl.entries.iter().filter(|e| matches!(e.item, Item::Text { start, len, .. } if dl.text[start as usize..(start + len) as usize].contains(word))).count();
+            assert_eq!(shown, 1, "{float} {word}");
+        }
+    }
+}
+
 // 段に分かれた箱の大きさは、つないだもの
 #[test]
 fn unbroken_size_of_a_split_box() {
@@ -1680,6 +1714,16 @@ fn filtered_inlines_contain_fixed_boxes() {
     assert_eq!(rect(&dl, RED), r(20, 55, 10, 10));
     let group = dl.entries.iter().find_map(|e| if let Item::PushOpacity { rect, .. } = e.item { Some(rect) } else { None }).unwrap();
     assert!(group.x + group.w >= 30 && group.y + group.h >= 65, "{group:?}");
+}
+
+// 位置指定した箱を持つ、filter を掛けた行内の要素が多くても、すぐに並べ終わる
+#[test]
+fn many_filtered_inline_elements_hold_fixed_boxes() {
+    let css = "span { filter: blur(0) } b { position: fixed; left: 20px; top: 5px; width: 10px; height: 10px; background: red }";
+    let dl = lay(&"<span>x<b></b></span> ".repeat(20_000), css);
+    let groups: Vec<Rect> = dl.entries.iter().filter_map(|e| if let Item::PushOpacity { rect, .. } = e.item { Some(rect) } else { None }).collect();
+    assert_eq!(groups.len(), 20_000);
+    assert!(groups.iter().all(|r| r.w >= 30));
 }
 
 // multicol の中の箱は、段に分けたあとの場所で当たる

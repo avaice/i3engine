@@ -382,6 +382,8 @@ impl<'a> Lay<'a> {
             self.brk = kept;
             if Self::mc_in_flow_block(st) && let Some(b) = self.brk.as_deref_mut() {
                 b.boxed(out.y, out.y.saturating_add(out.h));
+            } else if Self::mc_float(st) && let Some(b) = self.brk.as_deref_mut() {
+                b.solid(out.y, out.y.saturating_add(out.h));
             }
         }
         self.depth -= 1;
