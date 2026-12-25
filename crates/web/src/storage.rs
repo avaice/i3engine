@@ -2,9 +2,12 @@
 //!
 //! Storage は exotic な Host オブジェクト（tag TAG_STORAGE、固定 1 = 領域の番号 0 local / 1 session）。
 //! 中身は Page の Rust 側の表。最初に触れたときにアプリから読み、変更は `Page::flush_storage` で書き戻す。
+//! iframe でつながった、出どころの同じ文書は、同じ表を使う。
 
+use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::{RefCell, RefMut};
 
 use i3engine_js::builtins::{self, arg};
 use i3engine_js::shape::{CONFIGURABLE, ENUMERABLE, WRITABLE};
@@ -18,14 +21,23 @@ pub const TAG_STORAGE: i32 = 20;
 /// キーと値の UTF-16 の長さの合計の上限（約 5MB）
 const QUOTA: usize = 5 * 1024 * 1024;
 
+/// 1 つの領域の中身
+#[derive(Default)]
+pub(crate) struct Area {
+    items: Vec<(String, String)>,
+    dirty: bool,
+    /// 使用量（UTF-16 の長さの合計）。変わったら None にして数え直す
+    size: Option<usize>,
+}
+
+/// iframe でつながった文書が使っている領域（番号、出どころ）
+type Shelf = Rc<RefCell<Vec<(usize, String, Weak<RefCell<Area>>)>>>;
+
 #[derive(Default)]
 pub(crate) struct Stores {
-    pub items: [Vec<(String, String)>; 2],
-    pub loaded: [bool; 2],
-    pub dirty: [bool; 2],
-    /// 領域ごとの使用量（UTF-16 の長さの合計）。変わったら None にして数え直す
-    pub size: [Option<usize>; 2],
-    pub loaded_origin: String,
+    areas: [Option<Rc<RefCell<Area>>>; 2],
+    pub(crate) shelf: Shelf,
+    loaded_origin: String,
     /// h_keys が返した名前の文字列を生かしておく配列（エンジンが受け取ったあと GC から守られないため）
     pub keys_hold: Option<Value>,
     /// net::object_url_target が使う JS の関数（Page に場所を足さずにここへ置く）
@@ -55,17 +67,32 @@ fn this_area(vm: &mut Vm, this: Value) -> R<usize> {
 }
 
 fn load(vm: &mut Vm, a: usize) {
-    if page(vm).storage.loaded[a] {
+    if page(vm).storage.areas[a].is_some() {
         return;
     }
     let o = origin(vm);
     let p = page(vm);
-    p.storage.loaded[a] = true;
-    if o != "null" {
-        p.storage.items[a] = if a == 0 { p.embedder.storage_load(&o) } else { p.embedder.session_load(&o) };
-        p.storage.size[a] = None;
-        p.storage.loaded_origin = o;
+    if o == "null" {
+        p.storage.areas[a] = Some(Rc::default());
+        return;
     }
+    let shelf = p.storage.shelf.clone();
+    let mut shelf = shelf.borrow_mut();
+    shelf.retain(|(_, _, area)| area.strong_count() > 0);
+    let shared = shelf.iter().find(|(b, origin, _)| *b == a && *origin == o).and_then(|(_, _, area)| area.upgrade());
+    let found = shared.unwrap_or_else(|| {
+        let items = if a == 0 { p.embedder.storage_load(&o) } else { p.embedder.session_load(&o) };
+        let area = Rc::new(RefCell::new(Area { items, ..Area::default() }));
+        shelf.push((a, o.clone(), Rc::downgrade(&area)));
+        area
+    });
+    p.storage.areas[a] = Some(found);
+    p.storage.loaded_origin = o;
+}
+
+/// 領域の中身。load のあとで使い、JS を動かす前に手放す
+fn contents(vm: &Vm, a: usize) -> RefMut<'_, Area> {
+    page(vm).storage.areas[a].as_ref().expect("load の前").borrow_mut()
 }
 
 fn key_string(vm: &mut Vm, key: Value) -> Option<String> {
@@ -75,44 +102,46 @@ fn key_string(vm: &mut Vm, key: Value) -> Option<String> {
     if vm.is_string(key) { Some(vm.to_rust(key)) } else { None }
 }
 
-fn find(vm: &Vm, a: usize, k: &str) -> Option<usize> {
-    page(vm).storage.items[a].iter().position(|(n, _)| n == k)
-}
-
-fn used(vm: &Vm, a: usize) -> usize {
-    let st = &mut page(vm).storage;
-    if let Some(n) = st.size[a] {
-        return n;
+impl Area {
+    fn find(&self, k: &str) -> Option<usize> {
+        self.items.iter().position(|(n, _)| n == k)
     }
-    let n = st.items[a].iter().map(|(k, v)| k.encode_utf16().count() + v.encode_utf16().count()).sum();
-    st.size[a] = Some(n);
-    n
+
+    fn get(&self, k: &str) -> Option<String> {
+        self.find(k).map(|i| self.items[i].1.clone())
+    }
+
+    fn used(&mut self) -> usize {
+        let items = &self.items;
+        *self.size.get_or_insert_with(|| items.iter().map(|(k, v)| k.encode_utf16().count() + v.encode_utf16().count()).sum())
+    }
+
+    /// 上限を超えるなら、変えずに false
+    fn put(&mut self, k: &str, v: String) -> bool {
+        let i = self.find(k);
+        let old = i.map_or(0, |i| self.items[i].1.encode_utf16().count());
+        let add = v.encode_utf16().count() + if i.is_none() { k.encode_utf16().count() } else { 0 };
+        let now = self.used();
+        if now + add > QUOTA + old {
+            return false;
+        }
+        match i {
+            Some(i) if self.items[i].1 == v => return true,
+            Some(i) => self.items[i].1 = v,
+            None => self.items.push((k.into(), v)),
+        }
+        self.size = Some(now - old + add);
+        self.dirty = true;
+        true
+    }
 }
 
 fn put(vm: &mut Vm, a: usize, k: String, v: String) -> R<()> {
-    let i = find(vm, a, &k);
-    let old = i.map(|i| page(vm).storage.items[a][i].1.encode_utf16().count()).unwrap_or(0);
-    let add = v.encode_utf16().count() + if i.is_none() { k.encode_utf16().count() } else { 0 };
-    if used(vm, a) + add > QUOTA + old {
-        return Err(dom_error(vm, &alloc::format!("Failed to execute 'setItem' on 'Storage': Setting the value of '{}' exceeded the quota.", k), "QuotaExceededError"));
+    let ok = contents(vm, a).put(&k, v);
+    if ok {
+        return Ok(());
     }
-    let now = used(vm, a);
-    let st = &mut page(vm).storage;
-    match i {
-        Some(i) => {
-            if st.items[a][i].1 == v {
-                return Ok(());
-            }
-            st.items[a][i].1 = v;
-            st.size[a] = Some(now - old + add);
-        }
-        None => {
-            st.items[a].push((k, v));
-            st.size[a] = Some(now + add);
-        }
-    }
-    st.dirty[a] = true;
-    Ok(())
+    Err(dom_error(vm, &alloc::format!("Failed to execute 'setItem' on 'Storage': Setting the value of '{}' exceeded the quota.", k), "QuotaExceededError"))
 }
 
 fn get_item(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
@@ -121,13 +150,8 @@ fn get_item(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         return Err(vm.type_error("Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present."));
     }
     let k = rs(vm, args[0])?;
-    Ok(match find(vm, a, &k) {
-        Some(i) => {
-            let v = page(vm).storage.items[a][i].1.clone();
-            vm.new_str(&v)
-        }
-        None => Value::NULL,
-    })
+    let v = contents(vm, a).get(&k);
+    Ok(v.map_or(Value::NULL, |v| vm.new_str(&v)))
 }
 
 fn set_item(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
@@ -153,21 +177,19 @@ fn remove_item(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 }
 
 fn remove(vm: &mut Vm, a: usize, k: &str) {
-    if let Some(i) = find(vm, a, k) {
-        let st = &mut page(vm).storage;
-        st.items[a].remove(i);
-        st.size[a] = None;
-        st.dirty[a] = true;
+    let mut area = contents(vm, a);
+    if let Some(i) = area.find(k) {
+        area.items.remove(i);
+        area.size = None;
+        area.dirty = true;
     }
 }
 
 fn clear(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let a = this_area(vm, this)?;
-    let st = &mut page(vm).storage;
-    if !st.items[a].is_empty() {
-        st.items[a].clear();
-        st.size[a] = Some(0);
-        st.dirty[a] = true;
+    let mut area = contents(vm, a);
+    if !area.items.is_empty() {
+        *area = Area { dirty: true, ..Area::default() };
     }
     Ok(Value::UNDEFINED)
 }
@@ -180,17 +202,14 @@ fn key(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     let n = vm.to_number(args[0])?;
     // unsigned long（ToUint32）
     let i = if n.is_finite() { (n as i64).rem_euclid(1 << 32) } else { 0 };
-    let items = &page(vm).storage.items[a];
-    if (i as usize) < items.len() {
-        let k = items[i as usize].0.clone();
-        return Ok(vm.new_str(&k));
-    }
-    Ok(Value::NULL)
+    let k = contents(vm, a).items.get(i as usize).map(|(k, _)| k.clone());
+    Ok(k.map_or(Value::NULL, |k| vm.new_str(&k)))
 }
 
 fn length(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let a = this_area(vm, this)?;
-    Ok(Value::smi(page(vm).storage.items[a].len() as i32))
+    let n = contents(vm, a).items.len();
+    Ok(Value::smi(n as i32))
 }
 
 fn rs(vm: &mut Vm, v: Value) -> R<String> {
@@ -204,10 +223,8 @@ fn h_get(vm: &mut Vm, o: Value, k: Value) -> R<Option<Value>> {
     let Some(a) = area(vm, o) else { return Ok(None) };
     let Some(ks) = key_string(vm, k) else { return Ok(None) };
     load(vm, a);
-    Ok(find(vm, a, &ks).map(|i| {
-        let v = page(vm).storage.items[a][i].1.clone();
-        vm.new_str(&v)
-    }))
+    let v = contents(vm, a).get(&ks);
+    Ok(v.map(|v| vm.new_str(&v)))
 }
 
 fn h_set(vm: &mut Vm, o: Value, k: Value, v: Value) -> R<bool> {
@@ -230,7 +247,7 @@ fn h_delete(vm: &mut Vm, o: Value, k: Value) -> R<Option<bool>> {
 fn h_keys(vm: &mut Vm, o: Value, out: &mut Vec<Value>) -> R<()> {
     let Some(a) = area(vm, o) else { return Ok(()) };
     load(vm, a);
-    let names: Vec<String> = page(vm).storage.items[a].iter().map(|(k, _)| k.clone()).collect();
+    let names: Vec<String> = contents(vm, a).items.iter().map(|(k, _)| k.clone()).collect();
     let hold = page(vm).storage.keys_hold.unwrap_or(Value::UNDEFINED);
     if hold != Value::UNDEFINED {
         let len = vm.atoms.length;
@@ -301,10 +318,12 @@ impl crate::Page {
     pub fn flush_storage(vm: &mut Vm) {
         let p = page(vm);
         for a in 0..2 {
-            if !core::mem::take(&mut p.storage.dirty[a]) || p.storage.loaded_origin.is_empty() {
+            let Some(area) = &p.storage.areas[a] else { continue };
+            let mut area = area.borrow_mut();
+            if !core::mem::take(&mut area.dirty) || p.storage.loaded_origin.is_empty() {
                 continue;
             }
-            let (origin, items) = (&p.storage.loaded_origin, &p.storage.items[a]);
+            let (origin, items) = (&p.storage.loaded_origin, &area.items);
             if a == 0 {
                 p.embedder.storage_save(origin, items);
             } else {

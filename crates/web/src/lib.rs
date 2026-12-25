@@ -110,6 +110,10 @@ pub trait Embedder {
     fn socket_open(&mut self, _id: u32, _url: &url::Url, _client: &security::Client) -> bool {
         false
     }
+    /// ページが送る len バイトの 1 通を、溜めておけるか。false なら、以後は `socket_send` で何も渡さない。アプリはあとで `websocket::failed` を呼ぶ
+    fn socket_room(&mut self, _id: u32, _len: usize) -> bool {
+        true
+    }
     fn socket_send(&mut self, _id: u32, _data: Vec<u8>) {}
     /// 渡してあるものを送ってから閉じる。以後その id の結果は返さなくてよい
     fn socket_close(&mut self, _id: u32) {}

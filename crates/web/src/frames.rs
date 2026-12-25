@@ -279,6 +279,7 @@ pub unsafe fn connect(vm: &mut Vm, parent: &Link, el: NodeId) {
     if let Some(outer) = parent.peek() {
         page(outer).frames.children.insert(el.index() as u32, own);
         page(vm).frames.parent = Some((parent.clone(), el));
+        page(vm).storage.shelf = page(outer).storage.shelf.clone();
     }
 }
 
