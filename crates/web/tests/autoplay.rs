@@ -23,6 +23,9 @@ impl web::Embedder for Host {
     fn autoplay(&mut self) -> Autoplay {
         self.policy
     }
+    fn has_windows(&mut self) -> bool {
+        true
+    }
     fn has_clipboard_write(&mut self) -> Option<bool> {
         self.clipboard
     }
@@ -128,22 +131,31 @@ fn autoplay() {
     // 動画のコントロールは、利用者の操作
     let mut r = Run::new(Blocked, "<video id=x controls src=a.mp4></video>", "x.load()");
     let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
-    assert!(media::control(&mut r.vm, x, ControlAction::TogglePlayback));
+    assert!(media::control(&r.vm, x, ControlAction::TogglePlayback));
     r.js("S(x); x.pause(); P(x)");
     assert_eq!(r.take(), "play play");
-    // 文書への操作でもあるので、ほかの要素も再生できる
+    // 文書への操作として数えれば、ほかの要素も再生できる
     let mut r = Run::new(AfterActivation, "<video id=x controls src=a.mp4></video>", &format!("x.load(); {new}"));
     let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
-    assert!(media::control(&mut r.vm, x, ControlAction::TogglePlayback));
+    web::input::activate(&mut r.vm);
+    assert!(media::control(&r.vm, x, ControlAction::TogglePlayback));
     r.wait(6000);
     r.js("P(v)");
     assert_eq!(r.take(), "play");
+    // 1 回の操作は、コントロールを使っても 1 回分（window.open などが使い切ったものを戻さない）
+    let mut r = Run::new(AfterActivation, "<video id=x controls src=a.mp4></video>", "x.load()");
+    let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
+    web::input::activate(&mut r.vm);
+    r.js("open('https://example.com/'); console.log(navigator.userActivation.isActive)");
+    assert!(media::control(&r.vm, x, ControlAction::TogglePlayback));
+    r.js("console.log(navigator.userActivation.isActive)");
+    assert_eq!(r.take(), "false false");
     // 利用者が音を消しただけでは、ページがあとで音を出せるようにならない
     for (times, want) in [(1, "NotAllowedError stop"), (2, "play")] {
         let mut r = Run::new(Blocked, "<video id=x controls src=a.mp4></video>", "x.load()");
         let x = r.page.doc.element_by_id(r.page.doc.root(), "x").unwrap();
         for _ in 0..times {
-            assert!(media::control(&mut r.vm, x, ControlAction::ToggleMute));
+            assert!(media::control(&r.vm, x, ControlAction::ToggleMute));
         }
         r.wait(6000);
         r.js("x.muted = false; P(x)");

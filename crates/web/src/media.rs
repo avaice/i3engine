@@ -145,8 +145,9 @@ pub enum ControlAction {
     SeekBy(f64),
 }
 
-/// 利用者がコントロールを使った。文書への操作としても数える
-pub fn control(vm: &mut Vm, node: NodeId, action: ControlAction) -> bool {
+/// 利用者がコントロールを使った。マウスのように、その入力を `input::pointer_down` に渡していないときは、
+/// 文書への操作として数えるように、前に `input::activate` を呼ぶ
+pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
     let p = page(vm);
     if !has_video_controls(&p.doc, node) {
         return false;
@@ -156,7 +157,6 @@ pub fn control(vm: &mut Vm, node: NodeId, action: ControlAction) -> bool {
     if player.error().is_some() {
         return false;
     }
-    crate::input::activate(vm);
     match action {
         ControlAction::TogglePlayback if player.paused() => {
             s.unlocked = true;
