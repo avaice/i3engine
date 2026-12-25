@@ -770,7 +770,7 @@ impl Settle<'_> {
                 kids.clear();
                 kids.extend(doc.flat_children(c));
                 let boxy = styles.get(c).is_some_and(|s| {
-                    matches!(s.boxs.display, engine::css::Display::Flex | engine::css::Display::InlineFlex | engine::css::Display::Grid | engine::css::Display::InlineGrid)
+                    s.boxs.display.is_flex() || s.boxs.display.is_grid()
                 });
                 if boxy {
                     // absolute / fixed の子は flex item ではないので、order は効かない

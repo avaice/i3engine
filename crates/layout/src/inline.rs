@@ -617,7 +617,7 @@ impl<'a> Lay<'a> {
         }
         if repl.is_none() && is_table_part(d) {
             self.table_part(ln, fl, node, st);
-        } else if d.is_inline() || matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+        } else if d.is_inline() || d.is_inline_level_box()
         {
             self.atomic(ln, fl, node, st, wrap);
         } else {

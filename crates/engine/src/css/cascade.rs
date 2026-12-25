@@ -1578,6 +1578,7 @@ macro_rules! fields {
         GridTemplateAreas => w.grid.template_areas, GridAutoColumns => w.grid.auto_columns,
         GridAutoRows => w.grid.auto_rows, GridAutoFlow => w.grid.auto_flow, GridRowStart => w.grid.row_start,
         GridRowEnd => w.grid.row_end, GridColumnStart => w.grid.column_start, GridColumnEnd => w.grid.column_end,
+        GridLanesDirection => w.grid.lanes, GridLanesPack => w.grid.lanes_dense, FitTolerance => w.grid.tolerance,
         AnimationName => w.motion.names, AnimationDuration => w.motion.durations, AnimationTimingFunction => w.motion.easings,
         AnimationDelay => w.motion.delays, AnimationIterationCount => w.motion.counts, AnimationDirection => w.motion.directions,
         AnimationFillMode => w.motion.fills, AnimationPlayState => w.motion.plays, AnimationTimeline => w.motion.timelines,
@@ -3263,17 +3264,15 @@ impl<'a> Computer<'a> {
                 || matches!(boxs.position, Position::Absolute | Position::Fixed)
                 || is_root
                 || (pseudo == 0
-                    && matches!(
-                        parent_display,
-                        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-                    ));
+                    && (parent_display.is_flex() || parent_display.is_grid()));
             if blockify {
                 boxs.was_inline = matches!(boxs.position, Position::Absolute | Position::Fixed)
-                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::Ruby | Display::RubyText);
+                    && matches!(boxs.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineGridLanes | Display::InlineTable | Display::Ruby | Display::RubyText);
                 boxs.display = match boxs.display {
                     Display::Inline | Display::InlineBlock | Display::Ruby | Display::RubyText => Display::Block,
                     Display::InlineFlex => Display::Flex,
                     Display::InlineGrid => Display::Grid,
+                    Display::InlineGridLanes => Display::GridLanes,
                     Display::InlineTable => Display::Table,
                     Display::TableRowGroup
                     | Display::TableHeaderGroup
@@ -4534,6 +4533,12 @@ impl<'a> Computer<'a> {
         if prop == Prop::GridAutoFlow {
             g.auto_flow = GridAutoFlow::from_u8(d.v as u8);
             return;
+        }
+        match prop {
+            Prop::GridLanesDirection => return g.lanes = LanesDirection::from_bits(d.v),
+            Prop::GridLanesPack => return g.lanes_dense = d.v != 0,
+            Prop::FitTolerance => return g.tolerance = self.len(d, units).unwrap_or(g.tolerance),
+            _ => {}
         }
         if d.kind != Vk::Raw {
             return;

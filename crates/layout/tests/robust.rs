@@ -82,13 +82,19 @@ const VP: Viewport = Viewport { width: 800, height: 600, scale: 64 };
 #[test]
 fn deep_nesting() {
     {
-        let css = ".f { display: flex } .g { display: grid } .i { display: inline-block } .a { position: absolute } .r { float: left }
+        let css = ".f { display: flex } .g { display: grid } .l { display: grid-lanes } .m { display: grid-lanes; grid-template-rows: auto auto } .s { grid-template: subgrid / subgrid } .i { display: inline-block } .a { position: absolute } .r { float: left }
                    td, div { padding: 1px; margin: 1px }";
         for (open, close) in [
             ("<div>", "</div>"),
             ("<span>", "</span>"),
             ("<div class=f>", "</div>"),
             ("<div class=g>", "</div>"),
+            ("<div class=l>", "</div>"),
+            ("<div class=m>", "</div>"),
+            ("<div class='l s'>", "</div>"),
+            ("<div class='m s'>", "</div>"),
+            ("<div class=g><div class='g s'>", "</div></div>"),
+            ("<div class='g s'>", "</div>"),
             ("<div class=i>", "</div>"),
             ("<div class=a>", "</div>"),
             ("<div class=r>", "</div>"),
@@ -145,7 +151,7 @@ const PROPS: &[(&str, &[&str])] = &[
         "display",
         &[
             "block", "inline", "inline-block", "flex", "inline-flex", "grid", "table", "table-row", "table-cell", "list-item", "none", "contents",
-            "flow-root", "inline-table", "table-caption", "table-row-group",
+            "flow-root", "inline-table", "table-caption", "table-row-group", "grid-lanes", "inline-grid-lanes",
         ],
     ),
     ("position", &["static", "relative", "absolute", "fixed", "sticky"]),
@@ -177,9 +183,12 @@ const PROPS: &[(&str, &[&str])] = &[
     ("align-items", &["center", "flex-end", "stretch", "baseline"]),
     ("gap", &["0", "10px", "1e9px", "5%"]),
     ("order", &["0", "-1", "99999999"]),
-    ("grid-template-columns", &["none", "1fr 1fr", "repeat(3, 1fr)", "repeat(auto-fill, minmax(1px, 1fr))", "100px auto", "repeat(1000, 1e9px)"]),
+    ("grid-template-columns", &["none", "1fr 1fr", "repeat(3, 1fr)", "repeat(auto-fill, minmax(1px, 1fr))", "100px auto", "repeat(1000, 1e9px)", "subgrid", "repeat(auto-fit, auto)"]),
     ("grid-column", &["auto", "1 / -1", "span 2", "3", "span 99999", "-99999 / 99999"]),
     ("grid-row", &["auto", "1 / 3", "span 2", "99999"]),
+    ("grid-lanes-direction", &["normal", "row", "column", "row fill-reverse", "column track-reverse", "fill-reverse track-reverse"]),
+    ("grid-lanes-pack", &["normal", "dense"]),
+    ("fit-tolerance", &["normal", "infinite", "0", "1e9px", "50%"]),
     ("box-sizing", &["content-box", "border-box"]),
     ("justify-self", &["center", "self-end", "safe right", "unsafe end", "stretch"]),
     ("justify-items", &["center", "self-start"]),

@@ -219,6 +219,9 @@ pub enum Prop {
     GridRowEnd,
     GridColumnStart,
     GridColumnEnd,
+    GridLanesDirection,
+    GridLanesPack,
+    FitTolerance,
     AnimationName,
     AnimationDuration,
     AnimationTimingFunction,
@@ -237,8 +240,8 @@ pub enum Prop {
     TransitionBehavior,
 }
 
-pub(crate) const PROP_COUNT: usize = 231;
-pub(crate) static PROPS: [Prop; 231] = [
+pub(crate) const PROP_COUNT: usize = 234;
+pub(crate) static PROPS: [Prop; 234] = [
     Prop::Color,
     Prop::FontFamily,
     Prop::FontSize,
@@ -454,6 +457,9 @@ pub(crate) static PROPS: [Prop; 231] = [
     Prop::GridRowEnd,
     Prop::GridColumnStart,
     Prop::GridColumnEnd,
+    Prop::GridLanesDirection,
+    Prop::GridLanesPack,
+    Prop::FitTolerance,
     Prop::AnimationName,
     Prop::AnimationDuration,
     Prop::AnimationTimingFunction,
@@ -471,7 +477,7 @@ pub(crate) static PROPS: [Prop; 231] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
 ];
-pub(crate) static PROP_NAMES: [&str; 231] = [
+pub(crate) static PROP_NAMES: [&str; 234] = [
     "color",
     "font-family",
     "font-size",
@@ -687,6 +693,9 @@ pub(crate) static PROP_NAMES: [&str; 231] = [
     "grid-row-end",
     "grid-column-start",
     "grid-column-end",
+    "grid-lanes-direction",
+    "grid-lanes-pack",
+    "fit-tolerance",
     "animation-name",
     "animation-duration",
     "animation-timing-function",
@@ -704,8 +713,8 @@ pub(crate) static PROP_NAMES: [&str; 231] = [
     "transition-delay",
     "transition-behavior",
 ];
-pub(crate) static INHERITED: [bool; 231] = [
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+pub(crate) static INHERITED: [bool; 234] = [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
 ];
 
 /// まとめて指定するプロパティ
@@ -733,6 +742,7 @@ pub(crate) enum Shorthand {
     Gap,
     GridTemplate,
     Grid,
+    GridLanes,
     GridRow,
     GridColumn,
     GridArea,
@@ -774,7 +784,7 @@ pub(crate) enum Shorthand {
     ColumnRule,
     ContainIntrinsicSize,
 }
-pub(crate) static SHORTHANDS: [Shorthand; 61] = [
+pub(crate) static SHORTHANDS: [Shorthand; 62] = [
     Shorthand::Margin,
     Shorthand::Padding,
     Shorthand::Inset,
@@ -796,6 +806,7 @@ pub(crate) static SHORTHANDS: [Shorthand; 61] = [
     Shorthand::Gap,
     Shorthand::GridTemplate,
     Shorthand::Grid,
+    Shorthand::GridLanes,
     Shorthand::GridRow,
     Shorthand::GridColumn,
     Shorthand::GridArea,
@@ -837,7 +848,7 @@ pub(crate) static SHORTHANDS: [Shorthand; 61] = [
     Shorthand::ColumnRule,
     Shorthand::ContainIntrinsicSize,
 ];
-pub(crate) static SHORTHAND_NAMES: [&str; 61] = [
+pub(crate) static SHORTHAND_NAMES: [&str; 62] = [
     "margin",
     "padding",
     "inset",
@@ -859,6 +870,7 @@ pub(crate) static SHORTHAND_NAMES: [&str; 61] = [
     "gap",
     "grid-template",
     "grid",
+    "grid-lanes",
     "grid-row",
     "grid-column",
     "grid-area",
@@ -902,7 +914,7 @@ pub(crate) static SHORTHAND_NAMES: [&str; 61] = [
 ];
 
 // アトムの番号 → プロパティ。0: なし / 1〜: Prop の番号 + 1 / 0x8000 以上: Shorthand の番号
-pub(crate) static PROP_OF_ATOM: [u16; 1698] = [
+pub(crate) static PROP_OF_ATOM: [u16; 1707] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 32782, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -912,7 +924,7 @@ pub(crate) static PROP_OF_ATOM: [u16; 1698] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32800,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32801,
     0, 168, 0, 0, 0, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -931,7 +943,7 @@ pub(crate) static PROP_OF_ATOM: [u16; 1698] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 34, 35, 38, 39, 41, 42, 40, 37, 36,
     43, 44, 155, 77, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 68, 69, 2, 3, 4, 5, 45, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 67, 25, 32795, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 67, 25, 32796, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -947,16 +959,17 @@ pub(crate) static PROP_OF_ATOM: [u16; 1698] = [
     154, 156, 157, 159, 160, 162, 163, 164, 165, 166, 167, 169, 170, 171, 172, 173, 174, 175, 176, 177,
     178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
     198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217,
-    218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 32768, 32769, 32770, 32772, 32773, 32774,
-    32775, 32776, 32777, 32778, 32779, 32781, 32783, 32784, 32785, 32786, 32787, 32788, 32789, 32790, 32791, 32792, 32793, 32794, 32796, 32797,
-    32798, 32799, 32801, 32802, 32803, 32804, 32805, 32806, 32807, 32808, 32809, 32810, 32811, 32812, 32813, 32814, 32815, 32816, 32817, 32818,
-    32819, 32820, 32821, 32822, 32823, 32824, 32825, 32826, 32827, 32828, 19, 32786, 193, 194, 103, 104, 105, 106, 107, 108,
-    112, 110, 109, 111, 116, 114, 113, 115, 120, 118, 117, 119, 32775, 32773, 32772, 32774, 126, 124, 123, 125,
-    130, 128, 127, 129, 134, 132, 131, 133, 135, 136, 137, 138, 74, 75, 202, 202, 32826, 32826, 195, 195,
-    196, 196, 194, 194, 32827, 32827, 197, 197, 198, 198, 199, 199, 200, 200, 201, 201, 73, 32779, 135, 136,
-    137, 138, 32784, 181, 182, 32785, 183, 184, 185, 186, 187, 188, 189, 192, 77, 143, 145, 146, 32800, 148,
-    149, 150, 151, 152, 153, 154, 155, 157, 90, 97, 32822, 216, 217, 218, 219, 220, 221, 222, 223, 32824,
-    227, 228, 229, 230, 158, 159, 166, 164, 165, 167, 168, 63, 64, 73, 32779, 77, 157, 90, 97, 0,
+    218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 32768, 32769, 32770,
+    32772, 32773, 32774, 32775, 32776, 32777, 32778, 32779, 32781, 32783, 32784, 32785, 32786, 32787, 32788, 32789, 32790, 32791, 32792, 32793,
+    32794, 32795, 32797, 32798, 32799, 32800, 32802, 32803, 32804, 32805, 32806, 32807, 32808, 32809, 32810, 32811, 32812, 32813, 32814, 32815,
+    32816, 32817, 32818, 32819, 32820, 32821, 32822, 32823, 32824, 32825, 32826, 32827, 32828, 32829, 19, 32786, 193, 194, 103, 104,
+    105, 106, 107, 108, 112, 110, 109, 111, 116, 114, 113, 115, 120, 118, 117, 119, 32775, 32773, 32772, 32774,
+    126, 124, 123, 125, 130, 128, 127, 129, 134, 132, 131, 133, 135, 136, 137, 138, 74, 75, 202, 202,
+    32827, 32827, 195, 195, 196, 196, 194, 194, 32828, 32828, 197, 197, 198, 198, 199, 199, 200, 200, 201, 201,
+    73, 32779, 135, 136, 137, 138, 32784, 181, 182, 32785, 183, 184, 185, 186, 187, 188, 189, 192, 77, 143,
+    145, 146, 32801, 148, 149, 150, 151, 152, 153, 154, 155, 157, 90, 97, 32823, 219, 220, 221, 222, 223,
+    224, 225, 226, 32825, 230, 231, 232, 233, 158, 159, 166, 164, 165, 167, 168, 63, 64, 73, 32779, 77,
+    157, 90, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -987,7 +1000,7 @@ pub(crate) static PROP_OF_ATOM: [u16; 1698] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0,
 ];
 
 // 色の名前（辞書順）と RGBA

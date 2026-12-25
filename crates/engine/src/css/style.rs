@@ -318,6 +318,8 @@ keywords!(Display {
     InlineFlex = k::INLINE_FLEX | k::_WEBKIT_INLINE_FLEX | k::_WEBKIT_INLINE_BOX,
     Grid = k::GRID,
     InlineGrid = k::INLINE_GRID,
+    GridLanes = k::GRID_LANES,
+    InlineGridLanes = k::INLINE_GRID_LANES,
     ListItem = k::LIST_ITEM,
     Table = k::TABLE,
     InlineTable = k::INLINE_TABLE,
@@ -336,6 +338,24 @@ impl Display {
     /// 行内の箱（中身が親の行に続く）か
     pub fn is_inline(self) -> bool {
         matches!(self, Display::Inline | Display::Ruby | Display::RubyText)
+    }
+
+    pub fn is_flex(self) -> bool {
+        matches!(self, Display::Flex | Display::InlineFlex)
+    }
+
+    /// 格子の入れ物（grid-lanes を含む）か
+    pub fn is_grid(self) -> bool {
+        matches!(self, Display::Grid | Display::InlineGrid) || self.is_lanes()
+    }
+
+    pub fn is_lanes(self) -> bool {
+        matches!(self, Display::GridLanes | Display::InlineGridLanes)
+    }
+
+    /// 行の中に 1 つの箱として並ぶものか
+    pub fn is_inline_level_box(self) -> bool {
+        matches!(self, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineGridLanes | Display::InlineTable)
     }
 }
 keywords!(Position {
@@ -726,8 +746,8 @@ keywords!(
         Stretch = k::STRETCH,
         Start = k::START,
         End = k::END,
-        FlexStart = k::FLEX_START,
-        FlexEnd = k::FLEX_END,
+        FlexStart = k::FLEX_START | k::FLOW_START,
+        FlexEnd = k::FLEX_END | k::FLOW_END,
         Center = k::CENTER,
         Baseline = k::BASELINE,
         SpaceBetween = k::SPACE_BETWEEN,
@@ -750,6 +770,26 @@ pub enum GridAutoFlow {
 impl GridAutoFlow {
     pub(crate) fn from_u8(v: u8) -> GridAutoFlow {
         [GridAutoFlow::Row, GridAutoFlow::Column, GridAutoFlow::RowDense, GridAutoFlow::ColumnDense][v as usize & 3]
+    }
+}
+
+/// grid-lanes-direction
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LanesDirection {
+    /// 列を並べるか、行を並べるか。normal は None
+    pub rows: Option<bool>,
+    pub fill_reverse: bool,
+    pub track_reverse: bool,
+}
+
+impl LanesDirection {
+    pub(crate) const COLUMN: i32 = 1;
+    pub(crate) const ROW: i32 = 2;
+    pub(crate) const FILL_REVERSE: i32 = 4;
+    pub(crate) const TRACK_REVERSE: i32 = 8;
+
+    pub(crate) fn from_bits(v: i32) -> LanesDirection {
+        LanesDirection { rows: (v & 3 != 0).then_some(v & Self::ROW != 0), fill_reverse: v & Self::FILL_REVERSE != 0, track_reverse: v & Self::TRACK_REVERSE != 0 }
     }
 }
 
@@ -1436,6 +1476,11 @@ pub struct GridStyle {
     pub row_end: GridLine,
     pub column_start: GridLine,
     pub column_end: GridLine,
+    pub lanes: LanesDirection,
+    /// grid-lanes-pack: dense
+    pub lanes_dense: bool,
+    /// fit-tolerance。infinite は None
+    pub tolerance: Len,
 }
 
 impl TextStyle {
@@ -1700,6 +1745,9 @@ impl GridStyle {
             row_end: GridLine::Auto,
             column_start: GridLine::Auto,
             column_end: GridLine::Auto,
+            lanes: LanesDirection::default(),
+            lanes_dense: false,
+            tolerance: Len::Normal,
         }
     }
 }

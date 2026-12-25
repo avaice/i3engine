@@ -19,8 +19,21 @@ pub(crate) fn list_style_type(name: crate::atom::Atom) -> super::style::ListStyl
     ListStyleType::TABLE.iter().find(|e| e.0 == name).map_or(ListStyleType::Decimal, |e| ListStyleType::from_u8(e.1))
 }
 
+// auto-fill と auto-fit は 1 つまでで、ほかのトラックは下限か上限が決まった大きさでなければならない（CSS Grid 2 §7.2.3）
+fn auto_repeat_fits(tracks: &[Track]) -> bool {
+    let auto = |t: &Track| matches!(t, Track::Repeat(RepeatCount::AutoFill | RepeatCount::AutoFit, _));
+    let Some(at) = tracks.iter().position(auto) else { return true };
+    let Track::Repeat(_, n) = tracks[at] else { return true };
+    let (head, tail) = (&tracks[..at], &tracks[at + 1 + n as usize..]);
+    let fixed = |t: &Track| match t {
+        Track::Size(s) => matches!(s.min, Breadth::Length(_)) || matches!(s.max, Breadth::Length(_)),
+        t => !auto(t),
+    };
+    head.iter().chain(tail).all(fixed)
+}
+
 // grid-template-areas の 1 行をマスに分ける。名前のマスは名前、空きマス（. の並び）は ""、書式に合わなければ None
-fn area_cells(row: &str) -> impl Iterator<Item = Option<&str>> {
+pub(super) fn area_cells(row: &str) -> impl Iterator<Item = Option<&str>> {
     let b = row.as_bytes();
     let mut i = 0;
     core::iter::from_fn(move || {
@@ -783,6 +796,9 @@ impl<'a> Cx<'a> {
         }
         let mut out = Vec::new();
         self.tracks_into(lo, hi, true, &mut out)?;
+        if !auto_repeat_fits(&out) {
+            return None;
+        }
         Some(self.arena.tracks.intern(&out))
     }
 

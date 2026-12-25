@@ -81,13 +81,13 @@ impl<'a> Lay<'a> {
         r
     }
 
-    /// 自分の内容の高さ h と、max-width の割合の結果 max_w（どちらも決まらなければ UNSET）を使って測る。キャッシュしない
-    pub(crate) fn intrinsic_known(&mut self, node: NodeId, st: Style<'a>, h: i32, max_w: i32) -> (i32, i32) {
+    /// 自分の内容の高さ h（決まらなければ UNSET）と、auto repeat の数を決める幅 room（fill と同じ）を使って測る。キャッシュしない
+    pub(crate) fn intrinsic_known(&mut self, node: NodeId, st: Style<'a>, h: i32, room: i32) -> (i32, i32) {
         if self.depth >= MAX_DEPTH {
             return (0, 0);
         }
         self.depth += 1;
-        self.fill = if max_w == UNSET { 0 } else { max_w };
+        self.fill = room;
         let r = self.intrinsic_inner(node, st, false, h);
         self.depth -= 1;
         r
@@ -129,9 +129,11 @@ impl<'a> Lay<'a> {
                         (w, w)
                     }
                     Display::Flex | Display::InlineFlex => self.flex_intrinsic(node, st),
-                    Display::Grid | Display::InlineGrid => {
+                    _ if d.is_grid() => {
                         if let Some(v) = self.abs_len(sz.max_width) {
                             self.fill = fix(v);
+                        } else if let Some(v) = self.abs_len(sz.min_width).filter(|_| sz.max_width == Len::None) {
+                            self.fill = -fix(v);
                         }
                         self.grid_intrinsic(node, st)
                     }
@@ -276,7 +278,7 @@ impl<'a> Lay<'a> {
             }
             let (a, b) = self.intrinsic_outer(node, st);
             if floated
-                || d.is_inline() || matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+                || d.is_inline() || d.is_inline_level_box()
             {
                 acc.atom(a, b);
             } else {

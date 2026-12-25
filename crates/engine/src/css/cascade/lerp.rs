@@ -119,6 +119,7 @@ pub(super) fn lerp(p: Prop, w: &mut Work, a: &Work, b: &Work, t: f64, ar: &mut A
         ColumnGap => put!(flex.column_gap, positive_len),
         GridTemplateColumns => put!(grid.template_columns, tracks),
         GridTemplateRows => put!(grid.template_rows, tracks),
+        FitTolerance => put!(grid.tolerance, positive_len),
         _ => false,
     }
 }

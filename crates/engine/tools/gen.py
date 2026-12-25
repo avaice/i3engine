@@ -168,6 +168,7 @@ align-content justify-items justify-self order row-gap column-gap
 column-count column-width column-rule-width column-rule-style column-rule-color column-span column-fill break-inside scrollbar-color scrollbar-gutter overflow-clip-margin
 grid-template-columns grid-template-rows grid-template-areas grid-auto-columns grid-auto-rows
 grid-auto-flow grid-row-start grid-row-end grid-column-start grid-column-end
+grid-lanes-direction grid-lanes-pack fit-tolerance
 animation-name animation-duration animation-timing-function animation-delay animation-iteration-count animation-direction
 animation-fill-mode animation-play-state animation-timeline animation-range-start animation-range-end
 transition-property transition-duration transition-timing-function transition-delay transition-behavior
@@ -175,7 +176,7 @@ transition-property transition-duration transition-timing-function transition-de
 
 SHORTHANDS = """
 margin padding inset border border-top border-right border-bottom border-left border-width
-border-style border-color border-radius background background-position font font-variant flex flex-flow gap grid-template grid
+border-style border-color border-radius background background-position font font-variant flex flex-flow gap grid-template grid grid-lanes
 grid-row grid-column grid-area place-content place-items place-self overflow text-decoration
 list-style border-spacing all mask white-space text-wrap font-synthesis line-clamp -webkit-line-clamp
 margin-inline margin-block padding-inline padding-block inset-inline inset-block

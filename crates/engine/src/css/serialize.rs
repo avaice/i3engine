@@ -500,7 +500,15 @@ impl Styles {
         let Style { text: t, boxs: x, size: s, border: b, flex: f, grid: g, motion: m, zoom: _ } = st;
         let flow = Flow { axes: t.writing_mode.axes(), rtl: t.direction == Direction::Rtl };
         let code = if !flow.plain() && sided(name) { flow.physical(code - 1).map_or(code, |p| p + 1) } else { code };
-        let align = |a: Align, bit: u8| if f.safe & bit != 0 { format!("safe {}", a.name()) } else if f.loose & bit != 0 { format!("unsafe {}", a.name()) } else if f.last & bit != 0 { format!("last {}", a.name()) } else { a.name().into() };
+        let align = |a: Align, bit: u8| {
+            // flex-start と flex-end は、計算すると flow-start と flow-end になる
+            let name = match a {
+                Align::FlexStart => "flow-start",
+                Align::FlexEnd => "flow-end",
+                _ => a.name(),
+            };
+            if f.safe & bit != 0 { format!("safe {name}") } else if f.loose & bit != 0 { format!("unsafe {name}") } else if f.last & bit != 0 { format!("last {name}") } else { name.into() }
+        };
         let gap = |l: Len| self.len_text(l);
         let side = |first: Prop| (code - 1 - first as u16) as usize;
         fn kw<K: Keyword>(k: K) -> String {
@@ -907,6 +915,22 @@ impl Styles {
                 GridAutoFlow::ColumnDense => "column dense",
             }
             .into(),
+            P::GridLanesDirection => {
+                let mut out = String::from(match g.lanes.rows {
+                    None => "normal",
+                    Some(true) => "row",
+                    Some(false) => "column",
+                });
+                if g.lanes.fill_reverse {
+                    out.push_str(" fill-reverse");
+                }
+                if g.lanes.track_reverse {
+                    out.push_str(" track-reverse");
+                }
+                out
+            }
+            P::GridLanesPack => if g.lanes_dense { "dense" } else { "normal" }.into(),
+            P::FitTolerance => if g.tolerance == Len::None { "infinite".into() } else { self.len_text(g.tolerance) },
             P::GridRowStart => self.line_text(g.row_start),
             P::GridRowEnd => self.line_text(g.row_end),
             P::GridColumnStart => self.line_text(g.column_start),

@@ -2112,3 +2112,78 @@ fn canvas_backgrounds_reach_the_sides_of_the_page() {
     assert_eq!(covered(""), Some((0, 900)));
     assert_eq!(covered("body { writing-mode: vertical-rl }"), Some((-100, 800)));
 }
+
+#[test]
+fn grid_lanes_stacks_each_item_in_the_shortest_column() {
+    // a は 30px、b は 10px。c は低い方の列の、間隔を空けた下に積む
+    let dl = lay(
+        "<div id=g><div id=a></div><div id=b></div><div id=c></div></div>",
+        "#g { display: grid-lanes; grid-template-columns: 100px 100px; gap: 5px; fit-tolerance: 0 }
+         #a { height: 30px; background: red } #b { height: 10px; background: green } #c { height: 20px; background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 100, 30));
+    assert_eq!(rect(&dl, GREEN), r(105, 0, 100, 10));
+    assert_eq!(rect(&dl, BLUE), r(105, 15, 100, 20));
+}
+
+#[test]
+fn grid_lanes_treats_nearly_equal_columns_as_equal() {
+    // 差が fit-tolerance までなら、順番どおりの列に置く
+    let at = |tolerance: &str| {
+        let css = format!(
+            "#g {{ display: grid-lanes; grid-template-columns: 100px 100px; fit-tolerance: {tolerance} }}
+             #a {{ height: 30px }} #b {{ height: 20px }} #c {{ height: 20px; background: blue }}"
+        );
+        rect(&lay("<div id=g><div id=a></div><div id=b></div><div id=c></div></div>", &css), BLUE)
+    };
+    assert_eq!(at("5px"), r(100, 20, 100, 20));
+    assert_eq!(at("10px"), r(0, 30, 100, 20));
+    assert_eq!(at("infinite"), r(0, 30, 100, 20));
+}
+
+#[test]
+fn grid_lanes_fills_from_the_end_when_reversed() {
+    let dl = lay(
+        "<div id=g><div id=a></div><div id=b></div></div>",
+        "#g { display: grid-lanes; grid-lanes-direction: column fill-reverse track-reverse; grid-template-columns: 50px 50px; height: 100px; width: 100px }
+         #a { height: 30px; background: red } #b { height: 10px; background: green }",
+    );
+    assert_eq!(rect(&dl, RED), r(50, 70, 50, 30));
+    assert_eq!(rect(&dl, GREEN), r(0, 90, 50, 10));
+}
+
+#[test]
+fn grid_lanes_packs_later_items_into_holes() {
+    // 2 列をまたぐ b の上に空いた所へ、c が入る
+    let at = |pack: &str| {
+        let css = format!(
+            "#g {{ display: grid-lanes; grid-template-columns: 50px 50px; fit-tolerance: 0; grid-lanes-pack: {pack} }}
+             #a {{ height: 30px }} #b {{ grid-column: span 2; height: 10px }} #c {{ height: 20px; background: blue }}"
+        );
+        rect(&lay("<div id=g><div id=a></div><div id=b></div><div id=c></div></div>", &css), BLUE)
+    };
+    assert_eq!(at("normal"), r(0, 40, 50, 20));
+    assert_eq!(at("dense"), r(50, 0, 50, 20));
+}
+
+#[test]
+fn grid_lanes_rows_shrink_to_what_they_stack() {
+    let dl = lay(
+        "<span id=g><span id=a></span><span id=b></span><span id=c></span></span>",
+        "#g { display: inline-grid-lanes; grid-template-rows: 20px 20px; fit-tolerance: 0; background: red } #g span { height: 20px }
+         #a { width: 40px } #b { width: 10px } #c { width: 15px; background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 40, 40));
+    assert_eq!(rect(&dl, BLUE), r(10, 20, 15, 20));
+}
+
+#[test]
+fn grid_column_grows_to_the_ratio_of_a_fixed_row() {
+    // 行の高さが先に決まるので、縦横比から幅が決まる
+    let dl = lay(
+        "<span id=g><span id=a></span><span id=b></span></span>",
+        "#g { display: inline-grid; grid-template: 80px / auto 10px } #a { aspect-ratio: 1; background: red } #b { background: blue }",
+    );
+    assert_eq!(rect(&dl, RED), r(0, 0, 80, 80));
+    assert_eq!(rect(&dl, BLUE), r(80, 0, 10, 80));
+}

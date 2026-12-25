@@ -158,7 +158,8 @@ impl Resolver<'_> {
             at = at.and_then(|a| self.doc.flat_parent(a));
         }
         matches!(st.boxs.position, Position::Static | Position::Relative | Position::Sticky)
-            && at.and_then(|a| self.styles.used(a)).is_some_and(|p| matches!(p.boxs.display, Display::Grid | Display::InlineGrid))
+            && !crate::Lay::independent(st)
+            && at.and_then(|a| self.styles.used(a)).is_some_and(|p| p.boxs.display.is_grid())
     }
 
     /// 並べた格子のトラック。線の名前も付ける
@@ -166,7 +167,20 @@ impl Resolver<'_> {
         let list = self.styles.tracks(id);
         let sub = list.first() == Some(&Track::Subgrid);
         let mut names: Vec<Vec<&str>> = alloc::vec![Vec::new(); sizes.len() + 1];
-        let count = |list: &[Track]| list.iter().filter(|t| matches!(t, Track::Size(_))).count();
+        // 展開したあとの、トラックか（subgrid なら）線の数
+        let count = |list: &[Track]| {
+            let (mut sum, mut times, mut left) = (0, 1, 0);
+            for t in list {
+                match *t {
+                    Track::Repeat(RepeatCount::Count(n), len) => (times, left) = (n as usize, len + 1),
+                    Track::Size(_) if !sub => sum += if left > 0 { times } else { 1 },
+                    Track::Line if sub => sum += if left > 0 { times } else { 1 },
+                    _ => {}
+                }
+                left = left.saturating_sub(1);
+            }
+            sum
+        };
         let mut line = 0;
         let mut i = 0;
         while i < list.len() {
@@ -176,7 +190,7 @@ impl Resolver<'_> {
                     let rest = count(&list[..i]) + count(&list[i + 1 + body.len()..]);
                     let times = match n {
                         RepeatCount::Count(n) => n as usize,
-                        _ => sizes.len().saturating_sub(rest) / count(body).max(1),
+                        _ => (sizes.len() + usize::from(sub)).saturating_sub(rest) / count(body).max(1),
                     };
                     i += body.len();
                     (times, body)
@@ -231,7 +245,7 @@ impl Resolver<'_> {
                     _ => px(v),
                 }
             }
-            "grid-template-columns" | "grid-template-rows" if matches!(st.boxs.display, Display::Grid | Display::InlineGrid) => {
+            "grid-template-columns" | "grid-template-rows" if st.boxs.display.is_grid() => {
                 let (axis, id) = if name.ends_with('s') && name.contains("col") { (0, st.grid.template_columns) } else { (1, st.grid.template_rows) };
                 // 親が grid でなければ、subgrid は none になる（CSS Grid 2 §9）
                 if self.styles.tracks(id).first() == Some(&Track::Subgrid) && !self.in_grid(node, st) {

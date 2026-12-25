@@ -389,7 +389,7 @@ impl<'a> Lay<'a> {
 
     // grid の行の高さが決まる前は、子の割合の大きさも決まらない（CSS Grid 2 §12.1）
     fn in_grid(&self, node: NodeId) -> bool {
-        self.doc.flat_parent(node).and_then(|p| self.styles.get(p)).is_some_and(|s| matches!(s.boxs.display, Display::Grid | Display::InlineGrid))
+        self.doc.flat_parent(node).and_then(|p| self.styles.get(p)).is_some_and(|s| s.boxs.display.is_grid())
     }
 
     // 直交する箱の、行の長さの上限。包含ブロックか、外のスクロールする箱の max-height があれば、それを超えない（CSS Writing Modes 4 §7.3.1）

@@ -301,6 +301,7 @@ pub(crate) fn longhands(sh: Shorthand, out: &mut Vec<Prop>) {
         Shorthand::Grid => {
             &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas, GridAutoRows, GridAutoColumns, GridAutoFlow]
         }
+        Shorthand::GridLanes => &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas, GridLanesDirection],
         Shorthand::GridRow => &[GridRowStart, GridRowEnd],
         Shorthand::GridColumn => &[GridColumnStart, GridColumnEnd],
         Shorthand::GridArea => &[GridRowStart, GridColumnStart, GridRowEnd, GridColumnEnd],
@@ -835,6 +836,8 @@ impl<'a, N: Names> DeclParser<'a, N> {
                     (k::INLINE, k::FLEX) | (k::FLEX, k::INLINE) => st::Display::InlineFlex,
                     (k::BLOCK, k::GRID) | (k::GRID, k::BLOCK) => st::Display::Grid,
                     (k::INLINE, k::GRID) | (k::GRID, k::INLINE) => st::Display::InlineGrid,
+                    (k::BLOCK, k::GRID_LANES) | (k::GRID_LANES, k::BLOCK) => st::Display::GridLanes,
+                    (k::INLINE, k::GRID_LANES) | (k::GRID_LANES, k::INLINE) => st::Display::InlineGridLanes,
                     (k::BLOCK, k::TABLE) | (k::TABLE, k::BLOCK) => st::Display::Table,
                     (k::INLINE, k::TABLE) | (k::TABLE, k::INLINE) => st::Display::InlineTable,
                     (k::INLINE, k::RUBY) | (k::RUBY, k::INLINE) => st::Display::Ruby,
@@ -1130,6 +1133,14 @@ impl<'a, N: Names> DeclParser<'a, N> {
                 }
                 (p.1 > 0).then_some(Val::kw(column as i32 + 2 * dense as i32))
             }
+            GridLanesDirection => self.lanes_direction(lo, hi).map(Val::kw),
+            GridLanesPack => match self.ident(lo, hi)? {
+                k::NORMAL => Some(Val::kw(0)),
+                k::DENSE => Some(Val::kw(1)),
+                _ => None,
+            },
+            FitTolerance if self.ident(lo, hi) == Some(k::INFINITE) => Some(Val::kw(L_NONE)),
+            FitTolerance => self.length(lo, hi, NORMAL | PCT),
             GridRowStart | GridRowEnd | GridColumnStart | GridColumnEnd => {
                 let ok = self.cx().grid_line(lo, hi).is_some();
                 self.raw(ok, lo, hi)
@@ -2263,6 +2274,93 @@ impl<'a, N: Names> DeclParser<'a, N> {
         true
     }
 
+    // normal | [row | column] [fill-reverse || track-reverse]?
+    fn lanes_direction(&self, lo: usize, hi: usize) -> Option<i32> {
+        use st::LanesDirection as D;
+        let p = self.parts(lo, hi)?;
+        let (first, rest) = p.0[..p.1].split_first()?;
+        let mut bits = match self.ident(first.0, first.1)? {
+            k::NORMAL if rest.is_empty() => return Some(0),
+            k::ROW => D::ROW,
+            k::COLUMN => D::COLUMN,
+            _ => return None,
+        };
+        for &(a, b) in rest {
+            let bit = match self.ident(a, b)? {
+                k::FILL_REVERSE => D::FILL_REVERSE,
+                k::TRACK_REVERSE => D::TRACK_REVERSE,
+                _ => return None,
+            };
+            if bits & bit != 0 {
+                return None;
+            }
+            bits |= bit;
+        }
+        Some(bits)
+    }
+
+    // grid-lanes: none | [領域 || トラック || 向き]。向きがなければ column
+    fn grid_lanes(&mut self, lo: usize, hi: usize) -> bool {
+        let toks = &self.tk.toks;
+        // 同じ種類の続く範囲に分ける（0 領域、1 トラック、2 向き）
+        let mut parts = [None::<(usize, usize)>; 3];
+        let mut last = usize::MAX;
+        let mut i = skip_ws(toks, lo, hi);
+        while i < hi {
+            let end = next(toks, i, hi);
+            let kind = match toks[i].kind {
+                Tk::String => 0,
+                Tk::Ident if matches!(self.atom(i), k::NORMAL | k::ROW | k::COLUMN | k::FILL_REVERSE | k::TRACK_REVERSE) => 2,
+                _ => 1,
+            };
+            match &mut parts[kind] {
+                Some(p) if last == kind && kind != 0 => p.1 = end,
+                Some(_) => return false,
+                p => *p = Some((i, end)),
+            }
+            last = kind;
+            i = skip_ws(toks, end, hi);
+        }
+        let [areas, tracks, direction] = parts;
+        let direction = match direction {
+            Some((a, b)) => match self.lanes_direction(a, b) {
+                Some(v) => v,
+                None => return false,
+            },
+            None => st::LanesDirection::COLUMN,
+        };
+        let rows = direction & st::LanesDirection::ROW != 0;
+        let none = self.raw_str("none");
+        let tracks = match tracks {
+            Some((a, b)) => match self.longhand(Prop::GridTemplateRows, a, b) {
+                Some(v) => v,
+                None => return false,
+            },
+            None => none,
+        };
+        let areas = match areas {
+            // 行を並べるなら、領域は 1 つずつ別の行になる
+            Some((a, b)) if rows => {
+                if self.longhand(Prop::GridTemplateAreas, a, b).is_none() {
+                    return false;
+                }
+                let text = self.tk.text(self.src, &toks[a]);
+                let split: Vec<String> = super::complex::area_cells(text).flatten().map(|c| alloc::format!("\"{}\"", if c.is_empty() { "." } else { c })).collect();
+                self.raw_str(&split.join(" "))
+            }
+            Some((a, b)) => match self.longhand(Prop::GridTemplateAreas, a, b) {
+                Some(v) => v,
+                None => return false,
+            },
+            None => none,
+        };
+        self.push(Prop::GridTemplateRows, if rows { tracks } else { none });
+        self.push(Prop::GridTemplateColumns, if rows { none } else { tracks });
+        self.push(Prop::GridTemplateAreas, areas);
+        self.push(Prop::GridLanesDirection, Val::kw(direction));
+        parts.iter().any(Option::is_some)
+    }
+
     // max-lines: 行数と auto（順不同、どちらも 1 回まで）
     fn max_lines(&mut self, lo: usize, hi: usize) -> Option<Val> {
         let p = self.parts(lo, hi)?;
@@ -2438,6 +2536,7 @@ impl<'a, N: Names> DeclParser<'a, N> {
             }
             Shorthand::GridTemplate => self.grid_template(lo, hi),
             Shorthand::Grid => self.grid(lo, hi),
+            Shorthand::GridLanes => self.grid_lanes(lo, hi),
             Shorthand::GridRow => self.grid_lines(&[GridRowStart, GridRowEnd], lo, hi),
             Shorthand::GridColumn => self.grid_lines(&[GridColumnStart, GridColumnEnd], lo, hi),
             Shorthand::GridArea => self.grid_lines(&[GridRowStart, GridColumnStart, GridRowEnd, GridColumnEnd], lo, hi),

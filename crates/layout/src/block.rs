@@ -85,7 +85,7 @@ impl<'a> Lay<'a> {
         // flex / grid の子は position: static でも z-index が効き、inline-block と同じく原子的に描く
         let item = || {
             let p = self.doc.flat_parent(node).and_then(|p| self.styles.get(p));
-            p.is_some_and(|p| matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid))
+            p.is_some_and(|p| p.boxs.display.is_flex() || p.boxs.display.is_grid())
         };
         // 変換した箱も積み重ね文脈を作る
         let fade = b.opacity < engine::css::ONE || Self::holds_fixed(st) || self.faced(node, st) || b.isolation == engine::css::Isolation::Isolate || b.mix_blend_mode != engine::css::Blend::Normal || st.border.clip_path != 0 || st.border.mask_image != 0;
@@ -152,7 +152,7 @@ impl<'a> Lay<'a> {
         let mut n = self.doc.flat_parent(node);
         while let Some(a) = n {
             let Some(st) = self.styles.get(a) else { return UNSET };
-            if matches!(st.boxs.display, Display::TableCell | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
+            if st.boxs.display == Display::TableCell || st.boxs.display.is_flex() || st.boxs.display.is_grid() {
                 return UNSET;
             }
             if let Some(h) = self.abs_len(st.size.height) {
@@ -171,7 +171,7 @@ impl<'a> Lay<'a> {
     }
 
     // 高さの指定を、中身の高さにして返す。割合は、包含ブロックの高さ（cb_h）が決まっているときだけ
-    fn height_of(&self, l: Len, cb_h: i32, vx: i32, border_box: bool, mv: i32) -> Option<i32> {
+    pub(crate) fn height_of(&self, l: Len, cb_h: i32, vx: i32, border_box: bool, mv: i32) -> Option<i32> {
         let v = match l {
             // stretch: 包含ブロックの高さが決まっていれば、余白を除いていっぱい
             Len::Stretch if cb_h != UNSET => return Some((cb_h - mv - vx).max(0)),
@@ -264,7 +264,7 @@ impl<'a> Lay<'a> {
             return false;
         }
         self.container(node).is_some_and(|p| {
-            crate::turn::rtl(&p.text) && !matches!(p.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+            crate::turn::rtl(&p.text) && !(p.boxs.display.is_flex() || p.boxs.display.is_grid())
         })
     }
 
@@ -278,6 +278,12 @@ impl<'a> Lay<'a> {
         }
         let size = b.contained() & CONTAIN_SIZE != 0 || b.container_type & CONTAINER_SIZE == CONTAINER_SIZE;
         (size || b.contained() & CONTAIN_INLINE_SIZE != 0 || b.container_type & CONTAINER_INLINE != 0, size)
+    }
+
+    /// 親の grid から切り離された箱か（subgrid にならない。CSS Grid 2 §9）
+    pub(crate) fn independent(st: Style<'_>) -> bool {
+        use engine::css::{CONTAIN_LAYOUT, CONTAIN_PAINT, CONTAINER_SIZE};
+        st.boxs.contained() & (CONTAIN_LAYOUT | CONTAIN_PAINT) != 0 || st.boxs.container_type & CONTAINER_SIZE != 0
     }
 
     /// contain-intrinsic-width / height（size containment のとき、中身の代わりになる大きさ）
@@ -309,7 +315,7 @@ impl<'a> Lay<'a> {
         let flowlike = !repl
             && !matches!(
                 disp,
-                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::Table | Display::InlineTable
+                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable
             );
         opt.bfc
             || (!repl && Self::is_multicol(st))
@@ -525,9 +531,13 @@ impl<'a> Lay<'a> {
             } else if opt.wmode == WMode::Shrink || keyword || is_table {
                 let pct = |l: Len| matches!(l, Len::Percent(_) | Len::Calc(_) | Len::Stretch);
                 let tall = if pct(sz.height) || opt.force_h != UNSET { definite.unwrap_or(UNSET) } else { UNSET };
-                let grid = matches!(disp, Display::Grid | Display::InlineGrid);
-                let most = if grid && pct(sz.max_width) { self.limit_w(node, st, sz.max_width, base, hx, border_box, avail).unwrap_or(UNSET) } else { UNSET };
-                let (mn, mx) = if tall == UNSET && most == UNSET { self.intrinsic(node, st) } else { self.intrinsic_known(node, st, tall, most) };
+                let grid = disp.is_grid();
+                let room = match (pct(sz.max_width), pct(sz.min_width)) {
+                    (true, _) if grid => self.limit_w(node, st, sz.max_width, base, hx, border_box, avail).unwrap_or(0),
+                    (_, true) if grid && sz.max_width == Len::None => -self.limit_w(node, st, sz.min_width, base, hx, border_box, avail).unwrap_or(0),
+                    _ => 0,
+                };
+                let (mn, mx) = if tall == UNSET && room == 0 { self.intrinsic(node, st) } else { self.intrinsic_known(node, st, tall, room) };
                 // 測った幅の余白に、割合の分は入っていない
                 let own = [1, 3].iter().map(|&i| self.len(sz.padding[i], UNSET).unwrap_or(0).max(0) + bw[i]).sum::<i32>();
                 let (mn, mx) = (mn - own, mx - own);
@@ -695,7 +705,7 @@ impl<'a> Lay<'a> {
         // 文字の飾りは、流れの中のブロックへだけ伝わる
         let apart = st.boxs.float != Float::None
             || matches!(st.boxs.position, Position::Absolute | Position::Fixed)
-            || matches!(disp, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
+            || disp.is_inline_level_box();
         if apart {
             self.cur_deco = NO_DECO;
         }
@@ -839,7 +849,7 @@ impl<'a> Lay<'a> {
             let height = if g.spec_h != UNSET { Some(g.spec_h) } else if sized { Some(self.intrinsic_len(st, 1)) } else { None };
             self.flex_ratio_h = g.ratio_h;
             (r.h, r.baseline) = self.flex(node, st, cx0, cy0, g.cw, height, g.min_h, g.max_h);
-        } else if matches!(disp, Display::Grid | Display::InlineGrid) {
+        } else if disp.is_grid() {
             let height = if g.spec_h != UNSET { Some(g.spec_h.max(g.min_h)) } else if sized { Some(self.intrinsic_len(st, 1).max(g.min_h)) } else { None };
             r.h = self.grid(node, st, cx0, cy0, g.cw, height, g.min_h);
         } else if Self::is_multicol(st) {
@@ -1060,7 +1070,7 @@ impl<'a> Lay<'a> {
                 let x1 = if x1 <= px_of(r + 32) { px_of(r + pad[1]) } else { x1 + px_of(pad[1]) };
                 over = crate::incr::around(over, [x0, i32::MAX, x1, i32::MIN]);
             }
-            if matches!(st.boxs.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
+            if st.boxs.display.is_flex() || st.boxs.display.is_grid() {
                 let y1 = i.flow_bottom(from.r as usize).max(i.over()[3]);
                 let y1 = if y1 <= px_of(b + 32) { px_of(b + pad[2]) } else { y1.saturating_add(px_of(pad[2])) };
                 over = crate::incr::around(over, [i32::MAX, i32::MAX, i32::MIN, y1]);
