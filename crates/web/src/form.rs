@@ -1217,8 +1217,8 @@ pub(crate) fn fire_simple(vm: &mut Vm, n: NodeId, ty: &str) -> R<bool> {
     r
 }
 
-/// click の後（キャンセルされなかった）: input / change、送信、リセット、ラベル
-pub(crate) fn activate(vm: &mut Vm, el: NodeId, target: Target, toggled: Option<(bool, Option<NodeId>)>) -> R<()> {
+/// click の後（キャンセルされなかった）: input / change、送信、リセット、ラベル。trusted は、利用者の操作による click か
+pub(crate) fn activate(vm: &mut Vm, el: NodeId, target: Target, toggled: Option<(bool, Option<NodeId>)>, trusted: bool) -> R<()> {
     if let Some((old, _)) = toggled {
         if checked_of(vm, el) != old && crate::shadow::is_connected(&page(vm).doc, el) {
             fire_simple(vm, el, "input")?;
@@ -1241,7 +1241,7 @@ pub(crate) fn activate(vm: &mut Vm, el: NodeId, target: Target, toggled: Option<
         crate::dialog::call(vm, crate::dialog::Call::Activated, el, Some(target));
     } else if is(vm, el, names::LABEL) {
         if let Some(c) = label_control(vm, el) {
-            crate::reflect::click_node(vm, c, true)?;
+            crate::reflect::click_node(vm, c, trusted)?;
         }
     } else if is(vm, el, names::SUMMARY) && crate::reflect::is_details_summary(vm, el) {
         let details = page(vm).doc.parent(el).unwrap_or(el);

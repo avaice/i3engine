@@ -28,7 +28,7 @@ impl web::Embedder for Host {
     }
 }
 
-const PAGE: &str = "<body><a id=a href=/a target=_blank>a</a><a id=b href=/b target=x rel='nofollow NoReferrer'>b</a><a id=c href=mailto:a@b target=_blank>c</a>";
+const PAGE: &str = "<body><a id=a href=/a target=_blank>a</a><a id=b href=/b target=x rel='nofollow NoReferrer'>b</a><a id=c href=mailto:a@b target=_blank>c</a><label id=l for=o>l</label><a href=/o target=_blank><output id=o>o</output></a>";
 
 // 利用者が要素 a を clicks 回押すたびに、code を動かす（0 なら、操作なしで 1 回動かす）
 fn run(windows: bool, sandbox: Option<&str>, clicks: usize, code: &str) -> String {
@@ -48,6 +48,20 @@ fn run(windows: bool, sandbox: Option<&str>, clicks: usize, code: &str) -> Strin
     } else {
         web::Page::run_script(&mut vm, code, "t");
     }
+    web::Page::run_timers(&mut vm);
+    out.borrow().join("\n")
+}
+
+// 利用者が要素 id を押して離したあと、code を動かす
+fn press(id: &str, code: &str) -> String {
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let mut page = web::Page::new(&mut vm, engine::parse(PAGE.as_bytes()), Box::new(Host { out: out.clone(), windows: true }));
+    web::Page::set_url(&mut vm, "https://example.com/");
+    let node = page.doc.element_by_id(page.doc.root(), id).unwrap();
+    web::input::pointer_down(&mut vm, node, 1.0, 1.0, 0, 1, &Mods::default());
+    web::input::pointer_up(&mut vm, node, 1.0, 1.0, 0, 1, &Mods::default());
+    web::Page::run_script(&mut vm, code, "t");
     web::Page::run_timers(&mut vm);
     out.borrow().join("\n")
 }
@@ -79,8 +93,15 @@ fn popups() {
         (1, "a.click(); a.click()", "window https://example.com/a true"),
         (1, "b.click()", "window https://example.com/b false"),
         (0, "c.click()", "here mailto:a@b"),
+        // ラベルを通しても同じ
+        (0, "l.click()", ""),
+        (1, "l.click(); l.click()", "window https://example.com/o true"),
     ] {
         assert_eq!(run(true, None, clicks, code), want, "{code}");
+    }
+    // 利用者がリンクかラベルを押したら、その操作でほかのウィンドウは開けない
+    for (id, want) in [("a", "window https://example.com/a true\nnull"), ("l", "window https://example.com/o true\nnull")] {
+        assert_eq!(press(id, "setTimeout(() => console.log(open('/x')))"), want, "{id}");
     }
     // 開けないアプリ
     assert_eq!(run(false, None, 1, "console.log(open('/x')); a.click()"), "null\nhere https://example.com/a");

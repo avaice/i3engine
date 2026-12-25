@@ -112,9 +112,9 @@ fn may_open(vm: &Vm) -> bool {
     !sandbox.blocks(Sandbox::POPUPS) && !sandbox.blocks(Sandbox::ESCAPE)
 }
 
-/// リンクの行き先を新しいウィンドウで開く。利用者の操作でなければ開かない
+/// リンクの行き先を新しいウィンドウで開く。利用者の操作でなければ開かない。開いたら、その操作でほかのウィンドウは開けない
 pub(crate) fn follow(vm: &mut Vm, url: &str, referrer: bool, trusted: bool) {
-    if may_open(vm) && (trusted || crate::input::consume(vm)) {
+    if may_open(vm) && (crate::input::consume(vm) || trusted) {
         page(vm).embedder.open_window(url, referrer);
     }
 }
