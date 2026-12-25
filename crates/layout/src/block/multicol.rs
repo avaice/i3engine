@@ -642,10 +642,13 @@ fn pack(units: &[Unit], info: &[(u32, u32)], solids: &[(i32, i32)], h: i32, cap:
                 return starts.len();
             }
             let c = (next + 1..=j).rev().find(|&c| c == k || ok(c)).unwrap_or(j);
-            // 空いた所を分ける位置が回り込みの行などに掛かるなら、その上で分ける
+            // 空いた所を分ける位置が、重なりながら続く回り込みの行に掛かるなら、その上で分ける
             let over = solids.partition_point(|s| s.0 < limit).checked_sub(1).map(|i| solids[i]);
             match over {
-                Some((from, to)) if to > limit && from > top && room > limit && units.get(c).is_none_or(|u| u.top > limit) => limit = from,
+                Some((from, to)) if to > limit && room > limit && units.get(c).is_none_or(|u| u.top > limit) => {
+                    // 段の先頭から続いているなら、段に収まらなくても、終わりまで置く
+                    limit = if from > top { from } else { to };
+                }
                 _ => break c,
             }
         };

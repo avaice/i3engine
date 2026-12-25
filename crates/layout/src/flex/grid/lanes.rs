@@ -1,4 +1,6 @@
 //! grid-lanes（CSS Grid 3）。片方の軸だけにトラックがあり、もう片方の軸には箱を詰めて積む
+use alloc::collections::VecDeque;
+
 use super::*;
 
 const MAX_LANES: usize = 1000;
@@ -26,34 +28,67 @@ pub(super) fn flow_side(a: Align, rev: bool) -> Align {
     }
 }
 
-// start から span 個が、どれもつぶれていないか
-fn open(bands: &[Band], start: usize, span: usize) -> bool {
-    bands[start..start + span].iter().all(|b| !b.collapsed)
-}
-
-/// sizes[at..] の寄与を、置きうるすべての所へ広げる
-pub(super) fn everywhere(sizes: &mut Vec<SzItem>, at: usize, bands: &[Band]) {
-    let items = sizes.split_off(at);
-    for it in items {
-        let starts = 0..=bands.len().saturating_sub(it.span);
-        let any = starts.clone().any(|s| open(bands, s, it.span));
-        sizes.extend(starts.filter(|&s| !any || open(bands, s, it.span)).map(|start| SzItem { start, free: true, ..it }));
-    }
-    if sizes.len() > 4096 {
-        merge(sizes);
+/// 置く場所の決まらない子の寄与にする。count はトラックの数
+pub(super) fn everywhere(sizes: &mut [SzItem], count: usize) {
+    for it in sizes {
+        (it.start, it.room) = (0, count);
     }
 }
 
 /// 同じ範囲をまたぐ寄与を、大きい方にまとめる
 pub(super) fn merge(sizes: &mut Vec<SzItem>) {
-    sizes.sort_unstable_by_key(|s| (s.start, s.span, s.free));
+    sizes.sort_unstable_by_key(|s| (s.start, s.span, s.room));
     sizes.dedup_by(|b, a| {
-        let same = (a.start, a.span, a.free) == (b.start, b.span, b.free);
+        let same = (a.start, a.span, a.room) == (b.start, b.span, b.room);
         if same {
-            *a = SzItem { min: a.min.max(b.min), smin: a.smin.max(b.smin), minc: a.minc.max(b.minc), maxc: a.maxc.max(b.maxc), ..*a };
+            *a = a.max(b);
         }
         same
     });
+}
+
+// つぶれていないトラックだけをまたぐ始まりを選ぶ。none[i] は、i 番目より前のつぶれたトラックの数
+struct Open(Vec<usize>);
+
+impl Open {
+    fn new(collapsed: impl Iterator<Item = bool>) -> Open {
+        let mut n = 0;
+        Open(core::iter::once(0).chain(collapsed.map(|c| {
+            n += usize::from(c);
+            n
+        })).collect())
+    }
+
+    // start から room 個の中で、span 個をまたげる始まり。どれもつぶれたトラックに掛かるなら、全部
+    fn starts(&self, start: usize, room: usize, span: usize) -> Vec<usize> {
+        let all = start..start + (room + 1).saturating_sub(span);
+        let open: Vec<usize> = all.clone().filter(|&s| self.0[s + span] == self.0[s]).collect();
+        if open.is_empty() { all.collect() } else { open }
+    }
+}
+
+// 置きうる所へ広げるときの、またぐトラックの延べ数の上限の目安。超えるなら、置く所を間引く
+const MAX_SPREAD: usize = 1 << 21;
+
+/// 置く場所の決まらない寄与を、置きうるすべての所に置いたものにする
+pub(super) fn spread_out(items: &[SzItem], bands: &[Band]) -> Vec<SzItem> {
+    if items.iter().all(|it| it.room == 0) {
+        return items.to_vec();
+    }
+    let cost = items.iter().filter(|it| it.room > 0).fold(0usize, |sum, it| sum.saturating_add((it.room + 1).saturating_sub(it.span) * (it.span + 8)));
+    let step = cost / MAX_SPREAD + 1;
+    let open = Open::new(bands.iter().map(|b| b.collapsed));
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        if it.room == 0 {
+            out.push(*it);
+            continue;
+        }
+        let starts = open.starts(it.start, it.room, it.span);
+        let last = starts.len().saturating_sub(1);
+        out.extend(starts.iter().enumerate().filter(|&(i, _)| i % step == 0 || i == last).map(|(_, &start)| SzItem { start, room: 0, ..*it }));
+    }
+    out
 }
 
 // 箱を積んだ所。位置は積む向きに測る
@@ -76,7 +111,7 @@ impl Spot {
 struct Pile {
     // 空いている範囲（始まり, 終わり）。最後は末尾で、終わりがない
     free: Vec<Vec<(i32, i32)>>,
-    collapsed: Vec<bool>,
+    open: Open,
     // トラックの端。dense で同じ広さの所を探すのに使う
     edges: Vec<(i32, i32)>,
     // 次に置く線。track-reverse では終わりから数える
@@ -87,13 +122,18 @@ struct Pile {
     dense: bool,
     reverse: bool,
     spots: Vec<Spot>,
+    // 途中の空きを探すのに調べてよい、残りの回数
+    looks: usize,
 }
+
+// 途中の空きを探すのに調べる回数の上限。使いきったら、残りの箱は末尾に積む
+const MAX_LOOKS: usize = 1 << 25;
 
 impl Pile {
     fn new(st: Style<'_>, bands: &[Band], edges: Vec<(i32, i32)>, gap: i32, tie: i32) -> Pile {
         Pile {
             free: alloc::vec![alloc::vec![(0, FAR)]; bands.len()],
-            collapsed: bands.iter().map(|b| b.collapsed).collect(),
+            open: Open::new(bands.iter().map(|b| b.collapsed)),
             edges,
             cursor: 0,
             gap,
@@ -101,6 +141,7 @@ impl Pile {
             dense: st.grid.lanes_dense,
             reverse: st.grid.lanes.track_reverse,
             spots: Vec::new(),
+            looks: MAX_LOOKS,
         }
     }
 
@@ -115,16 +156,33 @@ impl Pile {
 
     // span 個のトラックをまたげる始まりの番号を、置く順に
     fn starts(&self, span: usize) -> Vec<usize> {
-        let last = self.free.len() - span;
-        let open = |s: &usize| !self.collapsed[*s..*s + span].contains(&true);
-        let mut list: Vec<usize> = (0..=last).filter(open).collect();
-        if list.is_empty() {
-            list = (0..=last).collect();
-        }
+        let mut list = self.open.starts(0, self.free.len(), span);
         if self.reverse {
             list.reverse();
         }
         list
+    }
+
+    // 始まりごとの、span 個のトラックの末尾の最大
+    fn tops(&self, span: usize) -> Vec<i32> {
+        let tails: Vec<i32> = (0..self.free.len()).map(|t| self.tail(t)).collect();
+        // 最大になりうるトラックを、末尾の大きい順に持つ
+        let mut high: VecDeque<usize> = VecDeque::new();
+        let mut out = Vec::with_capacity(tails.len());
+        for t in 0..tails.len() {
+            while high.back().is_some_and(|&b| tails[b] <= tails[t]) {
+                high.pop_back();
+            }
+            high.push_back(t);
+            if t + 1 >= span {
+                let start = t + 1 - span;
+                while high.front().is_some_and(|&f| f < start) {
+                    high.pop_front();
+                }
+                out.push(high.front().map_or(0, |&f| tails[f]));
+            }
+        }
+        out
     }
 
     // 始まりの番号を、置く順に数えた線の番号にする
@@ -134,26 +192,56 @@ impl Pile {
 
     // 自動配置の箱を置くトラック
     fn pick(&self, span: usize) -> usize {
-        let list: Vec<(usize, i32)> = self.starts(span).into_iter().map(|s| (s, self.top(s, span))).collect();
+        let list: Vec<(usize, i32)> = {
+            let tops = self.tops(span);
+            self.starts(span).into_iter().map(|s| (s, tops[s])).collect()
+        };
         let least = list.iter().map(|l| l.1).min().unwrap_or(0);
         let mut tied = list.iter().filter(|l| l.1 <= least.saturating_add(self.tie)).map(|l| l.0);
         let first = tied.clone().next().unwrap_or(0);
         tied.find(|&s| self.line(s, span) >= self.cursor).unwrap_or(first)
     }
 
+    // start から span 個のトラックのどれにも、大きさ size の空きがある、いちばん手前の位置。most まで探す
+    fn fits(&mut self, start: usize, span: usize, size: i32, most: i32) -> Option<i32> {
+        let tracks = &self.free[start..start + span];
+        let mut at = alloc::vec![0usize; span];
+        let mut pos = 0;
+        // 続けて入ったトラックの数。空きは手前から順に並んでいるので、戻らずにたどる
+        let (mut good, mut t) = (0, 0);
+        while good < span {
+            let (from, end) = loop {
+                self.looks = self.looks.checked_sub(1)?;
+                match tracks[t].get(at[t]) {
+                    Some(f) if f.0.max(pos).saturating_add(size) <= f.1 => break *f,
+                    Some(_) => at[t] += 1,
+                    None => return None,
+                }
+            };
+            debug_assert!(from <= end);
+            if from > pos {
+                (pos, good) = (from, 0);
+            }
+            if pos > most {
+                return None;
+            }
+            good += 1;
+            t = (t + 1) % span;
+        }
+        Some(pos)
+    }
+
     // 大きさ size の箱が入る、途中の空き。limit より手前だけを探す
-    fn hole(&self, spot: &Spot, auto: bool) -> Option<(usize, i32)> {
-        let wide = |s: usize| self.edges.get(s + spot.span - 1).map(|e| e.1 - self.edges[s].0);
-        let size = spot.size.max(0);
-        let fits = |s: usize| {
-            let tracks = &self.free[s..s + spot.span];
-            // 置く位置は、どれかの空きの始まり
-            let mut at: Vec<i32> = tracks.iter().flatten().map(|f| f.0).filter(|&p| p <= spot.pos).collect();
-            at.sort_unstable();
-            at.into_iter().find(|&p| tracks.iter().all(|t| t.iter().any(|f| f.0 <= p && p.saturating_add(size) <= f.1)))
-        };
+    fn hole(&mut self, spot: &Spot, auto: bool) -> Option<(usize, i32)> {
+        let wide = |p: &Pile, s: usize| p.edges.get(s + spot.span - 1).map(|e| e.1 - p.edges[s].0);
         let starts = if auto { self.starts(spot.span) } else { alloc::vec![spot.start] };
-        let list: Vec<(usize, i32)> = starts.into_iter().filter(|&s| wide(s) == wide(spot.start)).filter_map(|s| Some((s, fits(s)?))).collect();
+        let own = wide(self, spot.start);
+        let mut list: Vec<(usize, i32)> = Vec::new();
+        for s in starts {
+            if wide(self, s) == own && let Some(pos) = self.fits(s, spot.span, spot.size.max(0), spot.pos) {
+                list.push((s, pos));
+            }
+        }
         let least = list.iter().map(|l| l.1).min()?;
         // いまの場所のままなら、動かさない
         list.into_iter().find(|l| l.1 <= least.saturating_add(self.tie)).filter(|&l| l != (spot.start, spot.pos))
@@ -170,7 +258,8 @@ impl Pile {
         }
         let (from, to) = (spot.pos, cl(spot.pos.saturating_add(spot.size.saturating_add(self.gap).max(0))));
         for t in &mut self.free[spot.start..spot.start + span] {
-            let Some(i) = t.iter().position(|f| f.0 <= from && spot.end() <= f.1) else { continue };
+            // 空きは手前から順に並んでいる
+            let Some(i) = t.partition_point(|f| f.0 <= from).checked_sub(1).filter(|&i| spot.end() <= t[i].1) else { continue };
             let (a, b) = t[i];
             // 前の空きの終わりには、間隔も要る
             let parts = [(a, from.saturating_sub(self.gap)), (to, b)];
@@ -325,8 +414,8 @@ impl<'a> Lay<'a> {
         let times = ((2 * per + most).saturating_sub(2) / per.max(1)).max(1);
         let mut bands: Vec<Band> = (0..times).flat_map(|_| body.iter().map(|b| Band { collapsed: false, ..*b })).collect();
         // 置く場所の指定は見ない
-        let mut all = sizes.iter().map(|s| SzItem { span: s.span.min(bands.len()), ..*s }).collect();
-        everywhere(&mut all, 0, &bands);
+        let mut all = sizes.iter().map(|s| SzItem { span: s.span.min(bands.len()), ..*s }).collect::<Vec<_>>();
+        everywhere(&mut all, bands.len());
         merge(&mut all);
         size_tracks(&mut bands, &all, gap, Mode::Max, false);
         Some((0..per).map(|i| bands.iter().skip(i).step_by(per).map(|b| b.base).max().unwrap_or(0)).collect())
@@ -672,16 +761,21 @@ impl<'a> Lay<'a> {
                 self.rewind(&before);
             }
             self.release(before);
-            let whole: Vec<SzItem> = plan.cells.iter().zip(&sizes).map(|(c, r)| own[r.clone()].iter().fold(SzItem { start: 0, span: c.rs, min: 0, smin: 0, minc: 0, maxc: 0, free: false }, |a, b| SzItem { min: a.min.max(b.min), smin: a.smin.max(b.smin), minc: a.minc.max(b.minc), maxc: a.maxc.max(b.maxc), ..a })).collect();
+            let whole: Vec<SzItem> = plan.cells.iter().zip(&sizes).map(|(c, r)| own[r.clone()].iter().fold(SzItem { span: c.rs, ..SzItem::ZERO }, SzItem::max)).collect();
             if sub.0[1].is_none() && let Some(guess) = self.lanes_guess(st, 1, height, &plan, &whole) {
                 plan = self.lanes_plan(st, items, 1, size, sub, &guess);
             }
             let mut all = Vec::new();
-            for (c, r) in plan.cells.iter().zip(sizes) {
+            for ((c, r), old) in plan.cells.iter().zip(sizes).zip(&whole) {
                 let from = all.len();
-                all.extend(own[r].iter().map(|s| SzItem { start: s.start + c.row, ..*s }));
+                all.extend(own[r].iter().map(|s| {
+                    // auto repeat の数を決め直して、またぐ数が変わっていれば、新しい範囲に収める
+                    let span = if s.span == old.span { c.rs } else { s.span.min(c.rs) };
+                    let start = s.start.min(c.rs - span);
+                    SzItem { start: start + c.row, span, room: s.room.min(c.rs - start), ..*s }
+                }));
                 if c.free {
-                    everywhere(&mut all, from, &plan.rows);
+                    everywhere(&mut all[from..], plan.rows.len());
                 }
             }
             merge(&mut all);

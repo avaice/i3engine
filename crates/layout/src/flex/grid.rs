@@ -48,14 +48,22 @@ pub(crate) struct SzItem {
     smin: i32,
     minc: i32,
     maxc: i32,
-    // 置く場所が、並べるまで決まらない
-    free: bool,
+    // 0 でなければ、置く場所が並べるまで決まらない。start からこの数のトラックの、どこにでも置かれうる
+    room: usize,
 }
 
 impl SzItem {
+    const ZERO: Self = Self { start: 0, span: 1, min: 0, smin: 0, minc: 0, maxc: 0, room: 0 };
+
+    // 大きい方の寄与
+    fn max(self, o: &SzItem) -> SzItem {
+        SzItem { min: self.min.max(o.min), smin: self.smin.max(o.smin), minc: self.minc.max(o.minc), maxc: self.maxc.max(o.maxc), ..self }
+    }
+
+
     // n 個のトラックの subgrid の中の子に、subgrid の余白と枠線（始まり head、終わり tail）と、間隔の差 gap を足す
     fn pad(&mut self, n: usize, [head, tail, gap]: [i32; 3]) {
-        let add = if self.free {
+        let add = if self.room > 0 {
             // どこに置かれても足りるように、両方の端の分を足す
             head.max(gap) + tail.max(gap)
         } else {
@@ -653,25 +661,23 @@ impl<'a> Lay<'a> {
                 let inner_rows = known_rows(&sub, &own);
                 let mut sizes = self.grid_col_items(it.st, &inner, &own, inner_rows.as_ref());
                 self.depth -= 1;
-                sizes.push(SzItem { start: 0, span: c.cs, min: 0, smin: 0, minc: 0, maxc: 0, free: false });
+                sizes.push(SzItem { span: c.cs, ..SzItem::ZERO });
                 for mut s in sizes {
                     s.pad(c.cs, [head, tail, edge]);
                     s.start += c.col;
                     out.push(s);
                 }
                 if c.free {
-                    lanes::everywhere(&mut out, at, &plan.cols);
+                    lanes::everywhere(&mut out[at..], plan.cols.len());
                 }
                 continue;
             }
             out.push(self.col_size(st, it, plan, c, rows));
             if c.free {
-                lanes::everywhere(&mut out, at, &plan.cols);
+                lanes::everywhere(&mut out[at..], plan.cols.len());
             }
         }
-        if plan.stack.is_some() {
-            lanes::merge(&mut out);
-        }
+        lanes::merge(&mut out);
         out
     }
 
@@ -751,7 +757,7 @@ impl<'a> Lay<'a> {
             smin: if auto_w { floor } else { mn + m },
             minc: mn + m,
             maxc: mx + m,
-            free: false,
+            room: 0,
         }
     }
 
@@ -794,7 +800,7 @@ impl<'a> Lay<'a> {
         let min = if shrinks { 0 } else { self.row_floor(it).map_or(h, |v| v.min(h)) };
         // flex の行をまたぐ子の自動の最小は 0 で、余白と枠線だけが残る（CSS Grid 2 §6.6）
         let smin = if it.el && it.st.size.min_height == Len::Auto && behaves_auto(it.st.size.height) { self.row_edges(it).min(min) } else { min };
-        out.push(SzItem { start: c.row, span: c.rs, min, smin, minc: min, maxc: h, free: false });
+        out.push(SzItem { start: c.row, span: c.rs, min, smin, minc: min, maxc: h, room: 0 });
     }
 
     // 行の端の位置。sub は、親から受け取ったトラック
@@ -808,7 +814,8 @@ impl<'a> Lay<'a> {
                 let (head, tail) = self.sub_inset(st, 1, w);
                 let own = if st.flex.row_gap == Len::Normal { 0 } else { (plan.gy - from.gap) / 2 };
                 let mut sizes = row_items.to_vec();
-                sizes.push(SzItem { start: 0, span: plan.rows.len(), min: 0, smin: 0, minc: 0, maxc: 0, free: false });
+                lanes::merge(&mut sizes);
+                sizes.push(SzItem { span: plan.rows.len(), ..SzItem::ZERO });
                 for s in &mut sizes {
                     s.pad(plan.rows.len(), [head, tail, own]);
                 }
@@ -971,7 +978,10 @@ impl<'a> Lay<'a> {
             if let Some(m) = self.memo.get_mut(it.node.index()) {
                 *m = (UNSET, 0);
             }
-            self.crossed.retain(|k, _| k.0 != it.node.index() as u32);
+            let id = it.node.index() as u32;
+            while let Some((&key, _)) = self.crossed.range((id, i32::MIN, false)..=(id, i32::MAX, true)).next() {
+                self.crossed.remove(&key);
+            }
         }
     }
 
@@ -1337,20 +1347,20 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
         live[i + 1] = live[i] + usize::from(!bands[i].collapsed);
     }
     let gaps = |s: usize, k: usize| i64::from(gap) * (live[s + k] - live[s]).saturating_sub(1) as i64;
-    let flex = |it: &SzItem, bands: &[Band]| bands[it.start..it.start + it.span].iter().any(|b| b.max_k == Sz::Fr);
-    let is_flex: Vec<bool> = items.iter().map(|it| flex(it, bands)).collect();
-    let mut spans: Vec<usize> = items.iter().zip(&is_flex).filter(|(_, f)| !**f).map(|(it, _)| it.span).collect();
-    spans.sort_unstable();
-    spans.dedup();
+    // またぐ数の少ない順に並べて、flex トラックをまたぐものを分ける
+    let mut items = lanes::spread_out(items, bands);
+    items.sort_by_key(|it| it.span);
+    let (flexed, items): (Vec<SzItem>, Vec<SzItem>) = items.into_iter().partition(|it| bands[it.start..it.start + it.span].iter().any(|b| b.max_k == Sz::Fr));
     let intrinsic_max = |b: &Band| matches!(b.max_k, Sz::Min | Sz::Max | Sz::Auto | Sz::Fit);
     // またぐ数の少ない子から順に、基準サイズ（pass 0）と成長限界（pass 1）を決める
-    for &sp in &spans {
+    for items in items.chunk_by(|a, b| a.span == b.span) {
         for pass in 0..2 {
             let mut planned = alloc::vec![0i64; n];
             let mut touched = alloc::vec![false; n];
-            for (it, _) in items.iter().zip(&is_flex).filter(|(it, f)| !**f && it.span == sp) {
+            for it in items {
                 let r = it.start..it.start + it.span;
-                let mut local = alloc::vec![0i64; n];
+                // またぐ範囲の始まりから数える
+                let mut local = alloc::vec![0i64; it.span];
                 let subs: &[(fn(&Band) -> bool, i32)] = if pass == 0 {
                     &[(Band::intrinsic_min, it.min), (|b| b.min_k == Sz::Min, it.minc), (|b| b.min_k == Sz::Max, it.maxc)]
                 } else {
@@ -1370,7 +1380,7 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     aff.iter().for_each(|&t| touched[t] = true);
                     let cur: i64 = r
                         .clone()
-                        .map(|t| i64::from(if pass == 0 { bands[t].base } else if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) + local[t])
+                        .map(|t| i64::from(if pass == 0 { bands[t].base } else if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) + local[t - it.start])
                         .sum();
                     let extra = i64::from(c) - cur - gaps(it.start, it.span);
                     if extra <= 0 {
@@ -1378,18 +1388,18 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     }
                     let cap: Vec<i64> = aff
                         .iter()
-                        .map(|&t| if pass == 0 { i64::from(bands[t].limit.min(LIM - 1)) - i64::from(bands[t].base) - local[t] } else if bands[t].max_k == Sz::Fit { i64::from(bands[t].max_len) - i64::from(if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) - local[t] } else if bands[t].limit >= LIM { i64::from(LIM) * 4 } else { 0 })
+                        .map(|&t| if pass == 0 { i64::from(bands[t].limit.min(LIM - 1)) - i64::from(bands[t].base) - local[t - it.start] } else if bands[t].max_k == Sz::Fit { i64::from(bands[t].max_len) - i64::from(if bands[t].limit >= LIM { bands[t].base } else { bands[t].limit }) - local[t - it.start] } else if bands[t].limit >= LIM { i64::from(LIM) * 4 } else { 0 })
                         .map(|c| c.max(0))
                         .collect();
                     // 上限を超えて配るのは、上限が中身で決まるトラック（あれば）
                     let soft = pass == 0 && aff.iter().any(|&t| intrinsic_max(&bands[t]));
                     let hard: Vec<bool> = aff.iter().map(|&t| if pass == 1 { bands[t].max_k == Sz::Fit } else { soft && !intrinsic_max(&bands[t]) }).collect();
                     for (&t, d) in aff.iter().zip(spread(extra, &cap, &hard)) {
-                        local[t] += d;
+                        local[t - it.start] += d;
                     }
                 }
                 for t in r {
-                    planned[t] = planned[t].max(local[t]);
+                    planned[t] = planned[t].max(local[t - it.start]);
                 }
             }
             for (t, &p) in planned.iter().enumerate() {
@@ -1408,16 +1418,17 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
     }
     // flex トラックをまたぐ子は、flex トラックだけに配る
     let mut planned = alloc::vec![0i64; n];
-    for (it, _) in items.iter().zip(&is_flex).filter(|(_, f)| **f) {
+    for it in &flexed {
         let r = it.start..it.start + it.span;
-        let mut local = alloc::vec![0i64; n];
+        // またぐ範囲の始まりから数える
+                let mut local = alloc::vec![0i64; it.span];
         let subs: [(fn(&Band) -> bool, i32); 3] = [(Band::intrinsic_min, if it.span == 1 { it.min } else { it.smin }), (|b| b.min_k == Sz::Min, it.minc), (|b| b.min_k == Sz::Max, it.maxc)];
         for (pick, c) in subs {
             let aff: Vec<usize> = r.clone().filter(|&t| bands[t].max_k == Sz::Fr && pick(&bands[t])).collect();
             if aff.is_empty() {
                 continue;
             }
-            let cur: i64 = r.clone().map(|t| i64::from(bands[t].base) + local[t]).sum();
+            let cur: i64 = r.clone().map(|t| i64::from(bands[t].base) + local[t - it.start]).sum();
             let extra = i64::from(c) - cur - gaps(it.start, it.span);
             if extra > 0 {
                 // fr の比で配る（合計が 0 なら等分）
@@ -1425,13 +1436,13 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                 let mut left = extra;
                 for (k, &t) in aff.iter().enumerate() {
                     let d = if k + 1 == aff.len() { left } else if sum > 0 { extra * i64::from(bands[t].fr) / sum } else { extra / aff.len() as i64 };
-                    local[t] += d;
+                    local[t - it.start] += d;
                     left -= d;
                 }
             }
         }
         for t in r {
-            planned[t] = planned[t].max(local[t]);
+            planned[t] = planned[t].max(local[t - it.start]);
         }
     }
     for (b, &p) in bands.iter_mut().zip(&planned) {
@@ -1483,7 +1494,7 @@ fn size_tracks(bands: &mut [Band], items: &[SzItem], gap: i32, mode: Mode, stret
                     let b = &bands[t];
                     unit = unit.max(if b.fr > ONE_F { i64::from(b.base) * i64::from(ONE_F) / i64::from(b.fr) } else { i64::from(b.base) });
                 }
-                for (it, _) in items.iter().zip(&is_flex).filter(|(_, f)| **f) {
+                for it in &flexed {
                     let r = it.start..it.start + it.span;
                     let c = i64::from(if mode == Mode::Min { it.minc } else { it.maxc });
                     let fixed: i64 = r.clone().filter(|&t| !(bands[t].max_k == Sz::Fr && bands[t].fr > 0)).map(|t| i64::from(bands[t].base)).sum();
