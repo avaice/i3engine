@@ -2090,6 +2090,10 @@ pub fn checkpoint(vm: &mut Vm) {
         return;
     }
     checkpoint_jobs(vm);
+    // 別のフレームを呼んでいたら、相手の microtask も回す。それがこちらに足したものも回す
+    while crate::frames::settle(vm) {
+        checkpoint_jobs(vm);
+    }
     // 回し終えたあとの後始末（呼ぶ側が仕掛けたときだけ）
     for _ in 0..4 {
         let st = &mut page(vm).events;

@@ -1,4 +1,4 @@
-// iframe の中と外のやり取り。中の文書は別の VM で動くので、値は文字にして渡す
+// iframe の中と外のやり取り。中の文書は別の VM で動くので、値は文字にして渡す（出どころが同じときに触れるものは remote.js）
 const kFrame = new WeakMap(); // iframe → WindowProxy
 const farPorts = new Map();   // 番号 → 相手が別のフレームにいる MessagePort
 
@@ -163,9 +163,18 @@ function blankOf(el, win) {
   return b;
 }
 
-// 別のフレームの window。使えるものだけを見せる
+// 別のフレームの window。出どころが違えば、使えるものだけを見せる
+const OWN = ['window', 'self', 'postMessage', 'closed']; // 出どころが同じでも、こちらで答えるもの
 function windowProxy(to, up) {
   const t = Object.create(null);
+  const traps = windowTraps(to);
+  // 出どころが同じ文書なら、traps か、Proxy を返す
+  const same = () => { const r = remoteWindow(to); return r && (remotes.has(r) ? { far: r } : traps); };
+  const pass = (name, args) => {
+    const s = same();
+    if (!s) return undefined;
+    return { r: s.far ? Reflect[name](s.far, ...args) : s[name](t, ...args) };
+  };
   const inner = () => (up || !N.frameBlank(to) ? null : blankOf(to, win).own);
   const win = new Proxy(t, {
     get(_, k) {
@@ -176,17 +185,29 @@ function windowProxy(to, up) {
         const v = gl[k];
         return typeof v === 'function' && /^[a-z]/.test(String(k)) ? own[k] = v.bind(gl) : v;
       }
+      if (OWN.includes(k)) return t[k];
+      const far = pass('get', [k]);
+      if (far) return far.r;
       if (k in t) return t[k];
       if (k === 'then' || k === Symbol.toStringTag || k === Symbol.hasInstance || k === Symbol.isConcatSpreadable) return undefined;
       throw blocked(k);
     },
-    set(_, k, v) { const own = inner(); if (k !== 'location' && own) own[k] = v; else if (k !== 'location') throw blocked(k); else go(v); return true; },
-    has(_, k) { const own = inner(); if (own) return k in own || k in t || k in gl; if (k in t) return true; if (k === 'then' || typeof k === 'symbol') return false; throw blocked(k); },
-    getPrototypeOf() { return inner() ? Window.prototype : null; },
+    set(_, k, v) {
+      const own = inner();
+      if (k === 'location') { go(v); return true; }
+      if (own) { own[k] = v; return true; }
+      const far = pass('set', [k, v]);
+      if (!far) throw blocked(k);
+      return far.r;
+    },
+    has(_, k) { const own = inner(); if (own) return k in own || k in t || k in gl; const far = pass('has', [k]); if (far) return far.r; if (k in t) return true; if (k === 'then' || typeof k === 'symbol') return false; throw blocked(k); },
+    ownKeys() { const far = inner() ? null : pass('ownKeys', []); return far ? far.r : Reflect.ownKeys(t); },
+    getOwnPropertyDescriptor(_, k) { const far = inner() ? null : pass('getOwnPropertyDescriptor', [k]); return far ? far.r : Reflect.getOwnPropertyDescriptor(t, k); },
+    getPrototypeOf() { return inner() ? Window.prototype : pass('getPrototypeOf', [])?.r ?? null; },
     setPrototypeOf(_, p) { return p === null; },
     preventExtensions() { return false; },
-    defineProperty(_, k, d) { const own = inner(); if (!own) throw blocked(k); Object.defineProperty(own, k, { ...d, configurable: true }); return true; },
-    deleteProperty(_, k) { const own = inner(); if (!own) throw blocked(k); return delete own[k]; },
+    defineProperty(_, k, d) { const own = inner(); if (!own) { const far = pass('defineProperty', [k, d]); if (far) return far.r; throw blocked(k); } Object.defineProperty(own, k, { ...d, configurable: true }); return true; },
+    deleteProperty(_, k) { const own = inner(); if (!own) { const far = pass('deleteProperty', [k]); if (far) return far.r; throw blocked(k); } return delete own[k]; },
   });
   const blocked = (k) => dom(`Failed to read a named property '${String(k)}' from 'Window': Blocked a frame with origin "${myOrigin()}" from accessing a cross-origin frame.`, 'SecurityError');
   const go = (v) => { N.frameNav(to, absURL(v, 'assign')); };
@@ -203,9 +224,9 @@ function windowProxy(to, up) {
     postMessage: function postMessage(message, targetOrigin, transfer) { postAcross(to, arguments); },
     focus() {}, blur() {}, close() {},
   });
-  Object.defineProperty(t, 'closed', { get() { return !up && !to.isConnected; }, enumerable: true });
-  Object.defineProperty(t, 'parent', { get() { return up ? (gl.top === win ? win : gl.top) : gl; }, enumerable: true });
-  Object.defineProperty(t, 'top', { get() { return gl.top; }, enumerable: true });
+  Object.defineProperty(t, 'closed', { get() { return !up && !to.isConnected; }, enumerable: true, configurable: true });
+  Object.defineProperty(t, 'parent', { get() { return up ? (gl.top === win ? win : gl.top) : gl; }, enumerable: true, configurable: true });
+  Object.defineProperty(t, 'top', { get() { return gl.top; }, enumerable: true, configurable: true });
   return win;
 }
 
@@ -220,9 +241,10 @@ if (N.hasFrames()) {
     },
     enumerable: true, configurable: true,
   });
-  Object.defineProperty(p, 'contentDocument', { get() { return this.isConnected && N.frameBlank(this) ? this.contentWindow.document : null; }, enumerable: true, configurable: true });
+  Object.defineProperty(p, 'contentDocument', { get() { return this.isConnected && (N.frameBlank(this) || N.framePeer(this)) ? this.contentWindow.document : null; }, enumerable: true, configurable: true });
   Object.defineProperty(gl, 'length', { get() { return N.frameAt(-1); }, set(v) { Object.defineProperty(gl, 'length', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 }
+if (typeof document === 'object') Object.defineProperty(gl, 'frameElement', { get() { const link = frameParent && linkOf(1); return link ? unpack(link, ask(link, 'element', [6])) : null; }, enumerable: true, configurable: true });
 let frameParent = null, frameReferrer = '', frameOrigins = [];
 N.setFrameHook((what, a, b, c, d, e) => {
   if (what === 0) {
@@ -235,6 +257,7 @@ N.setFrameHook((what, a, b, c, d, e) => {
     Object.defineProperty(gl, 'top', { value: top, enumerable: true });
     return;
   }
+  if (what === 2) return serve(a, b);
   // a 出した所（iframe か 1 = 親）、b 値、c 出どころ、e ポート
   if (e) {
     const port = farPorts.get(e);
