@@ -6,7 +6,7 @@ use i3engine_js::builtins;
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::str_arg;
-use crate::page;
+use crate::{Abort, page};
 use crate::security::{Sandbox, origin};
 
 /// cannot show simple dialogs
@@ -30,14 +30,15 @@ fn normalize(text: &str) -> String {
 fn alert(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let message = normalize(&str_arg(vm, args, 0)?);
     if !refused(vm) {
-        page(vm).embedder.alert(&message);
+        page(vm).embedder.alert(&message).map_err(|Abort| vm.abort())?;
     }
     Ok(Value::UNDEFINED)
 }
 
 fn confirm(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let message = normalize(&str_arg(vm, args, 0)?);
-    Ok(Value::bool(!refused(vm) && page(vm).embedder.confirm(&message)))
+    let yes = !refused(vm) && page(vm).embedder.confirm(&message).map_err(|Abort| vm.abort())?;
+    Ok(Value::bool(yes))
 }
 
 fn prompt(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -46,7 +47,7 @@ fn prompt(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     if refused(vm) {
         return Ok(Value::NULL);
     }
-    Ok(match page(vm).embedder.prompt(&message, &default) {
+    Ok(match page(vm).embedder.prompt(&message, &default).map_err(|Abort| vm.abort())? {
         Some(text) => vm.new_str(&text),
         None => Value::NULL,
     })

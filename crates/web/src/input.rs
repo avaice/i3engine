@@ -419,14 +419,19 @@ fn key_default(vm: &mut Vm, target: NodeId, init: &KeyInit) {
     }
     let enter = key == "Enter";
     if !(enter || char_key(init)) {
-        if key == "Backspace" || key == "Delete" {
+        if (key == "Backspace" || key == "Delete") && is_text_control(vm, target) {
             edit_delete(vm, target, key == "Backspace");
+        } else {
+            crate::editing::edit_key(vm, key, init.shift, init.ctrl);
         }
         return;
     }
     let down_target = target;
     let target = key_target(vm);
     if !events::fire_key(vm, Target::Node(target), "keypress", init) {
+        return;
+    }
+    if !is_text_control(vm, target) && crate::editing::edit_key(vm, key, init.shift, init.ctrl) {
         return;
     }
     if enter {
@@ -500,7 +505,8 @@ fn utf16_to_byte(s: &str, units: u32) -> usize {
 
 /// 入力欄の選択範囲を text で置き換える（beforeinput → 値の変更 → input）
 fn insert_text(vm: &mut Vm, el: NodeId, text: &str, input_type: &str) {
-    if !events::fire_input(vm, Target::Node(el), "beforeinput", Some(text), input_type) {
+    let data = (input_type == "insertText").then_some(text);
+    if !crate::host::before_input(vm, el, data, input_type) {
         return;
     }
     let value = crate::form::value_of(vm, el);
@@ -510,7 +516,7 @@ fn insert_text(vm: &mut Vm, el: NodeId, text: &str, input_type: &str) {
     v.push_str(text);
     v.push_str(&value[b..]);
     crate::form::user_edit(vm, el, &v, s.min(e) + text.encode_utf16().count() as u32);
-    events::fire_input(vm, Target::Node(el), "input", Some(text), input_type);
+    events::fire_input(vm, Target::Node(el), "input", data, input_type);
 }
 
 fn edit_delete(vm: &mut Vm, el: NodeId, backward: bool) {

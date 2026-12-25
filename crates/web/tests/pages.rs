@@ -69,10 +69,11 @@ impl web::Embedder for Capture {
     fn scroll_position(&mut self, _doc: &engine::Document, node: Option<engine::NodeId>) -> (f64, f64) {
         self.scroll_position_of(node.map_or(usize::MAX, |n| n.index()))
     }
-    fn scroll_to(&mut self, _doc: &engine::Document, node: Option<engine::NodeId>, x: f64, y: f64, _smooth: bool) {
+    fn scroll_to(&mut self, _doc: &engine::Document, node: Option<engine::NodeId>, x: f64, y: f64, _smooth: bool) -> (f64, f64) {
         let k = node.map_or(usize::MAX, |n| n.index());
         self.scroll.retain(|e| e.0 != k);
         self.scroll.push((k, x.max(0.0), y.max(0.0)));
+        (0.0, 0.0)
     }
     fn hit_test(&mut self, doc: &engine::Document, x: f64, y: f64) -> Vec<engine::NodeId> {
         let (sx, sy) = self.scroll_position_of(usize::MAX);

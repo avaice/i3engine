@@ -167,8 +167,10 @@ pub fn add_resource(vm: &mut Vm, cap: Value, value: Value, hint: u8) -> R<()> {
 pub fn add_error(vm: &mut Vm, cap: Value, e: Value) {
     let f = flags(vm, cap);
     let mut err = e;
-    if f & HAS_ERROR != 0 {
-        let old = vm.array_get(cap, E_ERROR);
+    let old = if f & HAS_ERROR != 0 { vm.array_get(cap, E_ERROR) } else { Value::UNDEFINED };
+    if Vm::is_abort(e) || Vm::is_abort(old) {
+        err = Value::HOLE; // 打ち切りは SuppressedError に入れない
+    } else if f & HAS_ERROR != 0 {
         vm.roots.extend_from_slice(&[cap, e, old]);
         err = make_suppressed(vm, e, old);
         vm.roots.truncate(vm.roots.len() - 3);

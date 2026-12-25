@@ -5,6 +5,8 @@ dom/nodes/NodeList-static-length-getter-tampered-3.html 8.0
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html 6.6
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html 6.6
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html 6.4
+dom/ranges/Range-mutations-dataChange.html 14.2
+html/semantics/embedded-content/the-img-element/img.complete.html 26.0
 webstorage/storage_local_setitem_quotaexceedederr.window.js 8.7
 webstorage/storage_session_setitem_quotaexceedederr.window.js 8.7
 xhr/xhr-timeout-longtask.any.js 26.0

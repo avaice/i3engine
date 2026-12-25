@@ -1779,3 +1779,19 @@ fn emoji_sequences_are_not_split() {
     let dl = lay("<div>👍🏽👩\u{200d}🚀🇯🇵</div>", "body { margin: 0 } div { width: 1px }");
     assert!(!texts(&dl, "👍🏽").is_empty() && !texts(&dl, "👩\u{200d}🚀").is_empty() && !texts(&dl, "🇯🇵").is_empty());
 }
+
+#[test]
+fn empty_editing_host_has_a_line() {
+    // 空の要素の下にある箱の位置で、高さを調べる
+    let below = |html: &str| {
+        let dl = lay(&format!("{html}<p>x</p>"), "p { margin: 0 } div { min-height: 0 }");
+        text(&dl, "x").1
+    };
+    let none = below("<div></div>");
+    assert_eq!(below("<div contenteditable></div>"), none + 16);
+    assert_eq!(below("<div contenteditable> <span></span> </div>"), none + 16);
+    assert_eq!(below("<div contenteditable=plaintext-only></div>"), none + 16);
+    assert_eq!(below("<div contenteditable>a</div>"), none + 16);
+    assert_eq!(below("<div contenteditable=false></div>"), none);
+    assert_eq!(below("<div contenteditable><div></div></div>"), none);
+}

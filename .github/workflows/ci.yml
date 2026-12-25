@@ -1,0 +1,160 @@
+# PR と main のテスト
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # Kingy は 32 ビットでも動くので、両方で流す
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, i686-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          if [ "${{ matrix.target }}" = i686-unknown-linux-gnu ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gcc-multilib
+          fi
+
+      - id: testdata
+        uses: actions/cache@v5
+        with:
+          path: |
+            crates/engine/testdata
+            crates/image/testdata
+            crates/jsparse/testdata
+          key: testdata-${{ hashFiles('crates/engine/tools/fetch-testdata.sh', 'crates/image/tools/fetch-testdata.sh', 'crates/jsparse/tools/fetch-testdata.sh') }}
+
+      - name: Fetch test data
+        if: steps.testdata.outputs.cache-hit != 'true'
+        run: |
+          for crate in engine image jsparse; do
+            crates/$crate/tools/fetch-testdata.sh
+          done
+
+      - run: cargo test --workspace --locked --no-fail-fast --target ${{ matrix.target }}
+
+  # 変更前（main）と同じ環境で流して比べる
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: wpt
+            fetch: crates/web/tools/fetch-wpt.sh
+          - suite: reftest
+            fetch: crates/web/tools/fetch-wpt.sh
+          - suite: test262
+            fetch: crates/i3engine-js/tools/fetch-test262.sh
+    steps:
+      # PR ではマージ後の状態になる。HEAD^1 がマージ先
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - run: rustup toolchain install stable --profile minimal
+
+      - run: ${{ matrix.fetch }}
+
+      - id: base
+        run: echo "sha=$(git rev-parse ${{ github.event_name == 'push' && 'HEAD' || 'HEAD^1' }})" >> "$GITHUB_OUTPUT"
+
+      - id: before
+        uses: actions/cache@v5
+        with:
+          path: build/before
+          key: ${{ matrix.suite }}-${{ steps.base.outputs.sha }}
+
+      - name: Test main
+        if: steps.before.outputs.cache-hit != 'true'
+        run: |
+          git worktree add --detach build/main ${{ steps.base.outputs.sha }}
+          for crate in web i3engine-js; do
+            [ ! -d crates/$crate/testdata ] || ln -s "$PWD/crates/$crate/testdata" build/main/crates/$crate/testdata
+          done
+          python3 tools/regress.py record ${{ matrix.suite }} build/main build/before/results.txt
+
+      - name: Compare
+        if: github.event_name == 'pull_request'
+        run: python3 tools/regress.py compare ${{ matrix.suite }} build/before/results.txt
+
+  # 使っているクレートの、公開された脆弱性
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - id: tool
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0
+
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - run: cargo audit
+
+  commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Commit messages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git log --no-merges --format=%s "$BASE..$HEAD" | {
+            failed=
+            while IFS= read -r subject; do
+              echo "$subject" | grep -Pq '^(feat|fix|perf|refactor|test|build|docs|chore)(\([a-z0-9-]+\))?: .*[\x{3040}-\x{30ff}\x{4e00}-\x{9fff}].*(?<!。)$' && continue
+              echo "::error::docs/commit-messages.md の形式ではありません: $subject"
+              failed=1
+            done
+            [ -z "$failed" ]
+          }
+
+  ci:
+    if: always()
+    needs: [unit, conformance, audit, commits]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          for result in ${{ join(needs.*.result, ' ') }}; do
+            [ "$result" = success ] || [ "$result" = skipped ] || exit 1
+          done

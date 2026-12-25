@@ -956,8 +956,9 @@ impl web::Embedder for Host {
     fn scroll_position(&mut self, doc: &engine::Document, node: Option<engine::NodeId>) -> (f64, f64) {
         self.lay().scroll_position(doc, node)
     }
-    fn scroll_to(&mut self, doc: &engine::Document, node: Option<engine::NodeId>, x: f64, y: f64, _smooth: bool) {
+    fn scroll_to(&mut self, doc: &engine::Document, node: Option<engine::NodeId>, x: f64, y: f64, _smooth: bool) -> (f64, f64) {
         self.lay().scroll_to(doc, node, x, y);
+        (0.0, 0.0)
     }
     fn hit_test(&mut self, doc: &engine::Document, x: f64, y: f64) -> Vec<engine::NodeId> {
         let mut lay = self.lay();

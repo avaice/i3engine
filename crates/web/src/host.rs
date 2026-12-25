@@ -143,6 +143,38 @@ pub fn edited(vm: &mut Vm, el: NodeId, data: &str) {
     events::checkpoint(vm);
 }
 
+/// 利用者が入力欄に打つ前のイベント（beforeinput、textInput、変換中なら composition の各イベント）を出す。
+/// 編集してよければ true。変換中の文字列は input_type を insertCompositionText に、確定した文字列は insertText にする
+pub fn before_input(vm: &mut Vm, el: NodeId, data: Option<&str>, input_type: &str) -> bool {
+    vm.note_stack();
+    if !page(vm).doc.is_alive(el) {
+        return true;
+    }
+    let target = Target::Node(el);
+    let text = data.unwrap_or("");
+    let started = page(vm).elems.composing == Some(el);
+    let going = input_type == "insertCompositionText";
+    let ok = if going || started && input_type == "insertText" {
+        if !started {
+            page(vm).elems.composing = Some(el);
+            events::fire_text(vm, target, "compositionstart", "");
+        }
+        events::fire_composing(vm, target, "beforeinput", text);
+        events::fire_text(vm, target, "compositionupdate", text);
+        (going && !text.is_empty()) || events::fire_text(vm, target, "textInput", text)
+    } else {
+        let text = if input_type == "insertLineBreak" { "\n" } else { text };
+        events::fire_input(vm, target, "beforeinput", data, input_type)
+            && (!input_type.starts_with("insert") || events::fire_text(vm, target, "textInput", text))
+    };
+    if !ok && started {
+        page(vm).elems.composing = None;
+        events::fire_text(vm, target, "compositionend", "");
+    }
+    events::checkpoint(vm);
+    ok
+}
+
 /// 利用者が入力欄に打った（値は先に Document に入れておく）。input を出す。change はフォーカスが外れるときか Enter で出す
 /// 選択は (始まり, 終わり, 後ろ向きか)
 pub fn typed(vm: &mut Vm, el: NodeId, data: Option<&str>, input_type: &str, (start, end, backward): (u32, u32, bool)) {
@@ -152,7 +184,16 @@ pub fn typed(vm: &mut Vm, el: NodeId, data: Option<&str>, input_type: &str, (sta
     }
     crate::form::set_selection(vm, el, start, end, if backward { 2 } else { 1 });
     page(vm).elems.typed = Some(el);
-    events::fire_input(vm, Target::Node(el), "input", data, input_type);
+    let text = data.unwrap_or("");
+    if page(vm).elems.composing != Some(el) {
+        events::fire_input(vm, Target::Node(el), "input", data, input_type);
+    } else {
+        events::fire_composing(vm, Target::Node(el), "input", text);
+        if input_type != "insertCompositionText" || text.is_empty() {
+            page(vm).elems.composing = None;
+            events::fire_text(vm, Target::Node(el), "compositionend", text);
+        }
+    }
     events::checkpoint(vm);
 }
 
@@ -177,8 +218,8 @@ pub fn selected(vm: &mut Vm, el: NodeId, start: u32, end: u32, backward: bool) {
     events::checkpoint(vm);
 }
 
-/// ページか、要素 el の中がスクロールした
-pub fn scrolled(vm: &mut Vm, el: Option<NodeId>) {
+/// ページか、要素 el の中がスクロールした。done は、続けて動かさないとき
+pub fn scrolled(vm: &mut Vm, el: Option<NodeId>, done: bool) {
     vm.note_stack();
     let doc = &page(vm).doc;
     if el.is_some_and(|el| !doc.is_alive(el)) {
@@ -187,7 +228,9 @@ pub fn scrolled(vm: &mut Vm, el: Option<NodeId>) {
     let target = Target::Node(el.unwrap_or(doc.root()));
     // 文書の scroll だけが、ウィンドウまで上がる
     events::fire(vm, target, "scroll", el.is_none(), false);
-    events::fire(vm, target, "scrollend", el.is_none(), false);
+    if done {
+        events::fire(vm, target, "scrollend", el.is_none(), false);
+    }
     events::checkpoint(vm);
 }
 
@@ -305,6 +348,7 @@ pub fn select_start(vm: &mut Vm, node: NodeId) -> bool {
     ok
 }
 
+pub use crate::editing::{commit, copy, paste, compose, composition, edit, edit_key, editing_host, move_caret, text_before};
 pub use crate::input::{Mods, focus_element, key_down, key_up, pointer_down, pointer_move, pointer_up, wheel};
 
 /// モーダルの dialog や inert のために、ポインタ操作を受けない要素か

@@ -20,6 +20,7 @@ pub mod dom;
 mod domext;
 mod form;
 pub mod geometry;
+mod editing;
 pub mod host;
 mod focus;
 pub mod frames;
@@ -67,6 +68,9 @@ use i3engine_js::{Value, Vm};
 /// 埋め込む側（ブラウザのアプリ）が用意するもの
 pub use jscache::CodeCache;
 
+/// 答えを待つ間にページを離れるので、スクリプトを続けない
+pub struct Abort;
+
 pub trait Embedder {
     /// console.log など。level: 0 log、1 warn、2 error
     fn console(&mut self, level: u8, message: &str);
@@ -92,6 +96,10 @@ pub trait Embedder {
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
     /// document.cookie の読み取り（url は文書の URL）
+    /// ページがクリップボードに文字を書く（利用者の操作の中だけ）。書けたら true
+    fn clipboard_write(&mut self, _text: &str) -> bool {
+        false
+    }
     fn cookie_get(&mut self, _url: &str) -> alloc::string::String {
         alloc::string::String::new()
     }
@@ -123,15 +131,18 @@ pub trait Embedder {
     /// history.back/forward/go で、この文書の外の履歴へ動く
     fn history_go(&mut self, _delta: i32) {}
 
-    // ---- ダイアログ（利用者が答えるまで戻らない。その間、ページは止まる。呼び出しの中で Page と Vm にさわらないこと） ----
-    fn alert(&mut self, _message: &str) {}
+    // ---- ダイアログ（利用者が答えるまで戻らない。その間、ページは止まる。呼び出しの中で Page と Vm にさわらないこと。
+    // Err(Abort) なら、実行中のスクリプトを打ち切る） ----
+    fn alert(&mut self, _message: &str) -> Result<(), Abort> {
+        Ok(())
+    }
     /// OK なら true
-    fn confirm(&mut self, _message: &str) -> bool {
-        false
+    fn confirm(&mut self, _message: &str) -> Result<bool, Abort> {
+        Ok(false)
     }
     /// 入力した字。取り消したら None
-    fn prompt(&mut self, _message: &str, _default: &str) -> Option<alloc::string::String> {
-        None
+    fn prompt(&mut self, _message: &str, _default: &str) -> Result<Option<alloc::string::String>, Abort> {
+        Ok(None)
     }
 
     // ---- iframe ----
@@ -216,8 +227,10 @@ pub trait Embedder {
     fn scroll_position(&mut self, _doc: &Document, _node: Option<NodeId>) -> (f64, f64) {
         (0.0, 0.0)
     }
-    /// スクロールする（範囲に収めるのはアプリ）。smooth は behavior: 'smooth'
-    fn scroll_to(&mut self, _doc: &Document, _node: Option<NodeId>, _x: f64, _y: f64, _smooth: bool) {}
+    /// スクロールする（範囲に収めるのはアプリ）。smooth は behavior: 'smooth'。あとから少しずつ動かすなら、その量を返す
+    fn scroll_to(&mut self, _doc: &Document, _node: Option<NodeId>, _x: f64, _y: f64, _smooth: bool) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     /// ビューポートの点にある要素。手前から
     fn hit_test(&mut self, _doc: &Document, _x: f64, _y: f64) -> Vec<NodeId> {
         Vec::new()

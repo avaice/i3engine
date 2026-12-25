@@ -98,6 +98,9 @@ pub fn fulfill_promise(vm: &mut Vm, p: Value, v: Value) {
 }
 
 pub fn reject_promise(vm: &mut Vm, p: Value, reason: Value) {
+    if Vm::is_abort(reason) || vm.unwinding_abort() {
+        return; // 打ち切ったスクリプトの Promise は、決まらないまま残す
+    }
     settle(vm, p, REJECTED, reason);
 }
 
