@@ -618,13 +618,46 @@ fn alloc_event(vm: &mut Vm, iface: usize, proto: Value) -> Value {
     o
 }
 
-/// N.markTrusted(event): ブラウザが出すイベントとして isTrusted にする
-pub(crate) fn mark_trusted(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    if let Some(st) = event_state(vm, arg(args, 0)) {
-        let f = ev_flags(vm, st) | F_TRUSTED;
-        set_ev_flags(vm, st, f);
+/// N.event(interface, type, bubbles, cancelable, members): ブラウザが出す（isTrusted な）イベントを作る。
+/// interface は名前か、JS で定義したイベントの prototype。members は [名前, 値, ...]（composed は true だけ）。
+/// ページが差し替えられるコンストラクタを通さない
+pub(crate) fn make_event(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let kind = arg(args, 0);
+    let event_type = vm.to_rust_string(arg(args, 1))?;
+    let (bubbles, cancelable) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)));
+    let ev = if vm.heap_is_object(kind) {
+        let ev = new_event_i(vm, EVENT, &event_type, bubbles, cancelable);
+        vm.set_prototype_of(ev, kind)?;
+        ev
+    } else {
+        let name = vm.to_rust_string(kind)?;
+        new_event(vm, &name, &event_type, bubbles, cancelable)
+    };
+    vm.roots.push(ev);
+    let members = arg(args, 4);
+    if vm.heap_is_object(members) {
+        for i in (0..vm.array_length(members)).step_by(2) {
+            let list = vm.elems(members);
+            let (name, value) = (vm.array_get(list, i), vm.array_get(list, i + 1));
+            let name = vm.to_rust(name);
+            if name == "composed" {
+                if let Some(st) = event_state(vm, ev) {
+                    let f = ev_flags(vm, st);
+                    set_ev_flags(vm, st, f | F_COMPOSED);
+                }
+            } else {
+                set_member(vm, ev, &name, value);
+            }
+        }
     }
-    Ok(Value::UNDEFINED)
+    vm.roots.pop();
+    Ok(ev)
+}
+
+/// N.fire(target, event): N.event で作ったイベントを出す。キャンセルされたら false
+pub(crate) fn fire_made(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let target = classify(vm, arg(args, 0));
+    Ok(Value::bool(dispatch(vm, arg(args, 1), target, false, false)?))
 }
 
 /// ブラウザが出す（isTrusted な）イベントを作る
@@ -1393,6 +1426,13 @@ fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         return Err(vm.type_error("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'."));
     }
     let target = classify(vm, t);
+    if let Some(st) = event_state(vm, ev) {
+        // 出している最中のイベントは、dispatch が断る
+        let f = ev_flags(vm, st);
+        if f & F_DISPATCH == 0 {
+            set_ev_flags(vm, st, f & !F_TRUSTED);
+        }
+    }
     let ok = dispatch(vm, ev, target, false, false)?;
     Ok(Value::bool(ok))
 }

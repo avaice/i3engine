@@ -123,10 +123,11 @@ pub fn edit_key(vm: &mut Vm, key: &str, shift: bool, ctrl: bool) -> bool {
     }
 }
 
-/// N.clipboardWrite(text) → 書けたか。別サイトの iframe には書かせない（Permissions Policy の既定）
+/// N.clipboardWrite(text) → 書けたか。書けるのは、利用者の操作の直後だけ。
+/// 別サイトの iframe には書かせない（Permissions Policy の既定）
 pub(crate) fn clipboard_write(vm: &mut Vm, _this: Value, args: &[Value]) -> i3engine_js::R<Value> {
     let text = vm.to_rust_string(i3engine_js::builtins::arg(args, 0))?;
-    let ok = !crate::security::client(vm).third_party && page(vm).embedder.clipboard_write(&text);
+    let ok = crate::input::active(vm) && !crate::security::client(vm).third_party && page(vm).embedder.clipboard_write(&text);
     Ok(Value::bool(ok))
 }
 

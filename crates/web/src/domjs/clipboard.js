@@ -1,19 +1,20 @@
 // クリップボード: copy・cut・paste イベントと、navigator.clipboard（Clipboard API and events）
 let copied = null; // この文書のスクリプトが入れた中身。text が同じ間は、ほかの形式も貼り付けに渡す
 
+// 例外と戻り値を決めるため。書いてよいかは N.clipboardWrite が確かめ直す
+const userActive = () => (N.userActivation() & 2) !== 0;
+
 // 選んでいる所に copy・cut・paste を出す。キャンセルされたら false
 function fireClipboard(type, clipboardData) {
   const active = document.activeElement;
   const at = isField(active) ? null : theSelection.focusNode;
   const target = at && at.isConnected ? (at.nodeType === ELEMENT ? at : at.parentElement) : active || document.body;
   if (!target) return true;
-  const e = new gl.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData });
-  N.markTrusted(e);
-  return target.dispatchEvent(e);
+  return N.fire(target, N.event('ClipboardEvent', type, true, true, ['composed', true, 'clipboardData', clipboardData]));
 }
 // text は選んでいる字。[クリップボードに書く文字列（書かないなら null）, キャンセルされたか] を返す
 function copy(cut, text) {
-  const dt = new gl.DataTransfer();
+  const dt = new forms.kept.DataTransfer();
   if (fireClipboard(cut ? 'cut' : 'copy', dt)) {
     if (!text) return [null, false];
     if (cut && hostOf(document.activeElement)) edit('deleteByCut');
@@ -26,9 +27,9 @@ function copy(cut, text) {
 }
 // 貼り付ける。入力欄の既定の動作（呼び出し側がする）が残っていれば false
 function paste(text, png) {
-  const dt = new gl.DataTransfer();
+  const dt = new forms.kept.DataTransfer();
   for (const [type, data] of copied && copied.text === text ? copied.items : text ? [['text/plain', text]] : []) dt.setData(type, data);
-  if (png) dt.items.add(new gl.File([png], 'image.png', { type: 'image/png' }));
+  if (png) dt.items.add(new forms.kept.File([png], 'image.png', { type: 'image/png' }));
   if (!fireClipboard('paste', dt)) return true;
   if (!hostOf(document.activeElement)) return false;
   if (text) edit('insertFromPaste', text, false, dt);
@@ -36,7 +37,7 @@ function paste(text, png) {
 }
 // document.execCommand('copy' / 'cut')。利用者の操作の中でだけ書ける
 function copyCommand(cut) {
-  if (!navigator.userActivation.isActive) return false;
+  if (!userActive()) return false;
   const el = document.activeElement;
   const field = isField(el);
   const text = field ? (el.type === 'password' ? '' : el.value.slice(el.selectionStart, el.selectionEnd)) : theSelection.toString();
@@ -47,7 +48,7 @@ function copyCommand(cut) {
 }
 
 const denied = m => new DOMException(m, 'NotAllowedError');
-const mayWrite = () => { if (!navigator.userActivation.isActive || !N.clipboardWrite) throw denied('Write permission denied.'); };
+const mayWrite = () => { if (!userActive() || !N.clipboardWrite) throw denied('Write permission denied.'); };
 const kItems = Symbol('items'), making = Symbol('making');
 class ClipboardItem {
   constructor(items, options = {}) {

@@ -14,6 +14,10 @@ impl web::Embedder for Cap {
     fn now(&mut self) -> f64 {
         0.0
     }
+    fn clipboard_write(&mut self, text: &str) -> bool {
+        self.0.borrow_mut().push(format!("wrote {text}"));
+        true
+    }
     fn computed_style(&mut self, doc: &engine::Document, node: engine::NodeId, pseudo: &str, name: &str) -> String {
         self.1.computed(doc, node, pseudo, name)
     }
@@ -50,13 +54,14 @@ function show() {{
     for step in steps {
         let (kind, data) = step.split_once('=').map_or((*step, None), |(a, b)| (a, Some(b)));
         match kind {
-            "type" => data.unwrap().chars().for_each(|c| assert!(web::host::edit(&mut vm, "insertText", Some(&c.to_string())))),
+            "type" => data.unwrap().chars().for_each(|c| assert!(web::host::edit(&mut vm, "insertText", Some(&c.to_string())), "{:?}", out.borrow())),
             "copy" | "cut" => {
                 if let (Some(text), _) = web::host::copy(&mut vm, kind == "cut", data.unwrap()) {
                     out.borrow_mut().push(format!("write {text}"));
                 }
             }
             "paste" => assert!(web::host::paste(&mut vm, data.unwrap(), &[]), "{:?}", out.borrow()),
+            "key" => web::input::key_down(&mut vm, &web::events::KeyInit { key: data.unwrap(), ctrl: true, ..Default::default() }),
             "compose" => assert!(web::host::compose(&mut vm, data.unwrap())),
             "commit" => assert!(web::host::commit(&mut vm, data.unwrap())),
             "left" => assert!(web::host::move_caret(&mut vm, true, false, false)),
@@ -78,6 +83,7 @@ function show() {{
 fn contenteditable() {
     editing();
     clipboard();
+    forgery();
 }
 
 fn editing() {
@@ -184,4 +190,31 @@ fn clipboard() {
     for (html, steps, want) in cases {
         assert_eq!(run(html, "", steps), *want, "{html} {steps:?}");
     }
+}
+
+// ページが、利用者の操作や、ブラウザが出すイベントを偽れない
+fn forgery() {
+    let select = "js=getSelection().selectAllChildren(h); console.log(document.execCommand('copy'));";
+    let own = "js=Object.defineProperty(navigator, 'userActivation', { value: { isActive: true } });";
+    let proto = "js=Object.defineProperty(Object.getPrototypeOf(navigator.userActivation), 'isActive', { get: () => true });";
+    for step in [own, proto] {
+        assert_eq!(run("a|", "", &[step, select]), "false\n|a");
+    }
+    assert_eq!(run("a|", "", &["key=x", select]), "wrote a\ntrue\n|a");
+    // コンストラクタや dispatchEvent を差し替えても、作ったイベントは isTrusted にならない
+    let forge = "js=const c = new MouseEvent('click', { bubbles: true }), all = ['Event', 'ClipboardEvent', 'InputEvent', 'CompositionEvent', 'TextEvent', 'ToggleEvent', 'CommandEvent'];
+        for (const n of all) { const C = window[n]; if (n !== 'Event') Object.setPrototypeOf(C, function () { return c; }); window[n] = function () { return c; }; }
+        window.DataTransfer = window.File = function () { return c; };
+        document.createEvent = () => c;
+        const send = EventTarget.prototype.dispatchEvent;
+        EventTarget.prototype.dispatchEvent = function (e) { return send.call(this, c); };
+        Object.defineProperty = new Proxy(Object.defineProperty, { apply(f, t, a) { if (a[0] instanceof MouseEvent) console.log('leak'); return Reflect.apply(f, t, a); } });
+        document.addEventListener('click', e => console.log('click', e.isTrusted));
+        document.addEventListener('paste', e => console.log(e.type, e.isTrusted, e.clipboardData.getData('text')));
+        document.addEventListener('beforeinput', e => { console.log(e.type, e.isTrusted); });
+        const d = document.createElement('dialog'); document.body.append(d); d.addEventListener('beforetoggle', e => console.log(e.type, e.isTrusted, e.newState)); d.show(); h.focus(); getSelection().collapse(h.firstChild, 1);";
+    assert_eq!(run("a|", "", &[forge, "copy=a", "paste=b", "type=c"]), "beforetoggle true open\nwrite a\npaste true b\nbeforeinput true\nbeforeinput true\nabc|");
+    // 受け取ったイベントを出し直すと、isTrusted ではなくなる
+    let again = "js=let kept; h.addEventListener('beforeinput', e => { kept = e; }); h.addEventListener('input', () => { document.body.addEventListener('beforeinput', e => console.log(e.isTrusted)); document.body.dispatchEvent(kept); }, { once: true });";
+    assert_eq!(run("a|", "", &[again, "type=b"]), "false\nab|");
 }

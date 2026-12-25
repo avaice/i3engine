@@ -496,10 +496,9 @@ function deleteRange(host, back, unit) {
 
 // ---- 編集 ----
 function fire(host, name, inputType, data, isComposing, ranges, dataTransfer = null) {
-  const e = new InputEvent(name, { dataTransfer, bubbles: true, composed: true, cancelable: name === 'beforeinput' && inputType !== 'insertCompositionText', data, inputType, isComposing });
+  const e = N.event('InputEvent', name, true, name === 'beforeinput' && inputType !== 'insertCompositionText', ['data', data, 'inputType', inputType, 'isComposing', isComposing, 'dataTransfer', dataTransfer]);
   if (ranges) targets.set(e, ranges.map(([a, b]) => sr(...a, ...b)));
-  N.markTrusted(e);
-  return host.dispatchEvent(e);
+  return N.fire(host, e);
 }
 const deletes = {
   deleteContentBackward: [true, 'char'], deleteContentForward: [false, 'char'], deleteWordBackward: [true, 'word'], deleteWordForward: [false, 'word'],
@@ -507,10 +506,7 @@ const deletes = {
 };
 // 前からある textInput（UI Events の legacy TextEvent）。キャンセルされたら false
 function fireText(host, data) {
-  const e = document.createEvent('TextEvent');
-  e.initTextEvent('textInput', true, true, window, data);
-  N.markTrusted(e);
-  return host.dispatchEvent(e);
+  return N.fire(host, N.event('TextEvent', 'textInput', true, true, ['data', data]));
 }
 // 編集を 1 つする。編集できる所にフォーカスがなければ false。quiet なら beforeinput を出さない（execCommand）。
 // 貼り付けの中身 dt は、書式を持てる要素では data の代わりに dataTransfer で伝える
@@ -551,9 +547,7 @@ function edit(inputType, data = null, quiet = false, dt = null) {
 // ---- 変換中の文字列（日本語入力など） ----
 let composing = null; // { host, t, at, text }
 function fireComposition(host, name, data) {
-  const e = new CompositionEvent(name, { bubbles: true, composed: true, cancelable: name === 'compositionstart', data });
-  N.markTrusted(e);
-  host.dispatchEvent(e);
+  N.fire(host, N.event('CompositionEvent', name, true, name === 'compositionstart', ['data', data]));
 }
 function rewrite(text) {
   const c = composing;
@@ -660,7 +654,7 @@ def(D, 'execCommand', function execCommand(name, ui, value = '') {
 });
 def(D, 'queryCommandSupported', function queryCommandSupported(name) { return /^(copy|cut)$/i.test(name) || Object.hasOwn(commands, String(name).toLowerCase()); });
 def(D, 'queryCommandEnabled', function queryCommandEnabled(name) {
-  if (/^(copy|cut)$/i.test(name)) return navigator.userActivation.isActive;
+  if (/^(copy|cut)$/i.test(name)) return userActive();
   return Object.hasOwn(commands, String(name).toLowerCase()) && (isField(document.activeElement) || !!hostOf(document.activeElement));
 });
 

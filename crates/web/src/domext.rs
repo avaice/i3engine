@@ -516,7 +516,8 @@ pub(crate) fn init(vm: &mut Vm) {
     crate::mutation::register_range_hook(vm, n);
     i3engine_js::builtins::method(vm, n, "checkInsert", 3, crate::dom::check_insert);
     i3engine_js::builtins::method(vm, n, "pointerCapture", 1, crate::dialog::capture);
-    i3engine_js::builtins::method(vm, n, "markTrusted", 1, crate::events::mark_trusted);
+    i3engine_js::builtins::method(vm, n, "event", 5, crate::events::make_event);
+    i3engine_js::builtins::method(vm, n, "fire", 2, crate::events::fire_made);
     i3engine_js::builtins::method(vm, n, "dialogOpened", 2, crate::dialog::opened);
     i3engine_js::builtins::method(vm, n, "dialogClosed", 1, crate::dialog::closed);
     i3engine_js::builtins::method(vm, n, "topLayer", 2, crate::dialog::top_layer);
