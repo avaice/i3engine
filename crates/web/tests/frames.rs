@@ -313,3 +313,73 @@ fn released() {
     inner.run("console.log(made, freed > 1900);");
     check(&log, "2000 true");
 }
+
+// 中の要素に focus() すると、外の文書のフォーカスは iframe に移る。出どころの違う文書からは移せない
+#[test]
+fn focus_moves_through_frames() {
+    let (_turn, log) = start();
+    let watch = "for (const type of ['focus', 'blur']) document.addEventListener(type, (e) => { console.log(document.title, type, e.target.id); Promise.resolve().then(() => console.log(document.title, 'settled')); }, true);";
+    let open = |url: &str| {
+        let mut outer = log.open("<title>outer</title><body><input id=o><iframe id=f src=/in></iframe>", "https://example.com/", Context::default());
+        let mut inner = log.open("<title>inner</title><body><input id=i>", url, Context::default());
+        outer.hold(&mut inner, &[SITE]);
+        outer.run(watch);
+        inner.run(watch);
+        (outer, inner)
+    };
+    let (mut outer, mut inner) = open("https://example.com/in");
+    outer.run("o.focus(); f.contentDocument.getElementById('i').focus(); console.log(document.activeElement.id, f.contentDocument.activeElement.id)");
+    check(&log, "outer focus o\nouter blur o\nouter focus f\ninner focus i\nf i\nouter settled\nouter settled\nouter settled\ninner settled");
+    // 中の要素にフォーカスが残っていても、外のフォーカスは戻ってくる
+    outer.run("o.focus()");
+    log.take();
+    inner.run("i.focus()");
+    check(&log, "outer blur o\nouter focus f\nouter settled\nouter settled");
+    // 途中で外されたら、移さない
+    outer.run("o.focus(); i = f.contentDocument.getElementById('i'); i.blur(); f.onfocus = () => i.remove()");
+    log.take();
+    inner.run("i.focus(); console.log(document.activeElement.tagName)");
+    check(&log, "outer blur o\nouter focus f\nBODY\nouter settled\nouter settled");
+
+    // 打った字の change も、途中で microtask を動かさない
+    let (mut outer, mut inner) = open("https://example.com/in");
+    outer.run("o.focus(); o.onchange = () => { console.log('change'); Promise.resolve().then(() => console.log('changed')); }");
+    let o = Page::focused(&outer.vm).unwrap();
+    web::host::typed(&mut outer.vm, o, Some("a"), "insertText", (1, 1, false));
+    log.take();
+    inner.run("i.focus(); console.log('end')");
+    check(&log, "change\nouter blur o\nouter focus f\ninner focus i\nend\ninner settled\nchanged\nouter settled\nouter settled");
+    // リスナーが例外を投げても同じ
+    outer.run("onerror = () => { console.log('error'); return true; }; o.focus(); f.addEventListener('focus', () => { Promise.resolve().then(() => console.log('thrown')); throw 1; })");
+    inner.run("i.blur()");
+    log.take();
+    inner.run("i.focus(); console.log('end')");
+    check(&log, "outer blur o\nouter focus f\nerror\ninner focus i\nend\ninner settled\nouter settled\nouter settled\nthrown");
+
+    let (mut outer, mut inner) = open("https://other.example/in");
+    outer.run("o.focus()");
+    log.take();
+    inner.run("i.focus()");
+    outer.run("console.log(document.activeElement.id)");
+    check(&log, "inner focus i\ninner settled\no");
+}
+
+// 外の文書のリスナーが打ち切られたら、focus() を呼んだ側も打ち切る。途中で外れた iframe には移さない
+#[test]
+fn focus_stops_with_the_outer_page() {
+    let (_turn, log) = start();
+    let html = "<body><input id=o><iframe id=f src=/in></iframe>";
+    let mut outer = log.open(html, "https://example.com/", Context::default());
+    let mut middle = log.open(html, "https://example.com/in", Context::default());
+    let mut inner = log.open("<body><input id=i>", "https://example.com/in", Context::default());
+    outer.hold(&mut middle, &[SITE]);
+    middle.hold(&mut inner, &[SITE, SITE]);
+    outer.run("f.onfocus = () => alert('stop'); f.onblur = () => {}");
+    inner.run("for (;;) { try { i.focus(); } catch { console.log('caught'); } finally { console.log('finally'); } i.blur(); parent.parent.o.focus(); }");
+    check(&log, "alert stop");
+    outer.run("o.focus(); f.onfocus = () => { f.contentWindow.f.remove(); }");
+    middle.run("f.onfocus = () => console.log('focus on a removed frame')");
+    inner.run("i.focus()");
+    middle.run("console.log(document.activeElement.tagName)");
+    check(&log, "BODY");
+}
