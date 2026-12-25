@@ -205,7 +205,8 @@ pub trait Embedder {
     }
     /// resizeTo / resizeBy（ウィンドウの外側の大きさ。CSS px）。従わなくてもよい
     fn resize_window(&mut self, _width: f64, _height: f64) {}
-    /// 乱数の種（crypto.getRandomValues）。0 なら時刻から作る
+    /// 乱数の種（crypto.getRandomValues と WebSocket）。4 回呼んで混ぜるので、呼ぶたびに、暗号に使える別の値を返す。
+    /// 0 のままなら時刻だけから作り、暗号には使えない
     fn random(&mut self) -> u64 {
         0
     }
@@ -292,7 +293,7 @@ pub struct Page {
     pub(crate) net: net::NetState,
     pub(crate) sockets: websocket::State,
     pub(crate) storage: storage::Stores,
-    pub(crate) rng: u64,
+    pub(crate) random: encoding::Random,
     pub(crate) zips: zip::Zips,
     pub(crate) u8_ctor: Value,
     pub(crate) events: events::State,
@@ -370,7 +371,7 @@ impl Page {
             net: net::NetState::new(),
             sockets: Default::default(),
             storage: Default::default(),
-            rng: 0,
+            random: encoding::Random::default(),
             zips: zip::Zips::default(),
             u8_ctor: Value::UNDEFINED,
             events: events::State::new(),

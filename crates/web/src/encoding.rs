@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use i3engine_js::builtins::{self, arg};
 use i3engine_js::string::Chars;
 use i3engine_js::{R, Value, Vm};
+use sha2::{Digest, Sha256};
 
 use crate::page;
 
@@ -427,28 +428,36 @@ pub fn dom_error(vm: &mut Vm, msg: &str, name: &str) -> Value {
 
 // ---- 乱数 ----
 
-fn next_random(vm: &Vm) -> u64 {
-    let p = page(vm);
-    if p.rng == 0 {
-        let t = p.embedder.now().to_bits();
-        p.rng = p.embedder.random() ^ t ^ 0x9e37_79b9_7f4a_7c15;
-        if p.rng == 0 {
-            p.rng = 0x2545_f491_4f6c_dd1d;
+/// 暗号に使える乱数。種と通し番号の SHA-256 を順に出すので、出したものから、種もほかの出力も分からない
+#[derive(Default)]
+pub(crate) struct Random {
+    seed: Option<[u8; 32]>,
+    count: u64,
+}
+
+impl Random {
+    fn fill(&mut self, seed: [u8; 32], out: &mut [u8]) {
+        for part in out.chunks_mut(32) {
+            let hash = Sha256::new().chain_update(seed).chain_update(self.count.to_le_bytes()).finalize();
+            part.copy_from_slice(&hash[..part.len()]);
+            self.count += 1;
         }
     }
-    // xorshift64*
-    let mut x = p.rng;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    p.rng = x;
-    x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
 pub(crate) fn random_bytes(vm: &Vm, out: &mut [u8]) {
-    for part in out.chunks_mut(6) {
-        part.copy_from_slice(&(next_random(vm) >> 16).to_le_bytes()[..part.len()]);
-    }
+    let p = page(vm);
+    let seed = match p.random.seed {
+        Some(seed) => seed,
+        None => {
+            let mut hash = Sha256::new().chain_update(p.embedder.now().to_bits().to_le_bytes());
+            for _ in 0..4 {
+                hash.update(p.embedder.random().to_le_bytes());
+            }
+            *p.random.seed.insert(hash.finalize().into())
+        }
+    };
+    p.random.fill(seed, out);
 }
 
 /// random(view): 中身を乱数で埋める
@@ -471,4 +480,22 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     let g = vm.global;
     builtins::method(vm, g, "btoa", 1, btoa);
     builtins::method(vm, g, "atob", 1, atob);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Random;
+
+    #[test]
+    fn random() {
+        let mut random = Random::default();
+        let (mut long, mut short) = ([0; 80], [0; 4]);
+        random.fill([1; 32], &mut long);
+        random.fill([1; 32], &mut short);
+        assert_ne!(long[..16], long[32..48]);
+        assert_ne!(long[..4], short);
+        let mut other = [0; 80];
+        Random::default().fill([2; 32], &mut other);
+        assert_ne!(long, other);
+    }
 }
