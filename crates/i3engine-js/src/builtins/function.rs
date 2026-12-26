@@ -1,6 +1,6 @@
 //! Function、関数の prototype、arguments
 
-use super::{arg, ctor, method, method_sym};
+use super::{arg, ctor, method};
 use crate::bytecode;
 use crate::object::{Desc, Loc, R};
 use crate::shape::{self, CONFIGURABLE, ObjKind, WRITABLE};
@@ -39,14 +39,14 @@ pub fn init(vm: &mut Vm) {
     let fp = vm.intr.function_proto;
     let c = ctor(vm, "Function", 1, function_ctor, fp);
     vm.intr.function_ctor = c;
-    method(vm, fp, "call", 1, call);
+    vm.intr.call_fn = method(vm, fp, "call", 1, call);
     method(vm, fp, "apply", 2, apply);
     method(vm, fp, "bind", 1, bind);
     method(vm, fp, "toString", 0, to_string);
     let k = vm.atoms.sym_has_instance;
-    let f = method_sym(vm, fp, k, "[Symbol.hasInstance]", 1, has_instance);
+    let f = super::native(vm, "[Symbol.hasInstance]", 1, has_instance);
     vm.intr.has_instance_fn = f;
-    // 書き込めない
+    // 書き込めない。後から属性を変えると辞書になり、call などの IC が効かなくなる
     let _ = vm.define_own(fp, k, Desc::data(f, 0));
 
     // %ThrowTypeError%。ジェネレータの return の目印にも使う

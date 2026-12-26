@@ -321,6 +321,7 @@ pub struct Ic {
     pub shape: u32,
     /// 見つかった所: 0 = 自分のインライン、1 = 自分の props、2 = プロトタイプ（holder）のインライン、3 = 遷移して足す、
     /// 4 = 遷移して props に足す、6 = getter（holder のインライン。holder が 0 なら自分）
+    /// 7 = 配列の length、8 = 文字列のメソッド、9 = プロトタイプの鎖の終わり（holder）までどこにもない
     pub kind: u8,
     /// インラインならオブジェクトの先頭からのバイト数、props なら番号
     pub off: u32,

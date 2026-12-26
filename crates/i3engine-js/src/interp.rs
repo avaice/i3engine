@@ -1322,7 +1322,7 @@ impl Vm {
                             throw!(self.type_error("Cannot read properties of null or undefined"));
                         }
                         let key = tri!(self.to_key(acc));
-                        acc = tri!(self.get_v(obj, key));
+                        acc = tri!(self.get_by_key(obj, key));
                     }
                     star!();
                 }
@@ -1921,8 +1921,11 @@ impl Vm {
                     let first = rd16(bc, pc + 4) as usize;
                     let n = rd16(bc, pc + 6) as usize;
                     pc += 8;
-                    let callee = *reg!(fr);
-                    let this = *reg!(tr);
+                    let (mut callee, mut this, mut first, mut n) = (*reg!(fr), *reg!(tr), first, n);
+                    // f.call(...) は、f をじかに呼ぶ
+                    if callee == self.intr.call_fn && n > 0 && self.is_callable(this) {
+                        (callee, this, first, n) = (this, *reg!(first), first + 1, n - 1);
+                    }
                     save!();
                     // JS の関数ならフレームを積むだけ
                     if self.heap_is_object(callee) && self.obj_kind(callee) == ObjKind::Function {
@@ -2965,6 +2968,8 @@ impl Vm {
             }
             // 配列の length
             7 => Some(self.fixed(obj, 0)),
+            // どこにもないプロパティ
+            9 => (e.holder == 0 || self.heap.r32(Value(e.holder).off()) == e.holder_shape && self.ic_mid_ok(e)).then_some(Value::UNDEFINED),
             _ => None,
         }
     }
@@ -3036,16 +3041,32 @@ impl Vm {
         if unsafe { &*code }.ics.is_empty() {
             return Ok(v);
         }
-        let s = self.shape_of(obj);
-        let kind = self.obj_kind(obj);
-        let exotic_ok = match kind {
-            ObjKind::Proxy | ObjKind::Primitive => false,
-            ObjKind::Host if self.is_exotic_host(obj) => false,
-            ObjKind::TypedArray => !self.is_canonical_numeric(key),
-            _ => true,
-        };
-        if !shape::is_dict(&self.heap, s) && exotic_ok {
-            self.learn_get_deep(obj, s, key, ic, code);
+        if let Some(e) = self.find_ic(obj, key) {
+            unsafe { &mut *code }.set_ic(ic, e);
+            self.prop_cache[Self::prop_slot(e.shape, key)] = (key.0, e);
+        }
+        Ok(v)
+    }
+
+    /// 計算したキー（to_key の結果）で読む
+    fn get_by_key(&mut self, obj: Value, key: Value) -> R<Value> {
+        if key.is_smi() || !self.heap_is_object(obj) {
+            return self.get_v(obj, key);
+        }
+        let h = self.heap.r32(obj.off());
+        let slot = Self::prop_slot(h, key);
+        let (k, e) = self.prop_cache[slot];
+        let known = k == key.0 && e.shape == h;
+        if known {
+            if let Some(v) = self.ic_read(obj, &e) {
+                return Ok(v);
+            }
+        }
+        let v = self.get(obj, key, obj)?;
+        if !known {
+            if let Some(e) = self.find_ic(obj, key) {
+                self.prop_cache[Self::prop_slot(e.shape, key)] = (key.0, e);
+            }
         }
         Ok(v)
     }
@@ -3081,64 +3102,60 @@ impl Vm {
         ((shape >> 3) ^ (key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16) as usize & (crate::vm::PROP_CACHE - 1)
     }
 
-    fn learn_get(&mut self, key: Value, ic: u32, code: *mut Code, e: bytecode::Ic) {
-        unsafe { &mut *code }.set_ic(ic, e);
-        self.prop_cache[Self::prop_slot(e.shape, key)] = (key.0, e);
-    }
-
-    /// 自身から 2 段上までのデータと getter を IC に覚える。
-    fn learn_get_deep(&mut self, obj: Value, s: Value, key: Value, ic: u32, code: *mut Code) {
-        let (mut holder, mut hs, mut mid) = (obj, s, 0u32);
+    /// 自身から 2 段上までのデータと getter と、どこにもないことを、IC の形にする
+    fn find_ic(&mut self, obj: Value, key: Value) -> Option<bytecode::Ic> {
+        let s = self.shape_of(obj);
+        let own = match self.obj_kind(obj) {
+            ObjKind::Proxy | ObjKind::Primitive => false,
+            ObjKind::Host if self.is_exotic_host(obj) => false,
+            ObjKind::TypedArray => !self.is_canonical_numeric(key),
+            _ => true,
+        };
+        if shape::is_dict(&self.heap, s) || !own {
+            return None;
+        }
+        let mut e = bytecode::Ic { shape: s.0, ..Default::default() };
+        let (mut holder, mut hs) = (obj, s);
         for depth in 0..3 {
             if let Some((loc, attrs)) = self.find_own(holder, key) {
                 if attrs & shape::NATIVE != 0 {
-                    if depth == 0 && key == self.atoms.length && self.obj_kind(obj) == ObjKind::Array {
-                        let e = bytecode::Ic { shape: s.0, kind: 7, off: 0, holder: 0, holder_shape: 0, mid: 0 };
-                        self.learn_get(key, ic, code, e);
-                    }
-                    return;
+                    e.kind = 7;
+                    return (depth == 0 && key == self.atoms.length && self.obj_kind(obj) == ObjKind::Array).then_some(e);
                 }
-                let crate::object::Loc::Field(off) = loc else { return };
-                let accessor = attrs & shape::ACCESSOR != 0;
-                let Some(rel) = self.ic_slot_off(holder, hs, off) else { return };
-                // 自身のデータも、いま見つけたスロットをそのまま使う。
-                if depth == 0 && !accessor {
-                    let kind = if rel & IC_OUT == 0 { 0 } else { 1 };
-                    let e = bytecode::Ic { shape: s.0, kind, off: rel & !IC_OUT, holder: 0, holder_shape: 0, mid: 0 };
-                    self.learn_get(key, ic, code, e);
-                    return;
+                let crate::object::Loc::Field(off) = loc else { return None };
+                e.off = self.ic_slot_off(holder, hs, off)?;
+                if attrs & shape::ACCESSOR != 0 {
+                    e.kind = 6;
+                } else if depth > 0 {
+                    e.kind = 2;
+                } else if e.off & IC_OUT != 0 {
+                    e.kind = 1;
+                    e.off &= !IC_OUT;
                 }
-                let e = bytecode::Ic {
-                    shape: s.0,
-                    kind: if accessor { 6 } else { 2 },
-                    off: rel,
-                    holder: if depth == 0 { 0 } else { holder.0 },
-                    holder_shape: if depth == 0 { 0 } else { hs.0 },
-                    mid,
-                };
-                self.learn_get(key, ic, code, e);
-                return;
-            }
-            if depth == 2 {
-                return;
+                return Some(e);
             }
             let p = shape::proto(&self.heap, hs);
-            if !p.is_ref() || p == Value::NULL || !self.heap_is_object(p) {
-                return;
+            if p == Value::NULL {
+                e.kind = 9;
+                return Some(e);
+            }
+            if depth == 2 || !self.heap_is_object(p) {
+                return None;
             }
             let ps = self.shape_of(p);
             if shape::is_dict(&self.heap, ps)
                 || matches!(self.obj_kind(p), ObjKind::Proxy | ObjKind::Primitive | ObjKind::TypedArray)
                 || self.is_exotic_host(p)
             {
-                return;
+                return None;
             }
             if depth == 1 {
-                mid = hs.0;
+                e.mid = hs.0;
             }
-            holder = p;
-            hs = ps;
+            (holder, hs) = (p, ps);
+            (e.holder, e.holder_shape) = (p.0, ps.0);
         }
+        None
     }
 
     /// holder の中の位置を IC の off に（インラインはバイト数、props は IC_OUT | 番号）
