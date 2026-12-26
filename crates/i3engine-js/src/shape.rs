@@ -222,10 +222,15 @@ pub fn children(h: &Heap, s: Value, out: &mut impl FnMut(Value)) {
 
 /// 形のセルを初期化する（確保は呼び出し側）
 pub fn init(h: &mut Heap, s: Value, kind: ObjKind, proto: Value, inline: u32, flags: u32) {
+    init_fixed(h, s, kind, proto, kind.fixed(), inline, flags)
+}
+
+/// 固定フィールドの数が種類で決まらない形
+pub fn init_fixed(h: &mut Heap, s: Value, kind: ObjKind, proto: Value, fixed: u32, inline: u32, flags: u32) {
     let o = s.off();
     h.w32(o, header(Kind::Shape, flags));
     h.wv(o + 4, proto);
-    h.w32(o + 24, kind as u32 | kind.fixed() << 8 | inline.min(255) << 16);
+    h.w32(o + 24, kind as u32 | fixed << 8 | inline.min(255) << 16);
 }
 
 /// 子の形として、親の中身を写して key を足したものを作る

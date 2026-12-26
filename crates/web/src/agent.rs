@@ -149,7 +149,7 @@ impl Drop for Window {
         frames::disconnect(vm);
         vm.detach_window_proxy();
         page.close();
-        let size = page.doc.memory() + page.canvas.memory();
+        let size = page.doc.memory() + page.canvas.memory() + page.media.memory();
         vm.retire_realm(realm, page, size);
         // 今の Realm のままだと、GC が捨てられない
         vm.switch_realm(if before == realm { 0 } else { before });
