@@ -1642,7 +1642,8 @@ impl Vm {
                 }
                 Op::Negate => {
                     if acc.is_smi() && acc.as_smi() != 0 {
-                        acc = Value::smi(-acc.as_smi());
+                        let n = -(acc.as_smi() as i64);
+                        acc = Value::try_smi(n).unwrap_or_else(|| self.number(n as f64));
                     } else {
                         save!();
                         let x = tri!(self.to_numeric(acc));
