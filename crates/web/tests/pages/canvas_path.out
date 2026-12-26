@@ -1,0 +1,16 @@
+30 255 0
+0 255 0 255 true false
+10 TypeError TypeError
+true false true
+IndexSizeError TypeError RangeError RangeError
+TypeError TypeError TypeError TypeError
+TypeError TypeError TypeError CanvasPattern [object Path2D]
+true true
+#aabbcc 1 butt rgba(1, 2, 3, 0.25) 1,2,3,1,2,3 italic 12px A, B
+TypeError IndexSizeError SyntaxError
+true round
+#aabbcc miter
+true true number 0 TypeError
+true 5 4
+RangeError
+no error

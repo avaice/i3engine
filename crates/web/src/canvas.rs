@@ -1,14 +1,18 @@
 //! <canvas> の 2D 描画（CanvasRenderingContext2D）
 //!
 //! 絵は要素ごとに 0xAARRGGBB（乗算していない）で持ち、変わった絵はアプリが take_changes で受け取って画面に重ねる。
-//! 描画の状態（変形・スタイル・経路・save/restore）と WebIDL の検査は js/canvas.js が持ち、
-//! ここは画素に関わること（塗り・線・クリップ・合成・影・画素の読み書き・PNG）だけを N.cv* として渡す。
+//! ここは画素に関わること（塗り・線・クリップ・合成・影・画素の読み書き・PNG）を受け持つ。
+//! 描画の状態（変形・スタイル・経路・save/restore）と、よく呼ばれるメソッドは context.rs にある。
+//! 画像や ImageData を扱うメソッドは js/canvas.js が N.cv* を使って作る。
 //! 経路は画面の座標の折れ線にして、AA つきの濃さ（raster.rs）を作り、色（paint.rs）と合成して書く。
 //! 字の形と寸法はアプリに聞く（Embedder::text_metrics・text_coverage）。
 
+mod context;
 mod paint;
+mod path;
 mod raster;
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -23,7 +27,9 @@ use crate::binding::{iface, proto, str_arg, this_element, wrap};
 use crate::encoding::{bytes_of, dom_error, new_u8};
 use crate::net::{seal, unseal};
 use crate::page;
-use paint::{Paint, composite, pack, unpack};
+use context::{Look, Objects, Style};
+use paint::{Kind, Paint, composite, pack, unpack};
+use path::Path;
 use raster::{Mask, Mat, Stroke, Sub};
 
 struct Canvas {
@@ -35,32 +41,46 @@ struct Canvas {
     changed: bool,
     /// 別のサイトの画像を描いた（画素を読ませない）
     tainted: bool,
-    gen_: u32, // 描き方を最初の値に戻した回数
-    clip: Option<Rc<Vec<u8>>>,
-    stack: Vec<Option<Rc<Vec<u8>>>>,
+    look: Look,
+    /// save() したもの
+    stack: Vec<Look>,
+    /// 今の経路（画面の座標）
+    path: Path,
 }
 
 impl Canvas {
-    fn new(node: NodeId, ctx: Value, width: usize, height: usize, gen_: u32) -> Canvas {
-        Canvas { node, ctx, width, height, pixels: alloc::vec![0; width * height], changed: true, tainted: false, gen_, clip: None, stack: Vec::new() }
+    fn new(node: NodeId, ctx: Value, width: usize, height: usize) -> Canvas {
+        Canvas { node, ctx, width, height, pixels: alloc::vec![0; width * height], changed: true, tainted: false, look: Look::default(), stack: Vec::new(), path: Path::default() }
     }
 
     fn bounds(&self) -> (i32, i32, i32, i32) {
         (0, 0, self.width as i32, self.height as i32)
+    }
+
+    // fillStyle・strokeStyle のオブジェクト（save() したものも）
+    fn styles(&mut self) -> impl Iterator<Item = &mut Style> {
+        core::iter::once(&mut self.look).chain(&mut self.stack).flat_map(Look::styles)
     }
 }
 
 #[derive(Default)]
 pub struct State {
     list: Vec<Canvas>,
+    /// 前に使った context の番号
+    last: usize,
+    objects: Objects,
     /// 絵を持ったまま解放された要素（まだアプリに伝えていない）
     gone: Vec<NodeId>,
 }
 
 impl State {
     /// 要素と文脈は、片方が生きていれば両方生かす
-    pub(crate) fn trace(&self, gc: &Gc, wrappers: &[Value], out: &mut Vec<Value>) {
-        for c in self.list.iter().filter(|c| c.ctx.0 != 0) {
+    pub(crate) fn trace(&mut self, gc: &Gc, wrappers: &[Value], out: &mut Vec<Value>) {
+        self.objects.trace(gc, out);
+        for c in self.list.iter_mut().filter(|c| c.ctx.0 != 0) {
+            if gc.is_marked(c.ctx) {
+                out.extend(c.styles().filter_map(|s| if let Style::Object(v) = *s { Some(v) } else { None }).filter(|&v| !gc.is_marked(v)));
+            }
             let Some(&w) = wrappers.get(c.node.index()).filter(|w| w.0 != 0) else { continue };
             match (gc.is_marked(w), gc.is_marked(c.ctx)) {
                 (true, false) => out.push(c.ctx),
@@ -73,7 +93,11 @@ impl State {
     pub(crate) fn sweep(&mut self, gc: &Gc) {
         for c in self.list.iter_mut().filter(|c| c.ctx.0 != 0 && !gc.is_marked(c.ctx)) {
             c.ctx = Value(0);
+            // 描き方が持っているオブジェクトも回収される
+            c.look = Look::default();
+            c.stack.clear();
         }
+        self.objects.sweep(gc, self.list.iter().map(context::held).sum());
     }
 
     /// 解放された要素の絵を捨てる（番号が次の要素に使われる前に呼ぶ）
@@ -98,9 +122,15 @@ fn size_of(vm: &Vm, node: NodeId) -> (usize, usize) {
 
 // context の番号
 fn canvas_of(vm: &mut Vm, ctx: Value) -> R<usize> {
-    let list = &page(vm).canvas.list;
-    match list.iter().position(|c| c.ctx.0 != 0 && c.ctx == ctx) {
-        Some(index) => Ok(index),
+    let state = &mut page(vm).canvas;
+    if state.list.get(state.last).is_some_and(|c| c.ctx.0 != 0 && c.ctx == ctx) {
+        return Ok(state.last);
+    }
+    match state.list.iter().position(|c| c.ctx.0 != 0 && c.ctx == ctx) {
+        Some(index) => {
+            state.last = index;
+            Ok(index)
+        }
         None => Err(vm.type_error("Illegal invocation")),
     }
 }
@@ -110,7 +140,7 @@ pub(crate) fn size_set(vm: &mut Vm, node: NodeId) {
     let Some(index) = page(vm).canvas.list.iter().position(|c| c.node == node) else { return };
     let (width, height) = size_of(vm, node);
     let canvas = &mut page(vm).canvas.list[index];
-    *canvas = Canvas::new(node, canvas.ctx, width, height, canvas.gen_.wrapping_add(1));
+    *canvas = Canvas::new(node, canvas.ctx, width, height);
 }
 
 fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
@@ -129,7 +159,7 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         return Ok(ctx);
     }
     let (width, height) = size_of(vm, node);
-    page(vm).canvas.list.push(Canvas::new(node, ctx, width, height, 0));
+    page(vm).canvas.list.push(Canvas::new(node, ctx, width, height));
     Ok(ctx)
 }
 
@@ -139,37 +169,11 @@ fn canvas_getter(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     Ok(wrap(vm, node))
 }
 
-// Float64Array の中身
-fn f64s(vm: &Vm, v: Value) -> Vec<f64> {
-    match bytes_of(vm, v) {
-        Some(b) => b.chunks_exact(8).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect(),
-        None => Vec::new(),
-    }
-}
-
-fn mat_of(d: &[f64]) -> Mat {
-    if d.len() >= 6 { [d[0], d[1], d[2], d[3], d[4], d[5]] } else { raster::IDENT }
-}
-
-struct Cs {
-    alpha: f32,
-    op: u8,
-    shadow: [f32; 4],
-    blur: f64,
-    ox: f64,
-    oy: f64,
-}
-
-fn parse_cs(d: &[f64]) -> Cs {
-    let g = |i: usize| d.get(i).copied().unwrap_or(0.0);
-    Cs { alpha: g(0) as f32, op: g(1) as u8, shadow: [g(2) as f32 / 255.0, g(3) as f32 / 255.0, g(4) as f32 / 255.0, g(5) as f32], blur: g(6), ox: g(7), oy: g(8) }
-}
-
 // 範囲 [x0, x1) × [y0, y1) の画素を src（乗算済みの色）と合成する。whole は範囲の外でも src が透明として扱う演算
 fn run(c: &mut Canvas, (x0, y0, x1, y1): (i32, i32, i32, i32), op: u8, whole: bool, mut src: impl FnMut(i32, i32) -> [f32; 4]) {
     let (cw, chh) = (c.width as i32, c.height as i32);
     let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(cw), y1.min(chh));
-    let clip = c.clip.clone();
+    let clip = c.look.clip.clone();
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y * cw + x) as usize;
@@ -181,22 +185,76 @@ fn run(c: &mut Canvas, (x0, y0, x1, y1): (i32, i32, i32, i32), op: u8, whole: bo
             if s[3] <= 0.0 && !whole {
                 continue;
             }
-            if op == 0 && s[3] >= 1.0 && k == 255 {
-                c.pixels[i] = pack(s);
-                continue;
-            }
-            let d = unpack(c.pixels[i]);
-            let mut r = composite(s, d, op);
-            if k != 255 {
-                let t = f32::from(k) / 255.0;
-                for j in 0..4 {
-                    r[j] = d[j] + (r[j] - d[j]) * t;
-                }
-            }
-            c.pixels[i] = pack(r);
+            c.pixels[i] = blend(s, c.pixels[i], op, k);
         }
     }
     c.changed = true;
+}
+
+// 0 が続く数
+fn zeros(cover: &[u8]) -> usize {
+    let mut n = 0;
+    while cover[n..].first_chunk::<8>().is_some_and(|c| u64::from_ne_bytes(*c) == 0) {
+        n += 8;
+    }
+    n + cover[n..].iter().take_while(|c| **c == 0).count()
+}
+
+// mask（canvas の中に収まるもの）の濃さで paint を合成する。mask の外を変えない演算だけ
+fn cover(c: &mut Canvas, mask: &Mask, paint: &Paint, op: u8, alpha: f32) {
+    let clip = c.look.clip.clone();
+    let solid = matches!(paint.kind, Kind::Solid(_));
+    // 近くの列で前に計算した画素。単色は、同じ濃さ・クリップ・下の色なら同じ結果になる
+    let mut memo = [((0, 0, 0), 0); 4];
+    for (row, cover) in mask.a.chunks_exact(mask.w).enumerate() {
+        let y = mask.y0 + row as i32;
+        let start = y as usize * c.width + mask.x0 as usize;
+        let pixels = &mut c.pixels[start..start + mask.w];
+        let mut x = 0;
+        while x < mask.w {
+            let cov = cover[x];
+            if cov == 0 {
+                x += zeros(&cover[x..]);
+                continue;
+            }
+            let (at, pixel) = (x, &mut pixels[x]);
+            x += 1;
+            let k = clip.as_ref().map_or(255, |m| m[start + at]);
+            if k == 0 {
+                continue;
+            }
+            let (key, value) = &mut memo[at % 4];
+            if !solid || *key != (cov, k, *pixel) {
+                *key = (cov, k, *pixel);
+                let p = paint.at(f64::from(mask.x0) + at as f64 + 0.5, f64::from(y) + 0.5);
+                let t = f32::from(cov) / 255.0 * alpha;
+                let s = [p[0] * t, p[1] * t, p[2] * t, p[3] * t];
+                *value = if s[3] > 0.0 { blend(s, *pixel, op, k) } else { *pixel };
+            }
+            *pixel = *value;
+        }
+    }
+    c.changed = true;
+}
+
+// 下の画素 pixel に、色 s（乗算済み）をクリップの濃さ k で合成した画素
+fn blend(s: [f32; 4], pixel: u32, op: u8, k: u8) -> u32 {
+    if op == 0 && s[3] >= 1.0 && k == 255 {
+        return pack(s);
+    }
+    // 全部消す
+    if op == 6 && s[3] >= 1.0 && k == 255 {
+        return 0;
+    }
+    let d = unpack(pixel);
+    let mut r = composite(s, d, op);
+    if k != 255 {
+        let t = f32::from(k) / 255.0;
+        for j in 0..4 {
+            r[j] = d[j] + (r[j] - d[j]) * t;
+        }
+    }
+    pack(r)
 }
 
 fn gaussian(plane: &mut [f32], w: usize, h: usize, sigma: f64) {
@@ -262,14 +320,15 @@ impl Geo {
 }
 
 // geo の形を paint で塗って、影と一緒に書く
-fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint, cs: &Cs) {
-    let whole = matches!(cs.op, 1 | 2 | 5 | 7 | 9);
+fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint) {
+    let (op, ga) = (c.look.op(), c.look.alpha());
+    let whole = matches!(op, 1 | 2 | 5 | 7 | 9);
     let full = c.bounds();
-    let ga = cs.alpha;
-    if cs.shadow[3] > 0.0 && (cs.ox != 0.0 || cs.oy != 0.0 || cs.blur != 0.0) {
-        let sigma = cs.blur / 2.0;
+    let (shadow, blur, ox, oy) = c.look.shadow();
+    if shadow[3] > 0.0 && (ox != 0.0 || oy != 0.0 || blur != 0.0) {
+        let sigma = blur / 2.0;
         let pad = ceil(sigma * 3.0) as i32;
-        let (dx, dy) = (floor(cs.ox + 0.5) as i32, floor(cs.oy + 0.5) as i32);
+        let (dx, dy) = (floor(ox + 0.5) as i32, floor(oy + 0.5) as i32);
         // 影が画面に落ちる所に重なる範囲だけ作る
         let want = (full.0 - dx - pad, full.1 - dy - pad, full.2 - dx + pad, full.3 - dy + pad);
         if let Some(mask) = geo.mask(want) {
@@ -286,9 +345,9 @@ fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint, cs: &Cs) {
             }
             gaussian(&mut plane, pw, ph, sigma);
             let (bx, by) = (mask.x0 - pad + dx, mask.y0 - pad + dy);
-            let [r, g, b, a] = cs.shadow;
+            let [r, g, b, a] = shadow;
             let region = if whole { full } else { (bx, by, bx + pw as i32, by + ph as i32) };
-            run(c, region, cs.op, whole, |x, y| {
+            run(c, region, op, whole, |x, y| {
                 let (u, v) = (x - bx, y - by);
                 if u < 0 || v < 0 || u >= pw as i32 || v >= ph as i32 {
                     return [0.0; 4];
@@ -297,17 +356,19 @@ fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint, cs: &Cs) {
                 [r * k, g * k, b * k, k]
             });
         } else if whole {
-            run(c, full, cs.op, whole, |_, _| [0.0; 4]);
+            run(c, full, op, whole, |_, _| [0.0; 4]);
         }
     }
     let Some(mask) = geo.mask(full) else {
         if whole {
-            run(c, full, cs.op, whole, |_, _| [0.0; 4]);
+            run(c, full, op, whole, |_, _| [0.0; 4]);
         }
         return;
     };
-    let region = if whole { full } else { (mask.x0, mask.y0, mask.x0 + mask.w as i32, mask.y0 + mask.h as i32) };
-    run(c, region, cs.op, whole, |x, y| {
+    if !whole {
+        return cover(c, &mask, paint, op, ga);
+    }
+    run(c, full, op, whole, |x, y| {
         let (u, v) = (x - mask.x0, y - mask.y0);
         if u < 0 || v < 0 || u >= mask.w as i32 || v >= mask.h as i32 {
             return [0.0; 4];
@@ -320,34 +381,6 @@ fn draw(c: &mut Canvas, geo: &Geo, paint: &Paint, cs: &Cs) {
         let p = paint.at(f64::from(x) + 0.5, f64::from(y) + 0.5);
         [p[0] * k, p[1] * k, p[2] * k, p[3] * k]
     });
-}
-
-fn paint_args<'a>(vm: &Vm, desc: Value, pixels: Value, store: &'a mut Vec<f64>) -> Option<Paint<'a>> {
-    *store = f64s(vm, desc);
-    let bytes: &'a [u8] = unseal(vm, pixels).map_or(&[][..], |b| &*b.0);
-    Paint::parse(store, bytes)
-}
-
-// ctx, path, rule, paint, pixels, cs
-fn cv_fill(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let path = f64s(vm, arg(args, 1));
-    let evenodd = vm.to_number(arg(args, 2))? != 0.0;
-    let cs = parse_cs(&f64s(vm, arg(args, 5)));
-    let mut store = Vec::new();
-    let Some(paint) = paint_args(vm, arg(args, 3), arg(args, 4), &mut store) else { return Ok(Value::UNDEFINED) };
-    taint(vm, index, arg(args, 4));
-    let c = &mut page(vm).canvas.list[index];
-    let subs = raster::flatten(&path, &raster::IDENT, 0.05);
-    draw(c, &Geo::Subs(subs, evenodd), &paint, &cs);
-    Ok(Value::UNDEFINED)
-}
-
-fn stroke_of(d: &[f64]) -> Option<Stroke> {
-    if d.len() < 5 {
-        return None;
-    }
-    Some(Stroke { width: d[0], cap: d[1] as u8, join: d[2] as u8, miter: d[3], offset: d[4], dash: d[5..].to_vec() })
 }
 
 // 線の輪郭を画面の座標で作る
@@ -370,66 +403,27 @@ fn stroke_outline(path: &[f64], m: &Mat, st: &Stroke) -> Option<Vec<Sub>> {
     Some(out)
 }
 
-// ctx, path, matrix, stroke, paint, pixels, cs
-fn cv_stroke(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let path = f64s(vm, arg(args, 1));
-    let m = mat_of(&f64s(vm, arg(args, 2)));
-    let Some(st) = stroke_of(&f64s(vm, arg(args, 3))) else { return Ok(Value::UNDEFINED) };
-    let cs = parse_cs(&f64s(vm, arg(args, 6)));
-    let mut store = Vec::new();
-    let Some(paint) = paint_args(vm, arg(args, 4), arg(args, 5), &mut store) else { return Ok(Value::UNDEFINED) };
-    taint(vm, index, arg(args, 5));
-    let c = &mut page(vm).canvas.list[index];
-    let Some(subs) = stroke_outline(&path, &m, &st) else { return Ok(Value::UNDEFINED) };
-    draw(c, &Geo::Subs(subs, false), &paint, &cs);
-    Ok(Value::UNDEFINED)
-}
-
-// ctx, path, rule
-fn cv_clip(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let path = f64s(vm, arg(args, 1));
-    let evenodd = vm.to_number(arg(args, 2))? != 0.0;
-    let c = &mut page(vm).canvas.list[index];
-    let subs = raster::flatten(&path, &raster::IDENT, 0.05);
-    let (w, h) = (c.width, c.height);
-    let mut next = alloc::vec![0u8; w * h];
-    if let Some(mask) = raster::rasterize(&subs, evenodd, c.bounds()) {
+fn clip(c: &mut Canvas, subs: &[Sub], evenodd: bool) {
+    let mut next = alloc::vec![0u8; c.width * c.height];
+    if let Some(mask) = raster::rasterize(subs, evenodd, c.bounds()) {
         for y in 0..mask.h {
             for x in 0..mask.w {
-                let i = (mask.y0 as usize + y) * w + mask.x0 as usize + x;
+                let i = (mask.y0 as usize + y) * c.width + mask.x0 as usize + x;
                 let m = u32::from(mask.a[y * mask.w + x]);
-                let old = c.clip.as_ref().map_or(255, |o| u32::from(o[i]));
+                let old = c.look.clip.as_ref().map_or(255, |o| u32::from(o[i]));
                 next[i] = (m * old / 255) as u8;
             }
         }
     }
-    c.clip = Some(Rc::new(next));
-    Ok(Value::UNDEFINED)
+    c.look.clip = Some(Rc::new(next));
 }
 
-// ctx, path
-fn cv_clear(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let path = f64s(vm, arg(args, 1));
-    let c = &mut page(vm).canvas.list[index];
-    let subs = raster::flatten(&path, &raster::IDENT, 0.05);
+// 経路の中を透明にする
+fn clear(c: &mut Canvas, path: &[f64]) {
+    let subs = raster::flatten(path, &raster::IDENT, 0.05);
     if let Some(mask) = raster::rasterize(&subs, false, c.bounds()) {
-        let region = (mask.x0, mask.y0, mask.x0 + mask.w as i32, mask.y0 + mask.h as i32);
-        run(c, region, 6, false, |x, y| {
-            let cov = mask.a[(y - mask.y0) as usize * mask.w + (x - mask.x0) as usize];
-            [0.0, 0.0, 0.0, f32::from(cov) / 255.0]
-        });
+        cover(c, &mask, &Paint::solid([0.0, 0.0, 0.0, 1.0]), 6, 1.0);
     }
-    Ok(Value::UNDEFINED)
-}
-
-fn cv_color(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let text = str_arg(vm, args, 0)?;
-    let Some(color) = engine::css::parse_color(&text) else { return Ok(Value::NULL) };
-    let (r, g, b, a) = color.rgba();
-    Ok(vm.array_from(&[Value::smi(i32::from(r)), Value::smi(i32::from(g)), Value::smi(i32::from(b)), Value::smi(i32::from(a))]))
 }
 
 // 画像のバイト列 → [幅, 高さ, RGBA]。読めなければ null
@@ -448,57 +442,14 @@ fn cv_decode(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     Ok(out)
 }
 
-fn cv_save(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let c = &mut page(vm).canvas.list[index];
-    let clip = c.clip.clone();
-    c.stack.push(clip);
-    Ok(Value::UNDEFINED)
-}
-
-fn cv_restore(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let c = &mut page(vm).canvas.list[index];
-    if let Some(clip) = c.stack.pop() {
-        c.clip = clip;
-    }
-    Ok(Value::UNDEFINED)
-}
-
-// 描くものが別のサイトの画像なら、画素を読めない canvas にする
-fn taint(vm: &Vm, index: usize, pixels: Value) {
-    if unseal(vm, pixels).is_some_and(|p| p.1) {
-        page(vm).canvas.list[index].tainted = true;
-    }
-}
-
 fn tainted(vm: &mut Vm, what: &str) -> Value {
     dom_error(vm, &format!("Failed to execute '{}': The canvas has been tainted by cross-origin data.", what), "SecurityError")
 }
 
-// 絵・クリップを最初の状態に（reset()）
-fn cv_reset(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let c = &mut page(vm).canvas.list[index];
-    c.pixels.fill(0);
-    c.clip = None;
-    c.stack.clear();
-    c.changed = true;
-    c.tainted = false;
+// ctx が context でなければ TypeError
+fn cv_check(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
+    canvas_of(vm, arg(args, 0))?;
     Ok(Value::UNDEFINED)
-}
-
-fn cv_gen(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    Ok(Value::smi(page(vm).canvas.list[index].gen_ as i32 & 0x3FFF_FFFF))
-}
-
-fn cv_size(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let c = &page(vm).canvas.list[index];
-    let (w, h) = (c.width as f64, c.height as f64);
-    let (w, h) = (vm.number(w), vm.number(h));
-    Ok(vm.array_from(&[w, h]))
 }
 
 // ctx, sx, sy, sw, sh, out（RGBA、sw*sh*4 バイト）
@@ -594,34 +545,6 @@ fn cv_put(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
-// path, rule, x, y
-fn cv_in_path(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let path = f64s(vm, arg(args, 0));
-    let evenodd = vm.to_number(arg(args, 1))? != 0.0;
-    let (x, y) = (vm.to_number(arg(args, 2))?, vm.to_number(arg(args, 3))?);
-    let subs = raster::flatten(&path, &raster::IDENT, 0.05);
-    Ok(Value::bool(raster::contains(&subs, evenodd, x, y)))
-}
-
-// path, matrix, stroke, x, y
-fn cv_in_stroke(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let path = f64s(vm, arg(args, 0));
-    let m = mat_of(&f64s(vm, arg(args, 1)));
-    let Some(st) = stroke_of(&f64s(vm, arg(args, 2))) else { return Ok(Value::FALSE) };
-    let (x, y) = (vm.to_number(arg(args, 3))?, vm.to_number(arg(args, 4))?);
-    let Some(subs) = stroke_outline(&path, &m, &st) else { return Ok(Value::FALSE) };
-    Ok(Value::bool(raster::contains(&subs, false, x, y)))
-}
-
-// 字の寸法 [幅, 基線から上, 基線から下]
-fn cv_measure(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let font = str_arg(vm, args, 0)?;
-    let text = str_arg(vm, args, 1)?;
-    let (w, a, d) = page(vm).embedder.text_metrics(&font, &text);
-    let (w, a, d) = (vm.number(w), vm.number(a), vm.number(d));
-    Ok(vm.array_from(&[w, a, d]))
-}
-
 // font の px の語を k 倍にする
 fn scale_font(font: &str, k: f64) -> String {
     let mut done = false;
@@ -678,34 +601,25 @@ fn transform_mask(src: &Mask, m: &Mat, bounds: (i32, i32, i32, i32)) -> Option<M
     Some(Mask { x0: left, y0: top, w, h, a })
 }
 
-// ctx, text, x, y, font, align, baseline, paint, pixels, cs, matrix
-fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
-    let text = str_arg(vm, args, 1)?;
-    let (x, y) = (vm.to_number(arg(args, 2))?, vm.to_number(arg(args, 3))?);
-    let font = str_arg(vm, args, 4)?;
-    let align = str_arg(vm, args, 5)?;
-    let baseline = str_arg(vm, args, 6)?;
-    let cs = parse_cs(&f64s(vm, arg(args, 9)));
-    let m = mat_of(&f64s(vm, arg(args, 10)));
-    let mut store = Vec::new();
-    let Some(paint) = paint_args(vm, arg(args, 7), arg(args, 8), &mut store) else { return Ok(Value::UNDEFINED) };
-    taint(vm, index, arg(args, 8));
+// (x, y) を揃える点にして、今の描き方で字を塗る
+fn draw_text(vm: &mut Vm, index: usize, text: &str, x: f64, y: f64) {
+    let look = &page(vm).canvas.list[index].look;
+    let m = look.m;
     // 字は k 倍の大きさで作る。縦横同じ倍率の拡大と移動だけなら、画面の座標に直接描ける
     let k = libm::sqrt(m[2] * m[2] + m[3] * m[3]);
-    if !x.is_finite() || !y.is_finite() || text.is_empty() || !(k > 0.0 && k.is_finite()) {
-        return Ok(Value::UNDEFINED);
+    if !(k > 0.0 && k.is_finite()) {
+        return;
     }
     let direct = m[1] == 0.0 && m[2] == 0.0 && m[0] == m[3] && m[0] > 0.0;
     let (x, y) = if direct { raster::apply(&m, x, y) } else { (x * k, y * k) };
-    let font = scale_font(&font, k);
-    let (width, ascent, descent) = page(vm).embedder.text_metrics(&font, &text);
-    let left = match align.as_str() {
+    let font = if k == 1.0 { Cow::Borrowed(look.font()) } else { Cow::Owned(scale_font(look.font(), k)) };
+    let (width, ascent, descent) = page(vm).embedder.text_metrics(&font, text);
+    let left = match look.align() {
         "center" => x - width / 2.0,
         "end" | "right" => x - width,
         _ => x,
     };
-    let base = match baseline.as_str() {
+    let base = match look.baseline() {
         "top" | "hanging" => y + ascent,
         "middle" => y + (ascent - descent) / 2.0,
         "bottom" | "ideographic" => y - descent,
@@ -714,20 +628,18 @@ fn cv_text(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let (bx, by) = (floor(left), floor(base - ascent));
     let (bw, bh) = (ceil(left + width) - bx + 1.0, ceil(base + descent) - by + 1.0);
     if !(bw > 0.0 && bh > 0.0 && bw * bh < 1.0e7) {
-        return Ok(Value::UNDEFINED);
+        return;
     }
     let (bw, bh) = (bw as usize, bh as usize);
     let mut coverage = alloc::vec![0u8; bw * bh];
-    page(vm).embedder.text_coverage(&font, &text, left - bx, base - by, &mut coverage, bw);
+    page(vm).embedder.text_coverage(&font, text, left - bx, base - by, &mut coverage, bw);
     let mut mask = Mask { x0: bx as i32, y0: by as i32, w: bw, h: bh, a: coverage };
-    let c = &mut page(vm).canvas.list[index];
     if !direct {
         let to_screen = [m[0] / k, m[1] / k, m[2] / k, m[3] / k, m[4], m[5]];
-        let Some(moved) = transform_mask(&mask, &to_screen, c.bounds()) else { return Ok(Value::UNDEFINED) };
+        let Some(moved) = transform_mask(&mask, &to_screen, page(vm).canvas.list[index].bounds()) else { return };
         mask = moved;
     }
-    draw(c, &Geo::Mask(mask), &paint, &cs);
-    Ok(Value::UNDEFINED)
+    context::fill_geo(vm, index, &Geo::Mask(mask), look.fill);
 }
 
 fn crc32(data: &[u8], mut crc: u32) -> u32 {
@@ -833,25 +745,17 @@ pub fn take_changes(vm: &mut Vm) -> Vec<(NodeId, usize, usize, Vec<u32>)> {
 
 pub(crate) fn natives(vm: &mut Vm, n: Value) {
     let list: &[(&str, u32, fn(&mut Vm, Value, &[Value]) -> R<Value>)] = &[
-        ("cvFill", 6, cv_fill),
-        ("cvStroke", 7, cv_stroke),
-        ("cvClip", 3, cv_clip),
-        ("cvClear", 2, cv_clear),
-        ("cvColor", 1, cv_color),
+        ("cvCheck", 1, cv_check),
+        ("cvClasses", 4, context::cv_classes),
+        ("cvPath", 2, context::cv_path),
+        ("cvMatrix", 1, context::cv_matrix),
+        ("cvPattern", 5, context::cv_pattern),
+        ("cvImage", 12, context::cv_image),
         ("cvDecode", 1, cv_decode),
-        ("cvSave", 1, cv_save),
-        ("cvRestore", 1, cv_restore),
-        ("cvReset", 1, cv_reset),
-        ("cvGen", 1, cv_gen),
-        ("cvSize", 1, cv_size),
         ("cvGet", 6, cv_get),
         ("cvPixels", 1, cv_pixels),
         ("cvScale", 10, cv_scale),
         ("cvPut", 10, cv_put),
-        ("cvInPath", 4, cv_in_path),
-        ("cvInStroke", 5, cv_in_stroke),
-        ("cvMeasure", 2, cv_measure),
-        ("cvText", 11, cv_text),
         ("cvPng", 1, cv_png),
     ];
     for &(name, len, f) in list {
@@ -864,4 +768,5 @@ pub(crate) fn init(vm: &mut Vm) {
     method(vm, cv, "getContext", 1, get_context);
     let o = proto(vm, iface::CANVAS_2D);
     builtins::accessor(vm, o, "canvas", Some(canvas_getter), None);
+    context::init(vm);
 }
