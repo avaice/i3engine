@@ -175,7 +175,7 @@ pub struct Vm {
     pub legacy: crate::builtins::regexp_legacy::State,
     pub depth: u32,
     /// 次に pulse を呼ぶまでの仕事の量
-    pub(crate) pulse: u32,
+    pub(crate) pulse: i32,
     /// root_shape の速い表 (proto, kind << 8 | inline, 形)
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする

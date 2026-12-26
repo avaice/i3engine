@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// 次に呼ぶまでの仕事の量（関数の呼び出しや、繰り返しの 1 回が 1）
-pub const WORK: u32 = 4096;
+pub const WORK: i32 = 4096;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 
@@ -14,16 +14,16 @@ pub fn set(hook: Option<fn()>) {
 
 /// left から work を引く。なくなったら関数を呼ぶ
 #[inline(always)]
-pub fn spend(left: &mut u32, work: u32) {
-    match left.checked_sub(work) {
-        Some(rest) => *left = rest,
-        None => beat(left),
+pub fn spend(left: &mut i32, work: i32) {
+    *left -= work;
+    if *left < 0 {
+        beat(left);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn beat(left: &mut u32) {
+fn beat(left: &mut i32) {
     *left = WORK;
     let hook = HOOK.load(Ordering::Relaxed);
     if hook != 0 {

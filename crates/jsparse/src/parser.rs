@@ -198,7 +198,7 @@ pub(crate) struct Parser<'a> {
     /// 型注釈がつくかもしれない項（括弧の中の項）の位置
     pub ts_item: u32,
     /// 次に pulse を呼ぶまでの仕事の量
-    pulse: u32,
+    pulse: i32,
 }
 
 impl<'a> Parser<'a> {
