@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use engine::{AttrNamespace, NodeId, NodeKind};
 use i3engine_js::builtins::{accessor, arg, method};
-use i3engine_js::shape::ObjKind;
+use i3engine_js::shape::{EXOTIC, ObjKind};
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::{iface, js_str, node_of, proto, str_arg, this_element, wrap};
@@ -168,7 +168,7 @@ fn dataset(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     Ok(cached(vm, el, CACHE_DATASET, |vm, n| {
         let pr = proto(vm, iface::DOM_STRING_MAP);
         let w = wrap(vm, n);
-        let shape = vm.exotic_shape(pr, 3);
+        let shape = vm.fixed_host_shape(pr, 3, EXOTIC);
         let o = vm.new_object(shape);
         vm.set_fixed(o, 0, vm.host_value(TAG_DATASET));
         vm.set_fixed(o, 1, w);
@@ -199,7 +199,7 @@ pub(crate) fn find_attr(vm: &Vm, el: NodeId, name: &str) -> Option<(String, Stri
 fn new_attr(vm: &mut Vm, owner: Value, name: &str, value: Value) -> Value {
     let n = vm.new_str(name);
     let pr = proto(vm, iface::ATTR);
-    let shape = vm.root_shape(ObjKind::Host, pr, 8);
+    let shape = vm.fixed_host_shape(pr, 8, 0);
     let o = vm.new_object(shape);
     vm.set_fixed(o, 0, vm.host_value(TAG_ATTR));
     vm.set_fixed(o, 1, owner);
@@ -424,7 +424,7 @@ fn attr_map(vm: &mut Vm, el: NodeId) -> Value {
     cached(vm, el, CACHE_ATTRS, |vm, n| {
         let pr = proto(vm, iface::NAMED_NODE_MAP);
         let w = wrap(vm, n);
-        let shape = vm.exotic_shape(pr, 3);
+        let shape = vm.fixed_host_shape(pr, 3, EXOTIC);
         let o = vm.new_object(shape);
         vm.set_fixed(o, 0, vm.host_value(TAG_ATTRMAP));
         vm.set_fixed(o, 1, w);

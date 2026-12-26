@@ -1,0 +1,12 @@
+TextMetrics 12 true true
+TextMetrics true true
+Attr true x 1 x null null
+Attr x 1 true
+DOMTokenList true 2 true x y
+NamedNodeMap true 3 x y true
+NodeList true true true
+HTMLCollection true true true
+HTMLAllCollection true true true
+DOMStringMap 0 1
+CSSStyleDeclaration true red
+CSSStyleDeclaration true true

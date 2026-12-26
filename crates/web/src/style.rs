@@ -12,7 +12,7 @@ use core::fmt::Write;
 
 use engine::{NodeId, NodeKind, QuirksMode, names};
 use i3engine_js::builtins::{accessor, arg, method};
-use i3engine_js::shape::ObjKind;
+use i3engine_js::shape::{EXOTIC, ObjKind};
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::{iface, js_str, node_of, proto, str_arg, wrap};
@@ -2142,7 +2142,7 @@ fn decl_keys(vm: &mut Vm, o: Value, out: &mut Vec<Value>) -> R<()> {
 fn new_decl(vm: &mut Vm, el: NodeId, tag: i32, pseudo: Value) -> Value {
     let pr = proto(vm, iface::CSS_STYLE_DECLARATION);
     let w = wrap(vm, el);
-    let shape = vm.exotic_shape(pr, 3);
+    let shape = vm.fixed_host_shape(pr, 3, EXOTIC);
     let o = vm.new_object(shape);
     vm.set_fixed(o, 0, vm.host_value(tag));
     vm.set_fixed(o, 1, w);

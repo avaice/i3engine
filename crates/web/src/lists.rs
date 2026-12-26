@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use engine::{Atom, Namespace, NodeId, NodeKind, names};
 use i3engine_js::builtins::{accessor, arg, method};
-use i3engine_js::shape::ObjKind;
+use i3engine_js::shape::{CALLABLE, EXOTIC, HTMLDDA, ObjKind};
 use i3engine_js::{Gc, R, Value, Vm};
 
 use crate::binding::{iface, js_str, node_of, proto, str_arg, wrap};
@@ -86,14 +86,14 @@ impl Lists {
 /// リストを作る。`collection` なら HTMLCollection
 pub(crate) fn new_list(vm: &mut Vm, root: NodeId, kind: Kind, items: Vec<NodeId>, collection: bool) -> Value {
     let pr = proto(vm, if collection { iface::HTML_COLLECTION } else { iface::NODE_LIST });
-    let shape = vm.exotic_shape(pr, 3);
+    let shape = vm.fixed_host_shape(pr, 3, EXOTIC);
     list_with_shape(vm, root, kind, items, shape)
 }
 
 /// document.all の HTMLAllCollection
 fn new_all(vm: &mut Vm, root: NodeId) -> Value {
     let pr = proto(vm, iface::HTML_ALL_COLLECTION);
-    let shape = vm.exotic_html_dda_shape(pr, 3);
+    let shape = vm.fixed_host_shape(pr, 3, EXOTIC | CALLABLE | HTMLDDA);
     list_with_shape(vm, root, Kind::All, Vec::new(), shape)
 }
 
@@ -520,7 +520,7 @@ const TOKEN_ATTRS: [Atom; 5] = [names::CLASS, names::REL, names::SANDBOX, names:
 pub(crate) fn new_tokens(vm: &mut Vm, el: NodeId, kind: u8) -> Value {
     let pr = proto(vm, iface::DOM_TOKEN_LIST);
     let w = wrap(vm, el);
-    let shape = vm.exotic_shape(pr, 3);
+    let shape = vm.fixed_host_shape(pr, 3, EXOTIC);
     let o = vm.new_object(shape);
     vm.set_fixed(o, 0, vm.host_value(TAG_TOKENS));
     vm.set_fixed(o, 1, w);

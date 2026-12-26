@@ -1233,7 +1233,7 @@ fn measure_text(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         _ => 0.0,
     };
     let Some(protos) = page(vm).canvas.objects.protos else { return Err(vm.type_error("Illegal invocation")) };
-    let shape = vm.exotic_shape(protos.metrics, METRICS_FIELDS);
+    let shape = vm.fixed_host_shape(protos.metrics, METRICS_FIELDS, 0);
     let out = vm.new_object(shape);
     let tag = vm.host_value(TAG_METRICS);
     vm.set_fixed(out, 0, tag);
