@@ -190,7 +190,8 @@ pub struct Vm {
     /// 実行中の組み込み関数（data を読むため）と new.target
     pub native_callee: Value,
     pub native_new_target: Value,
-    /// true になったら、動いているスクリプトを打ち切る。別のスレッドから止めるため
+    /// true になったら、動いているスクリプトを打ち切り、次も始めない。別のスレッドから止めるため。
+    /// 正規表現の照合など、組み込みの処理の途中では止まらない
     pub stop: Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>,
     /// abort で打ち切っている途中。一番外の呼び出しまで戻り、次の呼び出しを始めるまで続く
     pub(crate) aborting: bool,

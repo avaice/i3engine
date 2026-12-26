@@ -194,10 +194,15 @@ impl Vm {
     #[inline(never)]
     fn beat(&mut self) -> bool {
         jsparse::pulse::beat(&mut self.pulse);
-        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        if self.stopped() {
             self.abort();
         }
         self.aborting
+    }
+
+    /// stop が立っているか。立っている間は、打ち切ったままにして、次の呼び出しも始めない
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed))
     }
 
     /// 例外が abort によるものか。HOLE は JS に見せない値なので、呼び出しの引数や例外のプロパティにしない
@@ -218,7 +223,7 @@ impl Vm {
     #[inline(always)]
     fn enter(&mut self) -> R<()> {
         if self.aborting {
-            if self.entered > 0 {
+            if self.entered > 0 || self.stopped() {
                 return Err(Value::HOLE);
             }
             self.aborting = false;
@@ -3687,7 +3692,7 @@ impl Vm {
     /// マイクロタスクをすべて実行する。途中で打ち切られたら、残りは次に呼ばれたときに実行する
     pub fn run_jobs(&mut self) {
         self.note_stack();
-        self.aborting &= self.entered > 0;
+        self.aborting &= self.entered > 0 || self.stopped();
         while !self.aborting && let Some(job) = self.jobs.pop_front() {
             self.entered += 1;
             match job {
