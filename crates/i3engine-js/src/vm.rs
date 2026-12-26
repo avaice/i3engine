@@ -236,15 +236,14 @@ impl Vm {
     }
 
     pub fn new(heap_limit: usize) -> Box<Vm> {
-        Self::with_heap(Heap::new(heap_limit))
+        Self::try_new(heap_limit).expect("js heap")
     }
 
-    /// ヒープの番地を確保できなければ None
+    /// メモリを確保できなければ None
     pub fn try_new(heap_limit: usize) -> Option<Box<Vm>> {
-        Heap::try_new(heap_limit).map(Self::with_heap)
-    }
-
-    fn with_heap(heap: Heap) -> Box<Vm> {
+        let heap = Heap::try_new(heap_limit)?;
+        let mut stack = Vec::new();
+        stack.try_reserve_exact(STACK_MAX).ok()?;
         let mut vm = Box::new(Vm {
             heap,
             strings: StringTable::new(),
@@ -266,7 +265,7 @@ impl Vm {
             realm: 0,
             realms: alloc::vec![RealmData::default()],
             multi_realm: false,
-            stack: Vec::with_capacity(STACK_MAX),
+            stack,
             frames: Vec::new(),
             roots: Vec::new(),
             persistent: Vec::new(),
@@ -317,7 +316,7 @@ impl Vm {
         vm.note_stack();
         crate::builtins::init(&mut vm);
         vm.gc_enabled = true;
-        vm
+        Some(vm)
     }
 
     /// 外から呼ばれた所でスタックの底を覚える（保守的な走査の範囲）

@@ -9,7 +9,6 @@
 //! - 最下位ビットが 0: 内部のセル。`kind << 1 | flags << 8`
 
 use crate::value::Value;
-use alloc::vec;
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,21 +136,30 @@ const REGION: usize = 32 << 10;
 /// これ以上の大きさのセルは、大きなセルの領域に置く
 const LARGE_MIN: usize = 2048;
 
+/// 0 が n 個の表。確保できなければ None
+fn zeros(n: usize) -> Option<Vec<u64>> {
+    let layout = core::alloc::Layout::array::<u64>(n).ok()?;
+    // try_reserve と resize では、0 を書いて全部のページに触れてしまう
+    let base = unsafe { alloc::alloc::alloc_zeroed(layout) } as *mut u64;
+    (!base.is_null()).then(|| unsafe { Vec::from_raw_parts(base, n, n) })
+}
+
 impl Heap {
     pub fn new(limit: usize) -> Heap {
         Self::try_new(limit).expect("js heap")
     }
 
-    /// 番地を確保できなければ None
+    /// メモリを確保できなければ None
     pub fn try_new(limit: usize) -> Option<Heap> {
         let limit = align8(limit.max(1 << 20)).min(u32::MAX as usize & !7);
+        let bits = limit / 8 / 64 + 1;
+        let (starts, marks, clean) = (zeros(bits)?, zeros(bits)?, zeros(limit / PAGE / 64 + 1)?);
         let layout = core::alloc::Layout::from_size_align(limit, 4096).unwrap();
         // 中身は確保したときに 0 にする（alloc_zeroed は OS が 0 のページを渡すので触れるまで実メモリを使わない）
         let base = unsafe { alloc::alloc::alloc_zeroed(layout) };
         if base.is_null() {
             return None;
         }
-        let bits = limit / 8 / 64 + 1;
         let mut heap = Heap {
             base,
             limit,
@@ -162,8 +170,8 @@ impl Heap {
             large: Vec::new(),
             top: limit,
             big: Vec::new(),
-            starts: vec![0; bits],
-            marks: vec![0; bits],
+            starts,
+            marks,
             allocated: 0,
             live_after_gc: 0,
             census: None,
@@ -172,7 +180,7 @@ impl Heap {
             gc_count: 0,
             gc_fail: 0,
             discard: None,
-            clean: vec![0; limit / PAGE / 64 + 1],
+            clean,
             discarded: 0,
         };
         for (i, tag) in [ODDBALL_UNDEFINED, ODDBALL_NULL, ODDBALL_TRUE, ODDBALL_FALSE, ODDBALL_HOLE].into_iter().enumerate()
