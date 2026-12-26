@@ -84,6 +84,19 @@ pub enum Exit {
 
 /// IC の off: props の番号であることの印
 const IC_OUT: u32 = 1 << 31;
+/// for-in のキーの一覧を覚えるとき、たどるプロトタイプの数の上限
+const FOR_IN_PROTOS: usize = 4;
+
+/// for-in のキーの一覧（Vm::for_in_cache）
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ForInKeys {
+    /// 受け手の形（0 は空）
+    shape: u32,
+    keys: Value,
+    /// プロトタイプの形。変わっていれば使わない
+    protos: [u32; FOR_IN_PROTOS],
+}
+
 const MAX_FRAMES: usize = 10000;
 /// run が入れ子になって使ってよいスタックのバイト数。Kingy のアプリのスタックは 1MB
 const MAX_NATIVE_STACK: usize = 768 << 10;
@@ -2295,9 +2308,19 @@ impl Vm {
                     let mut i = (*reg!(r + 2)).as_smi() as u32;
                     let n = self.array_len(keys);
                     let mut found = None;
+                    // 一覧を作ったときの形のままなら、どのキーも o 自身に残っている
+                    let kept = i < n && {
+                        let s = self.shape_of(o);
+                        let e = &self.for_in_cache[Self::for_in_slot(s)];
+                        e.shape == s.0 && e.keys == keys
+                    };
                     while i < n {
                         let k = self.array_get(keys, i);
                         i += 1;
+                        if kept {
+                            found = Some(k);
+                            break;
+                        }
                         // 途中で消されたキーは飛ばす
                         save!();
                         let key = tri!(self.to_key(k));
@@ -3320,7 +3343,59 @@ impl Vm {
         }
     }
 
+    #[inline(always)]
+    fn for_in_slot(s: Value) -> usize {
+        (s.off() >> 3) as usize & (crate::vm::FOR_IN_CACHE - 1)
+    }
+
+    /// o のキーが形だけで決まるなら、一覧を使い回す
     fn for_in_keys(&mut self, o: Value) -> R<Value> {
+        let s = self.shape_of(o);
+        let slot = Self::for_in_slot(s);
+        let e = self.for_in_cache[slot];
+        if e.shape == s.0 && self.for_in_protos(o, false) == Some(e.protos) {
+            return Ok(e.keys);
+        }
+        let keys = self.collect_for_in_keys(o)?;
+        // Proxy などは集める途中で JS が動いて、形が変わっていることもある
+        if self.shape_of(o) == s {
+            if let Some(protos) = self.for_in_protos(o, true) {
+                self.for_in_cache[slot] = ForInKeys { shape: s.0, keys, protos };
+            }
+        }
+        Ok(keys)
+    }
+
+    /// o の for-in のキーが o の形だけで決まるなら、プロトタイプの形の並び（足りない所は 0）。
+    /// check なら、プロトタイプに列挙できるキーがないことも確かめる（形が同じなら変わらないので、覚えるときだけでよい）
+    fn for_in_protos(&self, o: Value, check: bool) -> Option<[u32; FOR_IN_PROTOS]> {
+        let mut protos = [0; FOR_IN_PROTOS];
+        let mut cur = o;
+        for i in 0.. {
+            let s = self.shape_of(cur);
+            let plain = matches!(self.obj_kind(cur), ObjKind::Plain | ObjKind::Array | ObjKind::Function | ObjKind::Native | ObjKind::Error | ObjKind::Host);
+            if !plain || shape::flags(&self.heap, s) & (shape::DICT | shape::EXOTIC) != 0 {
+                return None;
+            }
+            let elems = self.elems(cur);
+            if elems.0 != 0 && (self.heap.flags(elems) & crate::object::ELEM_DICT != 0 || self.array_len(elems) != 0) {
+                return None;
+            }
+            if i > 0 {
+                *protos.get_mut(i - 1)? = s.0;
+                if check && shape::has_enumerable(&self.heap, s) {
+                    return None;
+                }
+            }
+            cur = shape::proto(&self.heap, s);
+            if cur == Value::NULL {
+                break;
+            }
+        }
+        Some(protos)
+    }
+
+    fn collect_for_in_keys(&mut self, o: Value) -> R<Value> {
         let out = self.new_array(0);
         let n = self.roots.len();
         self.roots.push(out);

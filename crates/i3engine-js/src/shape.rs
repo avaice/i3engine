@@ -423,6 +423,18 @@ pub fn prune_transitions(h: &mut Heap, s: Value) {
     }
 }
 
+/// 列挙できるプロパティがあるか（辞書モードでない形だけ）
+pub fn has_enumerable(h: &Heap, s: Value) -> bool {
+    let mut c = s;
+    while c.0 != 0 && key(h, c).0 != 0 {
+        if info(h, c).0 & ENUMERABLE != 0 {
+            return true;
+        }
+        c = parent(h, c);
+    }
+    false
+}
+
 /// キーを足していった順に並べる（列挙の順番）
 pub fn keys_in_order(h: &Heap, s: Value, out: &mut alloc::vec::Vec<(Value, u32, u32)>) {
     let start = out.len();
