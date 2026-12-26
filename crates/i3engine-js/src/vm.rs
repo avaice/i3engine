@@ -505,6 +505,29 @@ impl Vm {
         self.host_shape(proto, inline, shape::EXOTIC | shape::CALLABLE | shape::HTMLDDA, 248)
     }
 
+    /// 固定フィールドを fixed 個持つ Host オブジェクトの形。
+    /// exotic_shape と root_shape の Host は 2 個で、その先はページが足すプロパティの置き場所
+    pub fn fixed_host_shape(&mut self, proto: Value, fixed: u32, flags: u32) -> Value {
+        const { assert!((ObjKind::Host as u8) < 32) }
+        let exotic = (flags & shape::EXOTIC != 0) as u8;
+        let callable = (flags & shape::CALLABLE != 0) as u8;
+        let key = (proto.0, ObjKind::Host as u8 | 0x80 | exotic << 5 | callable << 6, fixed as u8);
+        if let Some(&s) = self.root_shapes.get(&key) {
+            return s;
+        }
+        let s = self.alloc_shape();
+        shape::init_fixed(&mut self.heap, s, ObjKind::Host, proto, fixed, 0, flags);
+        self.add_root_shape(key, s, proto);
+        s
+    }
+
+    fn add_root_shape(&mut self, key: (u32, u8, u8), s: Value, proto: Value) {
+        self.root_shapes.insert(key, s);
+        if proto.is_ref() && self.heap.is_object(proto) {
+            self.mark_prototype(proto);
+        }
+    }
+
     fn host_shape(&mut self, proto: Value, inline: u32, flags: u32, tag: u8) -> Value {
         let key = (proto.0, ObjKind::Host as u8, tag ^ inline.min(3) as u8);
         if let Some(&s) = self.root_shapes.get(&key) {
@@ -512,10 +535,7 @@ impl Vm {
         }
         let s = self.alloc_shape();
         shape::init(&mut self.heap, s, ObjKind::Host, proto, inline, flags);
-        self.root_shapes.insert(key, s);
-        if proto.is_ref() && self.heap.is_object(proto) {
-            self.mark_prototype(proto);
-        }
+        self.add_root_shape(key, s, proto);
         s
     }
 
@@ -536,10 +556,7 @@ impl Vm {
             flags |= shape::CALLABLE;
         }
         shape::init(&mut self.heap, s, kind, proto, inline, flags);
-        self.root_shapes.insert(key, s);
-        if proto.is_ref() && self.heap.is_object(proto) {
-            self.mark_prototype(proto);
-        }
+        self.add_root_shape(key, s, proto);
         s
     }
 

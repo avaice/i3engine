@@ -148,6 +148,7 @@ impl Vm {
     }
     #[inline]
     pub fn set_fixed(&mut self, o: Value, i: u32, v: Value) {
+        debug_assert!(i < shape::fixed(&self.heap, self.shape_of(o)));
         self.heap.wv(o.off() + shape::fixed_offset(i), v)
     }
     #[inline]
@@ -1030,12 +1031,13 @@ impl Vm {
         let flags = shape::flags(&self.heap, s) | shape::DICT;
         // インラインの大きさは元の形と同じ（オブジェクトの大きさが変わらないように）
         let inline = shape::inline_cap(&self.heap, s);
-        shape::init(&mut self.heap, ns, kind, proto, inline, flags);
+        let fixed = shape::fixed(&self.heap, s);
+        shape::init_fixed(&mut self.heap, ns, kind, proto, fixed, inline, flags);
         self.heap.wv(o.off() + 4, d);
         self.heap.wv(o.off(), ns);
         // インラインのスロットは使わない
         for i in 0..inline {
-            let off = o.off() + 12 + 4 * (shape::fixed(&self.heap, s) + i);
+            let off = o.off() + 12 + 4 * (fixed + i);
             self.heap.wv(off, Value::UNDEFINED);
         }
     }

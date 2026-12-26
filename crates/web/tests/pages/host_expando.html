@@ -1,0 +1,47 @@
+<!doctype html>
+<div id=a class="x y" x=1 style="color: red"></div>
+<canvas id=c></canvas>
+<script>
+// ページが足したプロパティは、ブラウザのオブジェクトの中身を変えない
+const el = document.getElementById("a");
+const values = [{}, "text", 1.5, 7, Symbol()];
+const fill = (o) => {
+  const names = [Symbol(), ...values.map((_, i) => "own" + i)];
+  names.forEach((name, i) => { o[name] = values[i % values.length]; });
+  return names.every((name, i) => o[name] === values[i % values.length]);
+};
+
+const metrics = document.getElementById("c").getContext("2d").measureText("abc");
+const names = Object.keys(Object.getOwnPropertyDescriptors(TextMetrics.prototype)).filter((n) => typeof metrics[n] === "number");
+const read = () => names.map((n) => metrics[n]).join();
+const before = read();
+console.log("TextMetrics", names.length, fill(metrics), read() === before);
+Object.setPrototypeOf(metrics, Object.create(TextMetrics.prototype));
+delete metrics.own1;
+console.log("TextMetrics", read() === before, metrics.own0 === values[1]);
+
+const attr = el.getAttributeNode("x");
+console.log("Attr", fill(attr), attr.name, attr.value, attr.localName, attr.namespaceURI, attr.prefix);
+el.removeAttributeNode(attr);
+console.log("Attr", attr.name, attr.value, attr.ownerDocument === document);
+
+const list = el.classList;
+console.log("DOMTokenList", fill(list), list.length, list.contains("y"), list.value);
+
+const map = el.attributes;
+map.getNamedItem("class");
+console.log("NamedNodeMap", fill(map), map.length, map.getNamedItem("class").value, map.getNamedItem("class") === el.getAttributeNode("class"));
+
+for (const nodes of [document.querySelectorAll("div"), document.getElementsByTagName("div"), document.all]) {
+  console.log(nodes.constructor.name, fill(nodes), nodes[nodes.length - 1] !== undefined, [...nodes].includes(el));
+}
+
+const key = Symbol();
+el.dataset[key] = 1;
+console.log("DOMStringMap", Object.keys(el.dataset).length, el.dataset[key]);
+
+console.log("CSSStyleDeclaration", fill(el.style), el.style.color);
+const computed = getComputedStyle(el, "::before");
+const color = computed.color;
+console.log("CSSStyleDeclaration", fill(computed), computed.color === color);
+</script>
