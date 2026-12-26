@@ -813,9 +813,25 @@ impl Vm {
 
     pub fn drain(&mut self, work: &mut Vec<u32>) {
         let mut children: Vec<Value> = Vec::new();
-        while let Some(off) = work.pop() {
-            children.clear();
-            self.heap.children(off, &mut |v| children.push(v));
+        // 取り出したセルは、取り寄せを待つ間、列に並べておく（0 は空き。セルの位置は 0 にならない）
+        let mut coming = [0u32; AHEAD];
+        let (mut at, mut waiting) = (0, 0);
+        loop {
+            let next = work.pop().unwrap_or(0);
+            if next == 0 && waiting == 0 {
+                break;
+            }
+            if next != 0 {
+                self.heap.prefetch(next);
+                waiting += 1;
+            }
+            let off = core::mem::replace(&mut coming[at], next);
+            at = (at + 1) % AHEAD;
+            if off == 0 {
+                continue;
+            }
+            waiting -= 1;
+            self.heap.mark_children(work, off);
             if self.heap.kind(Value::from_off(off)) == Kind::Code {
                 let i = self.heap.r32(off + 4);
                 if i & crate::bytecode::LAZY_BIT != 0 {
@@ -833,13 +849,16 @@ impl Vm {
                         }
                     }
                 }
-            }
-            for &c in children.iter() {
-                self.heap.mark_value(work, c);
+                for c in children.drain(..) {
+                    self.heap.mark_value(work, c);
+                }
             }
         }
     }
 }
+
+/// 印をつけるときに、先に取り寄せておくセルの数
+const AHEAD: usize = 8;
 
 /// この回数 GC を越えて呼ばれなかった関数のバイトコードを捨てる
 const FLUSH_AGE: u8 = 8;
