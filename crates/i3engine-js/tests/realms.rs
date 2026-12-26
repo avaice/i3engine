@@ -85,7 +85,9 @@ fn retired_realms() {
 
     // 別の Realm が同じ番号を使っても混ざらない
     vm.eval_script("count = bare = null; for (let i = 0; i < 1000; i++) ({ i }); 0", "t").unwrap();
-    text(&mut vm, "(function f(n) { return n ? f(n - 1) : 0; })(50)"); // スタックに残ったものを消す
+    // スタックに残ったものを消す（JS のレジスタと、GC が保守的に走査する Rust のスタック）
+    text(&mut vm, "(function f(n) { return n ? f(n - 1) : 0; })(50)");
+    text(&mut vm, "(function f(n) { return n ? [n - 1].map(f)[0] : 0; })(50)");
     gcs(&mut vm);
     assert_eq!((dropped.get(), vm.realm_count()), (1, 1));
     let next = open(&mut vm, "inner");

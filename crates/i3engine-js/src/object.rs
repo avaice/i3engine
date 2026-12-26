@@ -1056,10 +1056,14 @@ impl Vm {
     }
 
     pub fn set_prototype_of(&mut self, o: Value, proto: Value) -> R<bool> {
-        for g in &mut self.guards[..GUARDS] {
-            *g += 1;
+        let before = shape::proto(&self.heap, self.shape_of(o));
+        let done = self.set_prototype_of_new(o, proto)?;
+        if shape::proto(&self.heap, self.shape_of(o)) != before {
+            for g in &mut self.guards[..GUARDS] {
+                *g += 1;
+            }
         }
-        self.set_prototype_of_new(o, proto)
+        Ok(done)
     }
 
     /// まだ何のプロトタイプにもなっていないオブジェクトの [[SetPrototypeOf]]

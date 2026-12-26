@@ -68,3 +68,11 @@ console.log(Object.getPrototypeOf(gen()) === Object.getPrototypeOf(Object.getPro
 async function* agen() { yield 1; }
 console.log(Object.getPrototypeOf(agen()) === agen.prototype);
 agen().next().then((x) => console.log(x.value, x.done));
+
+// 辞書になっているプロトタイプの、プロトタイプを入れ替える
+function D() { this.d = 1; }
+delete Object.assign(D.prototype, { t: 1 }).t;
+Object.setPrototypeOf(D.prototype, { set e(v) {} });
+repeat(9, () => new D());
+Object.setPrototypeOf(D.prototype, { set d(v) { console.log("set", v); } });
+new D();
