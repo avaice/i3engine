@@ -141,7 +141,7 @@ pub(crate) fn seal(vm: &mut Vm, bytes: Value) -> Value {
     vm.roots.push(proto);
     let shape = vm.exotic_shape(proto, 3);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_SEALED));
+    vm.set_fixed(o, 0, vm.host_value(TAG_SEALED));
     vm.set_fixed(o, 1, bytes);
     vm.roots.truncate(base);
     o
@@ -150,7 +150,7 @@ pub(crate) fn seal(vm: &mut Vm, bytes: Value) -> Value {
 /// バイト列か seal したもの。seal したものなら true も返す
 pub(crate) fn unseal(vm: &Vm, v: Value) -> Option<(&'static mut [u8], bool)> {
     if vm.heap_is_object(v) && vm.obj_kind(v) == i3engine_js::shape::ObjKind::Host {
-        return if vm.fixed(v, 0) == Value::smi(TAG_SEALED) { bytes_of(vm, vm.fixed(v, 1)).map(|b| (b, true)) } else { None };
+        return if vm.fixed(v, 0) == vm.host_value(TAG_SEALED) { bytes_of(vm, vm.fixed(v, 1)).map(|b| (b, true)) } else { None };
     }
     bytes_of(vm, v).map(|b| (b, false))
 }

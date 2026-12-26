@@ -2,6 +2,7 @@
 
 use crate::bytecode::Code;
 use crate::heap::{Heap, Kind, header};
+use crate::realm::RealmState;
 use crate::shape::{self, ObjKind};
 use crate::string::StringTable;
 use crate::value::Value;
@@ -39,6 +40,8 @@ values_struct!(Intrinsics {
     error_shape, arguments_shape, iter_result_shape, generator_shape, async_function_shape, class_ctor_shape,
     async_generator_shape, strict_arguments_shape, sloppy_function_shape, throw_type_error_accessor,
     typed_table, from_async_impl, temporal_table, intl_table,
+    // this と globalThis（iframe の中なら WindowProxy）と、WindowProxy を素通しにする前の中身
+    global_this, proxy_target, proxy_handler,
 });
 
 values_struct!(Atoms {
@@ -97,7 +100,6 @@ pub const HOST_NAMED_PROPERTIES_OBJECT: u16 = 128;
 pub const HOST_OVERRIDE_BUILTINS: u16 = 256;
 
 /// 現在でない Realm が持つ状態（現在の Realm の分は Vm の同名のフィールドにある）
-#[derive(Default)]
 pub struct RealmData {
     pub intr: Intrinsics,
     pub global: Value,
@@ -105,11 +107,51 @@ pub struct RealmData {
     pub global_lex_names: Vec<Value>,
     pub global_lex_values: Value,
     pub global_const: alloc::collections::BTreeSet<u32>,
+    pub global_var_names: alloc::collections::BTreeSet<u32>,
+    pub persistent: Vec<Value>,
+    pub legacy: crate::builtins::regexp_legacy::State,
+    pub user: *mut (),
+    pub eval_allowed: bool,
+    pub host: Option<Box<dyn crate::Host>>,
+}
+
+impl RealmData {
+    fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        let names = self.global_lex_names.iter().chain(self.persistent.iter()).chain([&self.global, &self.global_lex_values]);
+        self.intr.all().iter().chain(names).copied().chain(self.global_var_names.iter().map(|&n| Value(n)))
+    }
+}
+
+impl Default for RealmData {
+    fn default() -> RealmData {
+        RealmData {
+            intr: Default::default(),
+            global: Default::default(),
+            global_lex: Default::default(),
+            global_lex_names: Vec::new(),
+            global_lex_values: Default::default(),
+            global_const: Default::default(),
+            global_var_names: Default::default(),
+            persistent: Vec::new(),
+            legacy: Default::default(),
+            user: core::ptr::null_mut(),
+            eval_allowed: true,
+            host: None,
+        }
+    }
 }
 
 /// 組み込み関数の番号に Realm の番号を足した形（固定フィールド 0 の Smi）
 pub const NATIVE_INDEX_BITS: u32 = 18;
 pub const MAX_REALMS: usize = 1 << (30 - NATIVE_INDEX_BITS);
+
+/// reject されたのに処理されていない Promise。handled なら、知らせたあとで処理されたもの
+pub struct Rejection {
+    pub promise: Value,
+    pub reason: Value,
+    pub handled: bool,
+    pub realm: u32,
+}
 
 pub type NativeFn = fn(&mut Vm, Value, &[Value]) -> Result<Value, Value>;
 
@@ -117,6 +159,8 @@ pub struct Native {
     pub f: NativeFn,
     pub name: &'static str,
     pub length: u32,
+    /// 埋め込む側の関数。this の Host オブジェクトの Realm で動かす
+    pub(crate) host: bool,
 }
 
 pub struct Vm {
@@ -150,6 +194,11 @@ pub struct Vm {
     pub realms: Vec<RealmData>,
     /// Realm が 2 つ以上ある（1 つだけのときは切り替えの確認を省く）
     pub multi_realm: bool,
+    pub(crate) realm_info: Vec<crate::realm::RealmInfo>,
+    /// Rust の呼び出しが戻る先など、途中の GC で捨てない Realm
+    pub(crate) realm_pins: Vec<u32>,
+    /// 使い終えたが、まだ捨てていない Realm の数
+    pub(crate) retired: u32,
     /// レジスタ（フレームの中身）
     pub stack: Vec<Value>,
     pub frames: Vec<crate::interp::Frame>,
@@ -160,6 +209,8 @@ pub struct Vm {
     pub jobs: alloc::collections::VecDeque<crate::interp::Job>,
     pub stack_base: usize,
     pub gc_enabled: bool,
+    /// 仕様の組み込みオブジェクトを作っている途中
+    pub(crate) building: bool,
     pub symbol_counter: u32,
     pub host: Option<Box<dyn crate::Host>>,
     /// 埋め込む側（ブラウザ）が自由に使うポインタ。ネイティブ関数から自分の状態にたどり着くため
@@ -168,9 +219,8 @@ pub struct Vm {
     pub host_hooks: Option<HostHooks>,
     /// eval や new Function で文字をコードにしてよいか（CSP）
     pub eval_allowed: bool,
-    /// reject されたのに処理されていない Promise（promise, 理由, false）と、
-    /// 知らせたあとで処理された Promise（promise, 理由, true）。埋め込む側が take_rejections で受け取る
-    pub rejections: Vec<(Value, Value, bool)>,
+    /// 埋め込む側が take_rejections で受け取る
+    pub rejections: Vec<Rejection>,
     /// 受け手のない例外を先に受け取る（true を返せば Host::uncaught に回さない）。呼んでいる間は外れる
     pub error_hook: Option<fn(&mut Vm, Value) -> bool>,
     pub sources: Vec<alloc::sync::Arc<crate::bytecode::Source>>,
@@ -205,8 +255,8 @@ pub struct Vm {
     pub(crate) aborting: bool,
     /// Rust から始めた呼び出しとジョブの深さ
     pub(crate) entered: u32,
-    /// 関数ポインタ → natives の番号（実行時に作る組み込みの関数で使い回す）
-    pub native_ids: BTreeMap<usize, u32>,
+    /// 関数と名前のポインタ → natives の番号（実行時に作る組み込みの関数と、別の Realm で使い回す）
+    pub native_ids: BTreeMap<(usize, usize, usize), u32>,
     /// スクリプトの最上位の let・const・class（名前 → global_lex_values の番号）
     pub global_lex: BTreeMap<u32, u32>,
     pub global_lex_names: Vec<Value>,
@@ -223,6 +273,8 @@ pub struct Vm {
     /// ジェネレータの return で finally を走らせている間の値
     pub returning: Option<Value>,
     pub marker_result: Option<Value>,
+    /// 弱い参照の一覧（builtins/weak.rs）
+    pub(crate) weak: Option<Value>,
     pub returning_now: bool,
     pub yield_star_result: Value,
     pub yield_raw: bool,
@@ -273,6 +325,9 @@ impl Vm {
             realm: 0,
             realms: alloc::vec![RealmData::default()],
             multi_realm: false,
+            realm_info: alloc::vec![Default::default()],
+            realm_pins: Vec::new(),
+            retired: 0,
             stack,
             frames: Vec::new(),
             roots: Vec::new(),
@@ -280,6 +335,7 @@ impl Vm {
             jobs: Default::default(),
             stack_base: 0,
             gc_enabled: false,
+            building: true,
             symbol_counter: 0,
             host: None,
             user: core::ptr::null_mut(),
@@ -317,6 +373,7 @@ impl Vm {
             global_const: Default::default(),
             returning: None,
             marker_result: None,
+            weak: None,
             returning_now: false,
             yield_star_result: Value::UNDEFINED,
             yield_raw: false,
@@ -325,6 +382,7 @@ impl Vm {
         });
         vm.note_stack();
         crate::builtins::init(&mut vm);
+        vm.building = false;
         vm.gc_enabled = true;
         Some(vm)
     }
@@ -638,6 +696,15 @@ impl Vm {
     #[inline(never)]
     pub fn gc(&mut self) {
         self.heap.retire();
+        for info in self.realm_info.iter_mut() {
+            info.used = false;
+        }
+        let running: Vec<u32> = self.frames.iter().flat_map(|f| [f.caller_realm as u32, self.code_realm(f.code)]).chain(self.realm_pins.iter().copied()).chain([self.realm]).collect();
+        for r in running {
+            let owner = self.realm_info[r as usize].owner;
+            self.realm_info[owner as usize].used = true;
+            self.realm_info[r as usize].used = true;
+        }
         let mut work: Vec<u32> = Vec::with_capacity(1024);
         let roots: Vec<Value> = self
             .stack
@@ -648,14 +715,12 @@ impl Vm {
             .chain(self.atoms.all().iter())
             .chain(self.single_chars.iter())
             .chain(self.global_lex_names.iter())
-            .chain(self.realms.iter().flat_map(|r| {
-                r.intr.all().iter().chain(r.global_lex_names.iter()).chain([&r.global, &r.global_lex_values])
-            }))
             .copied()
+            .chain(self.realms.iter().zip(&self.realm_info).filter(|(_, info)| info.state == RealmState::Live).flat_map(|(r, _)| r.values()))
             .chain(self.global_var_names.iter().map(|&n| Value(n)))
-            .chain(self.rejections.iter().flat_map(|&(p, r, _)| [p, r]))
-            .chain(self.modules.iter().flat_map(|m| m.values()))
-            .chain(self.imports.iter().map(|i| i.promise))
+            .chain(self.rejections.iter().filter(|r| self.rooted(r.realm)).flat_map(|r| [r.promise, r.reason]))
+            .chain(self.modules.iter().filter(|m| self.rooted(m.realm)).flat_map(|m| m.values()))
+            .chain(self.imports.iter().filter(|i| self.rooted(i.realm)).map(|i| i.promise))
             .chain([
                 self.global,
                 self.global_lex_values,
@@ -664,6 +729,7 @@ impl Vm {
                 self.yield_star_result,
                 self.returning.unwrap_or(Value(0)),
                 self.marker_result.unwrap_or(Value(0)),
+                self.weak.unwrap_or(Value(0)),
             ])
             .collect();
         for v in roots {
@@ -690,30 +756,22 @@ impl Vm {
         self.heap.scan_conservative(&mut work, sp, base);
 
         self.drain(&mut work);
-        // WeakMap の値から生きた物が、ホストの別の物を生かすこともある
+        // WeakMap の値から生きた物が、ホストの別の物や、使い終えた Realm を生かすこともある
+        let mut rooted = alloc::vec![false; self.realms.len()];
         loop {
-            if let Some(mut h) = self.host.take() {
-                let mut more = Vec::new();
-                loop {
-                    h.trace(&crate::Gc { heap: &self.heap }, &mut more);
-                    if more.is_empty() {
-                        break;
-                    }
-                    for v in more.drain(..) {
-                        self.heap.mark_value(&mut work, v);
-                    }
-                    self.drain(&mut work);
-                }
-                self.host = Some(h);
-            }
+            while self.root_used_realms(&mut rooted, &mut work) | self.trace_hosts(&mut work) {}
             if !crate::builtins::weak::mark_values(self, &mut work) {
                 break;
             }
+            self.drain(&mut work);
         }
         crate::builtins::weak::process(self);
-        if let Some(mut h) = self.host.take() {
-            h.after_mark(&crate::Gc { heap: &self.heap });
-            self.host = Some(h);
+        self.free_realms();
+        for r in 0..self.realms.len() {
+            if let Some(mut h) = self.host_of(r).take() {
+                h.after_mark(&crate::Gc { heap: &self.heap });
+                *self.host_of(r) = Some(h);
+            }
         }
 
         // 弱い参照を消す
@@ -838,6 +896,105 @@ impl Vm {
         self.heap.sweep();
     }
 
+    /// Realm の中のものを、はじめから生かしておくか
+    fn rooted(&self, realm: u32) -> bool {
+        self.realm_info[realm as usize].state == RealmState::Live
+    }
+
+    fn host_of(&mut self, realm: usize) -> &mut Option<Box<dyn crate::Host>> {
+        if realm == self.realm as usize { &mut self.host } else { &mut self.realms[realm].host }
+    }
+
+    /// 使い終えた Realm のうち、中のものに印がついたものの大域に印をつける
+    fn root_used_realms(&mut self, rooted: &mut [bool], work: &mut Vec<u32>) -> bool {
+        if self.retired == 0 {
+            return false;
+        }
+        let mut any = false;
+        for r in 0..self.realms.len() {
+            let info = &self.realm_info[r];
+            if info.state != RealmState::Retired || !info.used || rooted[r] {
+                continue;
+            }
+            rooted[r] = true;
+            any = true;
+            let owner = info.owner as usize;
+            self.realm_info[owner].used = true;
+            let own = |realm: u32| realm as usize == r;
+            let values: Vec<Value> = self.realms[r]
+                .values()
+                .chain(self.rejections.iter().filter(|x| own(x.realm)).flat_map(|x| [x.promise, x.reason]))
+                .chain(self.modules.iter().filter(|m| own(m.realm)).flat_map(|m| m.values()))
+                .chain(self.imports.iter().filter(|i| own(i.realm)).map(|i| i.promise))
+                .collect();
+            for v in values {
+                self.heap.mark_value(work, v);
+            }
+        }
+        self.drain(work);
+        any
+    }
+
+    /// Host が生かすものに印をつける。印をつけたものがあれば true
+    fn trace_hosts(&mut self, work: &mut Vec<u32>) -> bool {
+        let mut any = false;
+        let mut more = Vec::new();
+        for r in 0..self.realms.len() {
+            if self.realm_info[r].state == RealmState::Retired && !self.realm_info[r].used {
+                continue;
+            }
+            let Some(mut h) = self.host_of(r).take() else { continue };
+            loop {
+                h.trace(&crate::Gc { heap: &self.heap }, &mut more);
+                if more.is_empty() {
+                    break;
+                }
+                any |= self.realms.len() > 1;
+                for v in more.drain(..) {
+                    self.heap.mark_value(work, v);
+                }
+                self.drain(work);
+            }
+            *self.host_of(r) = Some(h);
+        }
+        any
+    }
+
+    /// どこからも届かなくなった Realm を捨てる
+    fn free_realms(&mut self) {
+        if self.retired == 0 {
+            return;
+        }
+        for r in 0..self.realms.len() {
+            if self.realm_info[r].state != RealmState::Retired || self.realm_info[r].used {
+                continue;
+            }
+            self.retired -= 1;
+            self.rejections.retain(|x| x.realm as usize != r);
+            self.imports.retain(|i| i.realm as usize != r);
+            for m in self.modules.iter_mut().filter(|m| m.realm as usize == r) {
+                m.clear();
+            }
+            // Host は kept の中を指すことがあるので先に捨てる
+            drop(core::mem::take(&mut self.realms[r]));
+            self.realm_info[r] = crate::realm::RealmInfo { state: RealmState::Free, ..Default::default() };
+        }
+    }
+
+    /// 印のついたオブジェクトの Realm は、使い終えていても捨てられない
+    fn note_realm(&mut self, o: Value) {
+        let realm = match self.obj_kind(o) {
+            ObjKind::Native | ObjKind::Host => match self.fixed(o, 0) {
+                v if v.is_smi() => v.as_smi() as u32 >> NATIVE_INDEX_BITS,
+                _ => return,
+            },
+            ObjKind::Wrapped => self.fixed(o, 1).as_smi() as u32,
+            ObjKind::ShadowRealm => self.fixed(o, 0).as_smi() as u32,
+            _ => return,
+        };
+        self.realm_info[realm as usize].used = true;
+    }
+
     pub fn drain(&mut self, work: &mut Vec<u32>) {
         let mut children: Vec<Value> = Vec::new();
         // 取り出したセルは、取り寄せを待つ間、列に並べておく（0 は空き。セルの位置は 0 にならない）
@@ -859,7 +1016,15 @@ impl Vm {
             }
             waiting -= 1;
             self.heap.mark_children(work, off);
-            if self.heap.kind(Value::from_off(off)) == Kind::Code {
+            let kind = self.heap.kind(Value::from_off(off));
+            if self.retired > 0 && kind == Kind::Object {
+                self.note_realm(Value::from_off(off));
+            }
+            if kind == Kind::Code {
+                if self.retired > 0 {
+                    let realm = self.code_realm(Value::from_off(off)) as usize;
+                    self.realm_info[realm].used = true;
+                }
                 let i = self.heap.r32(off + 4);
                 if i & crate::bytecode::LAZY_BIT != 0 {
                     let l = &self.lazies[(i & !crate::bytecode::LAZY_BIT) as usize];

@@ -37,6 +37,8 @@ type Shelf = Rc<RefCell<Vec<(usize, String, Weak<RefCell<Area>>)>>>;
 pub(crate) struct Stores {
     areas: [Option<Rc<RefCell<Area>>>; 2],
     pub(crate) shelf: Shelf,
+    /// 使い終えた文書。保存した中身を読めないので、読んだ領域を shelf に置かない
+    pub(crate) closed: bool,
     loaded_origin: String,
     /// h_keys が返した名前の文字列を生かしておく配列（エンジンが受け取ったあと GC から守られないため）
     pub keys_hold: Option<Value>,
@@ -49,7 +51,7 @@ fn origin(vm: &Vm) -> String {
 }
 
 fn area(vm: &Vm, o: Value) -> Option<usize> {
-    if vm.heap_is_object(o) && vm.obj_kind(o) == i3engine_js::shape::ObjKind::Host && vm.fixed(o, 0) == Value::smi(TAG_STORAGE) {
+    if vm.heap_is_object(o) && vm.obj_kind(o) == i3engine_js::shape::ObjKind::Host && vm.fixed(o, 0) == vm.host_value(TAG_STORAGE) {
         Some(vm.fixed(o, 1).as_smi() as usize)
     } else {
         None
@@ -83,7 +85,9 @@ fn load(vm: &mut Vm, a: usize) {
     let found = shared.unwrap_or_else(|| {
         let items = if a == 0 { p.embedder.storage_load(&o) } else { p.embedder.session_load(&o) };
         let area = Rc::new(RefCell::new(Area { items, ..Area::default() }));
-        shelf.push((a, o.clone(), Rc::downgrade(&area)));
+        if !p.storage.closed {
+            shelf.push((a, o.clone(), Rc::downgrade(&area)));
+        }
         area
     });
     p.storage.areas[a] = Some(found);
@@ -298,7 +302,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let g = vm.global;
     for (i, name) in ["localStorage", "sessionStorage"].iter().enumerate() {
         let o = vm.new_object(shape);
-        vm.set_fixed(o, 0, Value::smi(TAG_STORAGE));
+        vm.set_fixed(o, 0, vm.host_value(TAG_STORAGE));
         vm.set_fixed(o, 1, Value::smi(i as i32));
         vm.put_str(g, name, o, WRITABLE | CONFIGURABLE | ENUMERABLE);
     }

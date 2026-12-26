@@ -8,7 +8,7 @@ use i3engine_js::string::Chars;
 use i3engine_js::{R, Value, Vm};
 use sha2::{Digest, Sha256};
 
-use crate::page;
+use crate::{Page, page};
 
 /// 中身のバイト列（次に確保するまでの間だけ有効）
 #[allow(clippy::mut_from_ref)]
@@ -445,9 +445,9 @@ impl Random {
     }
 }
 
-pub(crate) fn random_bytes(vm: &Vm, out: &mut [u8]) {
-    let p = page(vm);
-    let seed = match p.random.seed {
+/// 乱数の種。まだなければ embedder から作る
+pub(crate) fn random_seed(p: &mut Page) -> [u8; 32] {
+    match p.random.seed {
         Some(seed) => seed,
         None => {
             let mut hash = Sha256::new().chain_update(p.embedder.now().to_bits().to_le_bytes());
@@ -456,7 +456,12 @@ pub(crate) fn random_bytes(vm: &Vm, out: &mut [u8]) {
             }
             *p.random.seed.insert(hash.finalize().into())
         }
-    };
+    }
+}
+
+pub(crate) fn random_bytes(vm: &Vm, out: &mut [u8]) {
+    let p = page(vm);
+    let seed = random_seed(p);
     p.random.fill(seed, out);
 }
 

@@ -26,7 +26,7 @@ const CACHE_DATASET: u8 = 10;
 pub(crate) const CACHE_ATTRS: u8 = 12;
 
 fn el_of(vm: &Vm, o: Value, tag: i32) -> Option<NodeId> {
-    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == Value::smi(tag) {
+    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == vm.host_value(tag) {
         node_of(vm, vm.fixed(o, 1))
     } else {
         None
@@ -170,7 +170,7 @@ fn dataset(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
         let w = wrap(vm, n);
         let shape = vm.exotic_shape(pr, 3);
         let o = vm.new_object(shape);
-        vm.set_fixed(o, 0, Value::smi(TAG_DATASET));
+        vm.set_fixed(o, 0, vm.host_value(TAG_DATASET));
         vm.set_fixed(o, 1, w);
         o
     }))
@@ -201,7 +201,7 @@ fn new_attr(vm: &mut Vm, owner: Value, name: &str, value: Value) -> Value {
     let pr = proto(vm, iface::ATTR);
     let shape = vm.root_shape(ObjKind::Host, pr, 8);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_ATTR));
+    vm.set_fixed(o, 0, vm.host_value(TAG_ATTR));
     vm.set_fixed(o, 1, owner);
     vm.set_fixed(o, 2, n);
     vm.set_fixed(o, 3, value);
@@ -274,7 +274,7 @@ fn attr_node(vm: &mut Vm, el: NodeId, name: &str) -> R<Value> {
 }
 
 fn this_attr(vm: &mut Vm, this: Value) -> R<Value> {
-    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::Host && vm.fixed(this, 0) == Value::smi(TAG_ATTR) {
+    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::Host && vm.fixed(this, 0) == vm.host_value(TAG_ATTR) {
         Ok(this)
     } else {
         Err(vm.type_error("Illegal invocation"))
@@ -426,7 +426,7 @@ fn attr_map(vm: &mut Vm, el: NodeId) -> Value {
         let w = wrap(vm, n);
         let shape = vm.exotic_shape(pr, 3);
         let o = vm.new_object(shape);
-        vm.set_fixed(o, 0, Value::smi(TAG_ATTRMAP));
+        vm.set_fixed(o, 0, vm.host_value(TAG_ATTRMAP));
         vm.set_fixed(o, 1, w);
         o
     })

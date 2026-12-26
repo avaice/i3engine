@@ -13,13 +13,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{NodeId, NodeKind, names};
-use i3engine_js::builtins::{self, arg, closure, data};
+use i3engine_js::builtins::{self, arg, host_closure, data};
 use i3engine_js::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, ObjKind, WRITABLE};
 use i3engine_js::vm::NativeFn;
 use i3engine_js::{R, Value, Vm};
 
 use crate::binding::{iface, node_of, proto, wrap};
-use crate::frames::Settled;
 use crate::page;
 
 pub const TAG_EVENT: i32 = 10;
@@ -348,7 +347,7 @@ pub(crate) fn init(vm: &mut Vm) {
 
 fn def_getter(vm: &mut Vm, o: Value, name: &'static str, f: NativeFn, d: Value) {
     let key = vm.intern_str(name);
-    let g = closure(vm, name, 0, f, d);
+    let g = host_closure(vm, name, 0, f, d);
     vm.roots.push(g);
     let a = vm.new_accessor(g, Value::UNDEFINED);
     vm.roots.pop();
@@ -442,7 +441,7 @@ fn init_events(vm: &mut Vm) {
     builtins::method(vm, cp, "initCustomEvent", 1, ev_init_custom_event);
     for (k, &(iface, name, _)) in INIT_METHODS.iter().enumerate() {
         let p = page(vm).events.ifaces[by_name(iface)].proto;
-        let f = closure(vm, name, 1, ev_init_typed, Value::smi(k as i32));
+        let f = host_closure(vm, name, 1, ev_init_typed, Value::smi(k as i32));
         vm.roots.push(f);
         vm.put_str(p, name, f, CONFIGURABLE | WRITABLE | ENUMERABLE);
         vm.roots.pop();
@@ -483,9 +482,9 @@ fn init_handlers(vm: &mut Vm) {
             let ty = vm.intern_str(name);
             let gname: &'static str = alloc::boxed::Box::leak(format!("get on{}", name).into_boxed_str());
             let sname: &'static str = alloc::boxed::Box::leak(format!("set on{}", name).into_boxed_str());
-            let g = closure(vm, gname, 0, handler_get, ty);
+            let g = host_closure(vm, gname, 0, handler_get, ty);
             vm.roots.push(g);
-            let s = closure(vm, sname, 1, handler_set, ty);
+            let s = host_closure(vm, sname, 1, handler_set, ty);
             vm.roots.push(s);
             let a = vm.new_accessor(g, s);
             vm.roots.truncate(vm.roots.len() - 2);
@@ -531,14 +530,15 @@ fn set_ev_flags(vm: &mut Vm, st: Value, f: i32) {
 
 /// this の Event の状態（違えば TypeError）
 fn this_state(vm: &mut Vm, this: Value) -> R<Value> {
-    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::Host && vm.fixed(this, 0) == Value::smi(TAG_EVENT) {
+    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::Host && vm.host_tag(this) == Some(TAG_EVENT) {
         return Ok(vm.fixed(this, 1));
     }
     Err(vm.type_error("Illegal invocation"))
 }
 
+/// Event の状態。文書に結びつかないので、ほかの Realm で作ったものも受け取る
 fn event_state(vm: &Vm, ev: Value) -> Option<Value> {
-    if vm.heap_is_object(ev) && vm.obj_kind(ev) == ObjKind::Host && vm.fixed(ev, 0) == Value::smi(TAG_EVENT) {
+    if vm.heap_is_object(ev) && vm.obj_kind(ev) == ObjKind::Host && vm.host_tag(ev) == Some(TAG_EVENT) {
         Some(vm.fixed(ev, 1))
     } else {
         None
@@ -596,7 +596,7 @@ fn alloc_event(vm: &mut Vm, iface: usize, proto: Value) -> Value {
     let shape = vm.root_shape(ObjKind::Host, proto, 2);
     let o = vm.new_object(shape);
     vm.roots.push(o);
-    vm.set_fixed(o, 0, Value::smi(TAG_EVENT));
+    vm.set_fixed(o, 0, vm.host_value(TAG_EVENT));
     vm.set_fixed(o, 1, st);
     let empty = page(vm).events.empty;
     st_set(vm, st, S_TYPE, empty);
@@ -696,7 +696,7 @@ fn new_event_i(vm: &mut Vm, i: usize, event_type: &str, bubbles: bool, cancelabl
     set_ev_flags(vm, st, f);
     // UIEvent の view は window
     if is_a(i, UI) {
-        let g = vm.global;
+        let g = vm.intr.global_this;
         let s = slot_of(UI, "view");
         st_set(vm, st, s, g);
         // UA が出す UI イベントは composed（enter・leave を除く）
@@ -784,7 +784,7 @@ fn event_ctor_init(vm: &mut Vm, ev: Value, idx: usize, ty: Value, init: Option<V
                 }
                 continue;
             }
-            if n == "view" && v != Value::NULL && v != vm.global {
+            if n == "view" && v != Value::NULL && vm.window_realm(v).is_none() {
                 return Err(vm.type_error(&format!("Failed to construct '{}': Failed to read the 'view' property from 'UIEventInit': The provided value is not of type 'Window'.", SPECS[idx].name)));
             }
             let v = match ty {
@@ -829,7 +829,9 @@ fn mouse_point(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let (x, y) = (st_get(vm, st, cx), st_get(vm, st, cy));
     let (x, y) = (vm.to_number(x)?, vm.to_number(y)?);
     let target = st_get(vm, st, S_TARGET);
-    let inside = crate::binding::node_of(vm, target).filter(|_| which >= 2).and_then(|n| crate::geometry::point_in(vm, n, x, y));
+    let inside = vm.host_realm(target).filter(|_| which >= 2).and_then(|realm| {
+        vm.with_realm(realm, |vm| crate::binding::node_of(vm, target).and_then(|n| crate::geometry::point_in(vm, n, x, y)))
+    });
     let (x, y) = inside.unwrap_or_else(|| crate::geometry::page_point(vm, x, y));
     Ok(vm.number(if which % 2 == 0 { x } else { y }))
 }
@@ -942,18 +944,22 @@ fn ev_composed_path(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
         return Ok(out);
     }
     vm.roots.push(out);
-    // 今の currentTarget から見えない（閉じた shadow の中の）ものは除く
-    let cur = node_of(vm, st_get(vm, st, S_CURRENT));
-    for i in 0..vm.array_len(path) {
-        let t = path_at(vm, path, i);
-        if let Target::Node(n) = t {
-            if crate::shadow::closed_hidden(page(vm), n, cur) {
-                continue;
+    let n = path_len(vm, path);
+    let realm = vm.array_get(path, n).as_smi() as u32;
+    vm.with_realm(realm, |vm| {
+        // 今の currentTarget から見えない（閉じた shadow の中の）ものは除く
+        let cur = node_of(vm, st_get(vm, st, S_CURRENT));
+        for i in 0..n {
+            let t = path_at(vm, path, i);
+            if let Target::Node(n) = t {
+                if crate::shadow::closed_hidden(page(vm), n, cur) {
+                    continue;
+                }
             }
+            let v = target_value(vm, t);
+            vm.array_push(out, v);
         }
-        let v = target_value(vm, t);
-        vm.array_push(out, v);
-    }
+    });
     vm.roots.pop();
     Ok(out)
 }
@@ -1053,7 +1059,7 @@ fn ev_init_typed(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
                     if vm.heap_is_object(v) { v } else { vm.new_array(0) }
                 }
                 Null | Undef => {
-                    if *m == "view" && v != Value::NULL && v != vm.global {
+                    if *m == "view" && v != Value::NULL && vm.window_realm(v).is_none() {
                         return Err(vm.type_error(&format!("Failed to execute '{}' on '{}': parameter 4 is not of type 'Window'.", name, iface)));
                     }
                     v
@@ -1150,7 +1156,7 @@ fn event_target_ctor(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let p = proto_from_new_target(vm, fallback)?;
     let shape = vm.root_shape(ObjKind::Host, p, 4);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_TARGET));
+    vm.set_fixed(o, 0, vm.host_value(TAG_TARGET));
     vm.set_fixed(o, 1, Value::UNDEFINED);
     Ok(o)
 }
@@ -1158,13 +1164,13 @@ fn event_target_ctor(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
 /// EventTarget のメソッドの this（undefined なら global）
 fn this_target(vm: &mut Vm, this: Value) -> R<Value> {
     if this == Value::UNDEFINED || this == Value::NULL {
-        return Ok(vm.global);
+        return Ok(vm.intr.global_this);
     }
     if vm.heap_is_object(this) {
-        if this == vm.global || node_of(vm, this).is_some() {
+        if vm.is_global_this(this) || node_of(vm, this).is_some() {
             return Ok(this);
         }
-        if vm.obj_kind(this) == ObjKind::Host && vm.fixed(this, 0) == Value::smi(TAG_TARGET) {
+        if vm.obj_kind(this) == ObjKind::Host && vm.fixed(this, 0) == vm.host_value(TAG_TARGET) {
             return Ok(this);
         }
         // EventTarget.prototype を継承しているオブジェクト
@@ -1183,7 +1189,7 @@ fn this_target(vm: &mut Vm, this: Value) -> R<Value> {
 fn classify(vm: &Vm, v: Value) -> Target {
     if let Some(n) = node_of(vm, v) {
         Target::Node(n)
-    } else if v == vm.global {
+    } else if vm.is_global_this(v) {
         Target::Window
     } else {
         Target::Obj(v)
@@ -1193,7 +1199,7 @@ fn classify(vm: &Vm, v: Value) -> Target {
 /// 対象の JS オブジェクト（ノードのラッパーは作る）
 pub fn target_value(vm: &mut Vm, t: Target) -> Value {
     match t {
-        Target::Window => vm.global,
+        Target::Window => vm.intr.global_this,
         Target::Node(n) => wrap(vm, n),
         Target::Obj(v) => v,
     }
@@ -1201,7 +1207,13 @@ pub fn target_value(vm: &mut Vm, t: Target) -> Value {
 
 // ---- リスナーの表 ----
 
+/// リスナーの表を持つオブジェクト。window なら、WindowProxy ではなく大域オブジェクト
+fn list_holder(vm: &Vm, t: Value) -> Value {
+    if vm.is_global_this(t) { vm.global } else { t }
+}
+
 fn list_get(vm: &mut Vm, t: Value) -> Option<Value> {
+    let t = list_holder(vm, t);
     let sym = page(vm).events.sym;
     match vm.get(t, sym, t) {
         Ok(v) if vm.heap_is_object(v) => Some(v),
@@ -1215,6 +1227,7 @@ fn list_ensure(vm: &mut Vm, t: Value) -> Value {
     }
     let l = vm.new_array(0);
     let sym = page(vm).events.sym;
+    let t = list_holder(vm, t);
     vm.put(t, sym, l, WRITABLE);
     l
 }
@@ -1352,7 +1365,7 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
             let d = vm.alloc_array(2);
             vm.array_set(d, 0, t);
             vm.array_set(d, 1, e);
-            let f = closure(vm, "abort", 0, abort_remove, d);
+            let f = host_closure(vm, "abort", 0, abort_remove, d);
             vm.roots.push(f);
             let o = vm.new_plain();
             vm.roots.push(o);
@@ -1414,8 +1427,7 @@ fn note_wheel(vm: &mut Vm, t: Value, ty: Value) {
 
 /// node の上で回したホイールを、ページが preventDefault で止めるかもしれないか（外したリスナーも数える）。
 /// JS を動かさないので、スクリプトの実行中にも呼べる
-pub fn may_hold_wheel(vm: &Vm, node: NodeId) -> bool {
-    let p = page(vm);
+pub fn may_hold_wheel(p: &crate::Page, node: NodeId) -> bool {
     let attrs = ["onwheel", "onmousewheel"].map(|name| p.doc.atoms().get(name));
     let holds = |n: NodeId| p.events.wheel_nodes.contains(&(n.index() as u32)) || attrs.iter().flatten().any(|&a| p.doc.attr(n, a).is_some());
     p.events.wheel_all || core::iter::successors(Some(node), |&n| p.doc.flat_parent(n)).any(holds)
@@ -1491,6 +1503,11 @@ fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 
 // ---- ディスパッチ ----
 
+/// 経路の長さ。生配列の最後には、ノードの番号が指す文書の Realm を入れる
+fn path_len(vm: &Vm, path: Value) -> u32 {
+    vm.array_len(path) - 1
+}
+
 /// 経路の i 番目（状態に積んだ生配列から）
 fn path_at(vm: &Vm, path: Value, i: u32) -> Target {
     let v = vm.array_get(path, i);
@@ -1503,7 +1520,7 @@ fn path_at(vm: &Vm, path: Value, i: u32) -> Target {
 }
 
 fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Value {
-    match target {
+    let a = match target {
         Target::Node(n) => {
             let mut nodes: Vec<NodeId> = Vec::new();
             let mut cur = Some(n);
@@ -1530,7 +1547,7 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
                 }
             }
             let window = last_doc && !is_load;
-            let a = vm.alloc_array(nodes.len() + window as usize);
+            let a = vm.alloc_array(nodes.len() + window as usize + 1);
             for (i, n) in nodes.iter().enumerate() {
                 vm.array_set(a, i as u32, Value::smi(n.index() as i32));
             }
@@ -1540,7 +1557,7 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
             a
         }
         Target::Window => {
-            let a = vm.alloc_array(1);
+            let a = vm.alloc_array(2);
             vm.array_set(a, 0, Value::smi(-1));
             a
         }
@@ -1556,13 +1573,16 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
                     _ => break,
                 }
             }
-            let a = vm.alloc_array(chain.len());
+            let a = vm.alloc_array(chain.len() + 1);
             for (i, c) in chain.iter().enumerate() {
                 vm.array_set(a, i as u32, *c);
             }
             a
         }
-    }
+    };
+    let (last, realm) = (path_len(vm, a), vm.current_realm());
+    vm.array_set(a, last, Value::smi(realm as i32));
+    a
 }
 
 /// N.setCheckpointHook(f): マイクロタスクを回し終えたあとに（仕掛けたときだけ）呼ぶ関数
@@ -1637,7 +1657,7 @@ pub fn dispatch(vm: &mut Vm, ev: Value, target: Target, host: bool, legacy_targe
         retarget: if shadowed { if let Target::Node(n) = target { Some(n) } else { None } } else { None },
     };
     page(vm).events.depth += 1;
-    let n = vm.array_len(path);
+    let n = path_len(vm, path);
     // click の activation behavior を持つ一番内側の要素（対象か、泡立つなら祖先）
     let mut act: Option<NodeId> = None;
     if ctx.tyname == "click" && is_a(((f >> IFACE_SHIFT) & 0xff) as usize, MOUSE) {
@@ -2001,8 +2021,7 @@ fn handler_target(vm: &mut Vm, this: Value, tyname: &str) -> R<(Value, Target)> 
     if BODY_REFLECTED.contains(&tyname) {
         if let Target::Node(n) = tg {
             if page(vm).doc.is_html(n, names::BODY) {
-                let g = vm.global;
-                return Ok((g, Target::Window));
+                return Ok((vm.intr.global_this, Target::Window));
             }
         }
     }
@@ -2141,27 +2160,40 @@ pub(crate) fn error_hook(vm: &mut Vm, e: Value) -> bool {
 /// マイクロタスクを回し、処理されなかった reject を unhandledrejection にする。
 /// スクリプトの途中（DOM の操作が別のスクリプトを動かしたときなど）では、終わるまで回さない
 pub fn checkpoint(vm: &mut Vm) {
-    drain(vm);
+    if !vm.frames.is_empty() {
+        return;
+    }
+    if vm.page_realms().count() < 2 {
+        let own = [vm.current_realm()];
+        return settle(vm, &own);
+    }
+    let realms: Vec<u32> = vm.page_realms().filter(|&r| !vm.with_realm(r, |vm| vm.user.is_null())).collect();
+    vm.with_pinned(&realms, |vm| settle(vm, &realms));
 }
 
-/// checkpoint の中身。途中で打ち切られたら true（残りは次の checkpoint で回す）
-pub(crate) fn drain(vm: &mut Vm) -> bool {
-    if !vm.frames.is_empty() || page(vm).frames.visited {
-        return false;
-    }
-    if checkpoint_jobs(vm) {
-        return true;
-    }
-    // 別のフレームを呼んでいたら、相手の microtask も回す。それがこちらに足したものも回す
+/// マイクロタスクの列は 1 つを、出どころが同じ iframe の文書（realms）と使う
+fn settle(vm: &mut Vm, realms: &[u32]) {
     loop {
-        match crate::frames::settle(vm) {
-            Settled::Idle => break,
-            Settled::Aborted => return true,
-            Settled::Ran if checkpoint_jobs(vm) => return true,
-            Settled::Ran => {}
+        run_jobs_and_imports(vm, realms);
+        // 途中で打ち切られたら、残りは次の checkpoint で回す
+        if vm.aborted() {
+            return;
+        }
+        let mut told = false;
+        for &r in realms {
+            told |= vm.with_realm(r, report_rejections);
+        }
+        if !told {
+            break;
         }
     }
-    // 回し終えたあとの後始末（呼ぶ側が仕掛けたときだけ）
+    for &r in realms {
+        vm.with_realm(r, run_checkpoint_hook);
+    }
+}
+
+/// 回し終えたあとの後始末（呼ぶ側が仕掛けたときだけ）
+fn run_checkpoint_hook(vm: &mut Vm) {
     for _ in 0..4 {
         let st = &mut page(vm).events;
         if !st.cp_armed {
@@ -2169,47 +2201,41 @@ pub(crate) fn drain(vm: &mut Vm) -> bool {
         }
         st.cp_armed = false;
         let f = st.cp_hook;
-        if vm.is_callable(f) {
-            let g = vm.global;
-            if let Err(e) = vm.call(f, g, &[]) {
-                report_exception(vm, e);
-            }
+        if vm.is_callable(f)
+            && let Err(e) = vm.call(f, vm.intr.global_this, &[])
+        {
+            report_exception(vm, e);
         }
     }
-    false
 }
 
-// 途中で打ち切られたら true
-fn checkpoint_jobs(vm: &mut Vm) -> bool {
-    run_jobs_and_imports(vm);
-    loop {
-        if vm.aborted() {
-            return true;
+/// 処理されなかった reject を知らせる。なければ false
+fn report_rejections(vm: &mut Vm) -> bool {
+    let list = vm.take_rejections();
+    let any = !list.is_empty();
+    let base = vm.roots.len();
+    vm.roots.extend(list.iter().flat_map(|&(p, r, _)| [p, r]));
+    for (p, r, handled) in list {
+        if handled {
+            fire_rejection_handled(vm, p, r);
+        } else if fire_unhandled_rejection(vm, p, r) {
+            let text = vm.error_text(r);
+            page(vm).embedder.console(2, &format!("Uncaught (in promise) {}", text));
         }
-        let list = vm.take_rejections();
-        if list.is_empty() {
-            return false;
-        }
-        let base = vm.roots.len();
-        vm.roots.extend(list.iter().flat_map(|&(p, r, _)| [p, r]));
-        for (p, r, handled) in list {
-            if handled {
-                fire_rejection_handled(vm, p, r);
-            } else if fire_unhandled_rejection(vm, p, r) {
-                let text = vm.error_text(r);
-                page(vm).embedder.console(2, &format!("Uncaught (in promise) {}", text));
-            }
-        }
-        vm.roots.truncate(base);
-        run_jobs_and_imports(vm);
     }
+    vm.roots.truncate(base);
+    any
 }
 
 /// マイクロタスクを回し、import() の要求が出なくなるまで繰り返す
-fn run_jobs_and_imports(vm: &mut Vm) {
+fn run_jobs_and_imports(vm: &mut Vm, realms: &[u32]) {
     loop {
         vm.run_jobs();
-        if !crate::script::take_imports(vm) {
+        let mut any = false;
+        for &r in realms {
+            any |= vm.with_realm(r, crate::script::take_imports);
+        }
+        if !any {
             return;
         }
     }
@@ -2472,7 +2498,7 @@ pub(crate) fn fire_text(vm: &mut Vm, target: Target, event_type: &str, data: &st
     let interface = if event_type == "textInput" { "TextEvent" } else { "CompositionEvent" };
     let ev = new_event(vm, interface, event_type, true, matches!(event_type, "textInput" | "compositionstart"));
     vm.roots.push(ev);
-    let view = vm.global;
+    let view = vm.intr.global_this;
     set_member(vm, ev, "view", view);
     set_member_str(vm, ev, "data", data);
     let ok = fire_event(vm, target, ev);

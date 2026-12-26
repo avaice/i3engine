@@ -183,7 +183,7 @@ fn autoplay() {
     r.wait(3000);
     r.js("x.play()");
     let now = *r.now.borrow() as u64;
-    assert!(media::advance(&r.vm, now, Some(0)).iter().any(|o| !o.pcm.is_empty()));
+    assert!(media::advance(web::page(&r.vm), now, Some(0)).iter().any(|o| !o.pcm.is_empty()));
 
     // 前にある x を再生すると、音の機器が y から x に替わる。y の残りの音だけを捨てて、x の音は捨てない
     for pause in ["", "x.onplay = () => y.pause()"] {
@@ -203,7 +203,7 @@ fn autoplay() {
         let queued = out[0].1;
         tick(&mut r, queued - 480);
         r.js("x.play()");
-        assert!(media::advance(&r.vm, *r.now.borrow() as u64, Some(queued)).iter().all(|o| o.pcm.is_empty()));
+        assert!(media::advance(web::page(&r.vm), *r.now.borrow() as u64, Some(queued)).iter().all(|o| o.pcm.is_empty()));
         let out = tick(&mut r, queued - 480);
         assert!(matches!(out[..], [(node, 4800.., true)] if node == ids[0]), "{out:?}");
         for _ in 0..5 {

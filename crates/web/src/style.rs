@@ -1880,9 +1880,9 @@ fn decl_of(vm: &Vm, o: Value) -> Option<(NodeId, bool)> {
         return None;
     }
     let t = vm.fixed(o, 0);
-    let computed = if t == Value::smi(TAG_STYLE) {
+    let computed = if t == vm.host_value(TAG_STYLE) {
         false
-    } else if t == Value::smi(TAG_COMPUTED) {
+    } else if t == vm.host_value(TAG_COMPUTED) {
         true
     } else {
         return None;
@@ -2144,7 +2144,7 @@ fn new_decl(vm: &mut Vm, el: NodeId, tag: i32, pseudo: Value) -> Value {
     let w = wrap(vm, el);
     let shape = vm.exotic_shape(pr, 3);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(tag));
+    vm.set_fixed(o, 0, vm.host_value(tag));
     vm.set_fixed(o, 1, w);
     vm.set_fixed(o, 2, pseudo);
     o

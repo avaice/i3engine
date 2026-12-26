@@ -216,7 +216,7 @@ fn default_view(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     if page(vm).doc.doc_info(d).is_some_and(|i| i.context == 0) {
         return Ok(Value::NULL);
     }
-    Ok(vm.global)
+    Ok(vm.intr.global_this)
 }
 
 fn doc_null(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {

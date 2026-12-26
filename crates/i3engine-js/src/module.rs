@@ -43,6 +43,7 @@ enum Slot {
 }
 
 pub struct Module {
+    pub(crate) realm: u32,
     pub name: String,
     pub info: ModuleInfo,
     /// 指定子ごとに、読み込んだモジュールの番号
@@ -102,6 +103,14 @@ pub struct ImportRequest {
 }
 
 impl Module {
+    /// 中身を手放す（番号は残る）
+    pub(crate) fn clear(&mut self) {
+        (self.name, self.info) = Default::default();
+        (self.code, self.body, self.env, self.namespace, self.deferred, self.meta, self.source, self.top_promise) = Default::default();
+        self.error = None;
+        (self.resolved, self.exports, self.dexports, self.cells, self.async_parents) = Default::default();
+    }
+
     pub(crate) fn values(&self) -> impl Iterator<Item = Value> + '_ {
         [self.code, self.body, self.env, self.namespace, self.deferred, self.meta, self.source, self.top_promise, self.error.unwrap_or(Value(0))]
             .into_iter()
@@ -159,6 +168,7 @@ impl Vm {
         self.source_module.insert(self.code(code).source, id);
         let resolved = alloc::vec![None; info.requests.len()];
         self.modules.push(Module {
+            realm: self.realm,
             name: String::from(name),
             info,
             resolved,
@@ -195,6 +205,7 @@ impl Vm {
         info.local_exports.push((String::from("default"), String::from("*default*")));
         info.slots.insert(String::from("*default*"), 0);
         self.modules.push(Module {
+            realm: self.realm,
             name: String::from(name),
             info,
             resolved: Vec::new(),
@@ -948,7 +959,7 @@ impl Vm {
         let referrer = self.sources[source as usize].name.clone();
         let id = self.imports.iter().map(|i| i.id + 1).max().unwrap_or(0);
         self.imports.push(PendingImport { id, promise: p, specifier, referrer, realm: self.realm, attributes, phase, taken: false });
-        let handled = self.host.as_mut().is_some_and(|h| h.import_requested());
+        let handled = self.with_host(|_, h| h.import_requested()).unwrap_or(false);
         if !handled {
             self.imports.retain(|i| i.id != id);
             return Err(self.type_error("import() is not supported"));
@@ -1003,7 +1014,9 @@ impl Vm {
     /// まだ渡していない import() の要求
     pub fn take_import_requests(&mut self) -> Vec<ImportRequest> {
         let mut out = Vec::new();
-        for i in self.imports.iter_mut().filter(|i| !i.taken) {
+        let owner = self.owner();
+        let info = &self.realm_info;
+        for i in self.imports.iter_mut().filter(|i| !i.taken && info[i.realm as usize].owner == owner) {
             i.taken = true;
             out.push(ImportRequest {
                 id: i.id,

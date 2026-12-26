@@ -74,6 +74,12 @@ pub struct State {
 }
 
 impl State {
+    /// JS のヒープの外に持つ、おおよそのバイト数
+    pub(crate) fn memory(&self) -> usize {
+        let clip = |look: &Look| look.clip.as_ref().map_or(0, |mask| mask.len());
+        self.objects.held + self.list.iter().map(|c| c.pixels.capacity() * 4 + clip(&c.look) + c.stack.iter().map(clip).sum::<usize>()).sum::<usize>()
+    }
+
     /// 要素と文脈は、片方が生きていれば両方生かす
     pub(crate) fn trace(&mut self, gc: &Gc, wrappers: &[Value], out: &mut Vec<Value>) {
         self.objects.trace(gc, out);

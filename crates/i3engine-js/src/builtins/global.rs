@@ -817,9 +817,7 @@ fn emit(vm: &mut Vm, level: u8, text: &str) {
     } else {
         String::from(text)
     };
-    if let Some(h) = vm.host.as_mut() {
-        h.console(level, &out);
-    }
+    vm.with_host(|_, h| h.console(level, &out));
 }
 
 fn print(vm: &mut Vm, level: u8, args: &[Value]) -> R<Value> {

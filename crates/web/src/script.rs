@@ -314,7 +314,7 @@ fn fire_error_task(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
 fn queue_error(vm: &mut Vm, n: NodeId) {
     let w = crate::binding::wrap(vm, n);
     vm.roots.push(w);
-    let f = i3engine_js::builtins::closure(vm, "", 0, fire_error_task, w);
+    let f = i3engine_js::builtins::host_closure(vm, "", 0, fire_error_task, w);
     vm.roots.pop();
     let p = page(vm);
     let id = p.next_timer;
@@ -380,7 +380,7 @@ fn init_meta(vm: &mut Vm, id: u32, url: &str) {
     let u = vm.new_str(url);
     vm.roots.push(u);
     vm.put_str(meta, "url", u, WRITABLE | ENUMERABLE | CONFIGURABLE);
-    let f = i3engine_js::builtins::closure(vm, "resolve", 1, meta_resolve, u);
+    let f = i3engine_js::builtins::host_closure(vm, "resolve", 1, meta_resolve, u);
     vm.put_str(meta, "resolve", f, WRITABLE | ENUMERABLE | CONFIGURABLE);
     vm.roots.truncate(vm.roots.len() - 2);
 }
@@ -1166,9 +1166,9 @@ fn run_graph(vm: &mut Vm, node: NodeId) -> bool {
                 // 評価の拒否は例外として報告する（トップレベル await の拒否も）
                 Ok(p) => {
                     vm.roots.push(p);
-                    let ful = i3engine_js::builtins::closure(vm, "", 1, module_fulfilled, Value::UNDEFINED);
+                    let ful = i3engine_js::builtins::host_closure(vm, "", 1, module_fulfilled, Value::UNDEFINED);
                     vm.roots.push(ful);
-                    let rej = i3engine_js::builtins::closure(vm, "", 1, module_rejected, Value::UNDEFINED);
+                    let rej = i3engine_js::builtins::host_closure(vm, "", 1, module_rejected, Value::UNDEFINED);
                     i3engine_js::builtins::promise::perform_then(vm, p, ful, rej, None);
                     vm.roots.truncate(vm.roots.len() - 2);
                 }

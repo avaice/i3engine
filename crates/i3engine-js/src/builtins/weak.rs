@@ -1,7 +1,6 @@
 //! WeakMap・WeakSet・WeakRef・FinalizationRegistry
 //!
-//! 弱い参照の一覧は、weakmap_proto（WeakMap 種類のオブジェクトで、固定フィールド 0 に状態を置く）から
-//! たどる。状態は強い Array: [maps][cells][regs][kept 若][kept 古]。
+//! 弱い参照の一覧は、すべての Realm で 1 つ（Vm::weak）。状態は強い Array: [maps][cells][regs][kept 若][kept 古]。
 //! - maps/cells/regs は ARRAY_WEAK の Array: [count][項目...]。GC がたどらず、process が死んだ項目を詰める
 //! - WeakMap・WeakSet の表は collections.rs の表を ARRAY_WEAK つきで使う（キーも値も GC はたどらない）
 //! - WeakRef は Kind::Weak のセル [h][target] を持つ
@@ -29,20 +28,22 @@ pub fn init(vm: &mut Vm) {
     let op = vm.intr.object_proto;
     let tag = vm.atoms.sym_to_string_tag;
 
-    // WeakMap（prototype 自身が状態の入れ物）
-    let s = vm.root_shape(ObjKind::WeakMap, op, 0);
-    let wmp = vm.new_object(s);
+    if vm.weak.is_none() {
+        let st = vm.alloc_array(5);
+        vm.weak = Some(st);
+        for slot in [S_MAPS, S_CELLS, S_REGS] {
+            let a = weak_list(vm, 8);
+            vm.array_set(st, slot, a);
+        }
+        for slot in [S_KEPT_NEW, S_KEPT_OLD] {
+            let a = vm.alloc_array(9);
+            vm.array_set(st, slot, a);
+        }
+    }
+
+    // WeakMap
+    let wmp = vm.new_plain_with(op, 0);
     vm.intr.weakmap_proto = wmp;
-    let st = vm.alloc_array(5);
-    vm.set_fixed(wmp, 0, st);
-    for slot in [S_MAPS, S_CELLS, S_REGS] {
-        let a = weak_list(vm, 8);
-        vm.array_set(st, slot, a);
-    }
-    for slot in [S_KEPT_NEW, S_KEPT_OLD] {
-        let a = vm.alloc_array(9);
-        vm.array_set(st, slot, a);
-    }
     ctor(vm, "WeakMap", 0, weakmap_ctor, wmp);
     method(vm, wmp, "delete", 1, weakmap_delete);
     method(vm, wmp, "get", 1, weakmap_get);
@@ -89,22 +90,13 @@ fn weak_list(vm: &mut Vm, cap: u32) -> Value {
     a
 }
 
-fn state(vm: &Vm) -> Option<Value> {
-    let p = vm.intr.weakmap_proto;
-    if !p.is_ref() {
-        return None;
-    }
-    let st = vm.fixed(p, 0);
-    st.is_ref().then_some(st)
-}
-
 fn cnt(vm: &Vm, a: Value) -> u32 {
     vm.array_get(a, 0).as_smi() as u32
 }
 
 /// 一覧（先頭が個数の Array）に足す。足りなければ作り直して状態へ入れる
 fn list_push(vm: &mut Vm, slot: u32, v: Value) {
-    let st = state(vm).unwrap();
+    let st = vm.weak.unwrap();
     let mut a = vm.array_get(st, slot);
     if cnt(vm, a) + 1 >= vm.array_len(a) {
         let weak = vm.heap.flags(a) & ARRAY_WEAK != 0;
@@ -129,7 +121,7 @@ fn list_push(vm: &mut Vm, slot: u32, v: Value) {
 
 /// KeepDuringJob
 fn keep(vm: &mut Vm, v: Value) {
-    let st = state(vm).unwrap();
+    let st = vm.weak.unwrap();
     let a = vm.array_get(st, S_KEPT_NEW);
     let n = cnt(vm, a);
     if n > 0 && vm.array_get(a, n) == v {
@@ -154,7 +146,7 @@ fn new_weak_coll(vm: &mut Vm, kind: ObjKind, proto: Value) -> Value {
 }
 
 fn recv_map(vm: &mut Vm, this: Value, what: &str) -> R<Value> {
-    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::WeakMap && this != vm.intr.weakmap_proto {
+    if vm.heap_is_object(this) && vm.obj_kind(this) == ObjKind::WeakMap {
         Ok(this)
     } else {
         Err(collections::incompatible(vm, what, this))
@@ -492,7 +484,7 @@ fn marked(vm: &Vm, v: Value) -> bool {
 
 /// ephemeron: 生きているキーの値に印をつけて、収まるまで繰り返す。新しく印をつけたら true
 pub fn mark_values(vm: &mut Vm, work: &mut Vec<u32>) -> bool {
-    let Some(st) = state(vm) else { return false };
+    let Some(st) = vm.weak else { return false };
     let maps = vm.array_get(st, S_MAPS);
     let mut any = false;
     loop {
@@ -528,7 +520,7 @@ pub fn mark_values(vm: &mut Vm, work: &mut Vec<u32>) -> bool {
 
 /// GC の印つけの後: 死んだ参照の後始末
 pub fn process(vm: &mut Vm) {
-    let Some(st) = state(vm) else { return };
+    let Some(st) = vm.weak else { return };
     let maps = vm.array_get(st, S_MAPS);
 
     // 1. WeakMap・WeakSet: 死んだキーの項目を消す。死んだ入れ物は一覧から外す

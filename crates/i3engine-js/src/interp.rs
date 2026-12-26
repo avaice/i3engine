@@ -254,14 +254,25 @@ impl Vm {
 
     // ---- 呼び出し（Rust から） ----
 
+    /// f のあと、今の Realm に戻す。その間の GC に捨てさせない
+    #[inline(always)]
+    fn back_to_realm<T>(&mut self, f: impl FnOnce(&mut Vm) -> T) -> T {
+        let (saved, pins) = (self.realm, self.realm_pins.len());
+        if self.multi_realm {
+            self.realm_pins.push(saved);
+        }
+        let r = f(self);
+        if self.multi_realm {
+            self.realm_pins.truncate(pins);
+            self.switch_realm(saved);
+        }
+        r
+    }
+
     /// f(this, ...args)
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.enter()?;
-        let saved = self.realm;
-        let r = self.call_in(f, this, args);
-        if self.multi_realm {
-            self.switch_realm(saved);
-        }
+        let r = self.back_to_realm(|vm| vm.call_in(f, this, args));
         self.leave(r)
     }
 
@@ -293,7 +304,7 @@ impl Vm {
                 }
             }
             ObjKind::Native => {
-                let i = self.native_enter(f);
+                let i = self.native_enter(f, this);
                 let nf = self.natives[i].f;
                 let saved = self.native_callee;
                 self.native_callee = f;
@@ -335,11 +346,7 @@ impl Vm {
     /// new f(...args)
     pub fn construct(&mut self, f: Value, args: &[Value], new_target: Value) -> R<Value> {
         self.enter()?;
-        let saved = self.realm;
-        let r = self.construct_in(f, args, new_target);
-        if self.multi_realm {
-            self.switch_realm(saved);
-        }
+        let r = self.back_to_realm(|vm| vm.construct_in(f, args, new_target));
         self.leave(r)
     }
 
@@ -380,7 +387,7 @@ impl Vm {
                 }
             }
             ObjKind::Native => {
-                let i = self.native_enter(f);
+                let i = self.native_enter(f, Value::HOLE);
                 let nf = self.natives[i].f;
                 let saved = (self.native_callee, self.native_new_target);
                 self.native_callee = f;
@@ -586,7 +593,7 @@ impl Vm {
             self.switch_realm(r);
         }
         let this = if flags & (bytecode::STRICT | bytecode::ARROW) == 0 && !construct {
-            if this.is_nullish() { self.global } else { self.to_object(this)? }
+            if this.is_nullish() { self.intr.global_this } else { self.to_object(this)? }
         } else {
             this
         };
@@ -617,7 +624,7 @@ impl Vm {
         self.enter()?;
         let saved = self.realm;
         self.enter_code_realm(code);
-        let global = self.global;
+        let global = self.intr.global_this;
         let r = match self.push_frame(Value(0), code, global, &[], Value::UNDEFINED, false, true) {
             Ok(()) => match self.run() {
                 Ok(Exit::Return(v)) => Ok(v),
@@ -717,11 +724,7 @@ impl Vm {
     /// 止まっているジェネレータを再開する
     pub fn resume(&mut self, g: Value, mode: u8, value: Value) -> R<Exit> {
         self.enter()?;
-        let saved = self.realm;
-        let r = self.resume_in(g, mode, value);
-        if self.multi_realm {
-            self.switch_realm(saved);
-        }
+        let r = self.back_to_realm(|vm| vm.resume_in(g, mode, value));
         self.leave(r)
     }
 
@@ -2491,7 +2494,7 @@ impl Vm {
                     let spec = *reg!(r);
                     acc = tri!(self.import_call(spec, acc, source, phase));
                 }
-                Op::LdaGlobalThis => acc = self.global,
+                Op::LdaGlobalThis => acc = self.intr.global_this,
                 Op::ImportMeta => {
                     let source = code!().source;
                     acc = self.import_meta(source);
@@ -3812,33 +3815,54 @@ impl Vm {
         self.aborting &= self.entered > 0 || self.stopped();
         while !self.aborting && let Some(job) = self.jobs.pop_front() {
             self.entered += 1;
-            match job {
-                Job::Reaction { reaction, arg, rejected } => {
-                    self.roots.extend_from_slice(&[reaction, arg]);
-                    crate::builtins::promise::run_reaction(self, reaction, arg, rejected);
-                    let n = self.roots.len();
-                    self.roots.truncate(n - 2);
-                }
-                Job::Call { f, this, args, argc } => {
-                    self.roots.extend_from_slice(&[f, this, args[0], args[1]]);
-                    let r = self.call(f, this, &args[..argc as usize]);
-                    let n = self.roots.len();
-                    self.roots.truncate(n - 4);
-                    if let Err(e) = r
-                        && !Self::is_abort(e)
-                    {
-                        // thenable の then が投げたら、その Promise を拒否する（reject が渡されている Job）
-                        if args[1] == Value::UNDEFINED || self.call(args[1], Value::UNDEFINED, &[e]).is_err() {
-                            self.report_uncaught(e);
-                        }
-                    }
-                }
+            let base = self.roots.len();
+            self.roots.extend_from_slice(&job.roots());
+            if self.multi_realm {
+                let realm = self.job_realm(&job);
+                self.with_realm(realm, |vm| vm.run_job(job));
+            } else {
+                self.run_job(job);
             }
+            self.roots.truncate(base);
             self.entered -= 1;
             if self.imports.iter().any(|i| !i.taken) {
-                if let Some(mut h) = self.host.take() {
-                    h.imports_pending(self);
-                    self.host = Some(h);
+                let mut realms: Vec<u32> = self.imports.iter().filter(|i| !i.taken).map(|i| i.realm).collect();
+                realms.dedup();
+                for realm in realms {
+                    self.with_realm(realm, |vm| vm.with_host(|vm, h| h.imports_pending(vm)));
+                }
+            }
+        }
+    }
+
+    /// ジョブを動かす Realm（reject と例外を知らせる先）。async 関数の続きと Call は関数の、反応は then を呼んだ所の Realm
+    fn job_realm(&mut self, job: &Job) -> u32 {
+        let f = match *job {
+            Job::Call { f, .. } => f,
+            Job::Reaction { reaction, .. } => {
+                let genr = self.array_get(reaction, 5);
+                if genr.0 != 0 {
+                    let code = self.array_get(self.fixed(genr, 1), 0);
+                    return self.code_realm(code);
+                }
+                self.array_get(reaction, 6)
+            }
+        };
+        self.function_realm(f).unwrap_or(self.realm)
+    }
+
+    /// job の中のものは、呼ぶ側が roots に積む
+    fn run_job(&mut self, job: Job) {
+        match job {
+            Job::Reaction { reaction, arg, rejected } => crate::builtins::promise::run_reaction(self, reaction, arg, rejected),
+            Job::Call { f, this, args, argc } => {
+                if let Err(e) = self.call(f, this, &args[..argc as usize])
+                    && !Self::is_abort(e)
+                {
+                    // thenable の then が投げたら、その Promise を拒否する（reject が渡されている Job）
+                    if args[1] == Value::UNDEFINED || self.call(args[1], Value::UNDEFINED, &[e]).is_err() {
+                        self.report_uncaught(e);
+                    }
                 }
             }
         }
@@ -3846,24 +3870,28 @@ impl Vm {
 
     /// 処理されないまま reject された Promise の知らせを受け取る（マイクロタスクを回し終えたあとに呼ぶ）
     pub fn take_rejections(&mut self) -> Vec<(Value, Value, bool)> {
-        core::mem::take(&mut self.rejections)
+        let owner = self.owner();
+        let (own, rest) = core::mem::take(&mut self.rejections).into_iter().partition(|r| self.realm_info[r.realm as usize].owner == owner);
+        self.rejections = rest;
+        let own: Vec<crate::vm::Rejection> = own;
+        own.into_iter().map(|r| (r.promise, r.reason, r.handled)).collect()
     }
 
+    /// 受け手のない例外を、今の Realm の Host と user を持つ Realm に知らせる
     pub fn report_uncaught(&mut self, e: Value) {
         if Self::is_abort(e) {
             return;
         }
         if let Some(hook) = self.error_hook.take() {
-            let handled = hook(self, e);
+            let owner = self.owner();
+            let handled = self.with_realm(owner, |vm| hook(vm, e));
             self.error_hook = Some(hook);
             if handled {
                 return;
             }
         }
         let msg = self.error_text(e);
-        if let Some(h) = self.host.as_mut() {
-            h.uncaught(&msg);
-        }
+        self.with_host(|_, h| h.uncaught(&msg));
     }
 }
 

@@ -1,16 +1,17 @@
 //! Promise と await
 //!
 //! Promise の固定フィールド: [状態][結果][反応の配列]。状態 0 待ち、1 成功、2 失敗。
-//! 反応は Array `[cap_promise, cap_resolve, cap_reject, on_fulfilled, on_rejected, genr]`。
+//! 反応は Array `[cap_promise, cap_resolve, cap_reject, on_fulfilled, on_rejected, genr, ctor]`。
 //! cap_resolve が undefined なら cap_promise は素の Promise で、直接決める。
 //! genr が 0 でなければ await の続き（そのジェネレータを再開する）。
+//! ctor は then を呼んだ Realm の Promise（反応を動かす Realm を決める）。
 
 use super::{arg, closure, ctor, data, method};
 use crate::interp::{self, Job};
 use crate::object::R;
 use crate::shape::ObjKind;
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Rejection, Vm};
 
 const PENDING: i32 = 0;
 const FULFILLED: i32 = 1;
@@ -81,7 +82,7 @@ fn settle(vm: &mut Vm, p: Value, state: i32, v: Value) {
     // 決まったあとの固定フィールド 2: HANDLED なら then がついている
     vm.set_fixed(p, 2, if reactions.0 != 0 { HANDLED } else { Value(0) });
     if state == REJECTED && reactions.0 == 0 {
-        vm.rejections.push((p, v, false));
+        vm.rejections.push(Rejection { promise: p, reason: v, handled: false, realm: vm.realm });
     }
     if reactions.0 != 0 {
         let n = vm.array_length(reactions);
@@ -254,12 +255,12 @@ pub fn cap_reject(vm: &mut Vm, cap: Cap, v: Value) -> R<()> {
 // ---- then ----
 
 fn add_reaction(vm: &mut Vm, p: Value, cap: Option<Cap>, on_ful: Value, on_rej: Value, genr: Value) {
-    let r = vm.alloc_array(6);
+    let r = vm.alloc_array(7);
     let (cp, cr, cj) = match cap {
         Some(c) => (c.promise, c.resolve, c.reject),
         None => (Value(0), Value::UNDEFINED, Value::UNDEFINED),
     };
-    for (i, v) in [cp, cr, cj, on_ful, on_rej, genr].into_iter().enumerate() {
+    for (i, v) in [cp, cr, cj, on_ful, on_rej, genr, vm.intr.promise_ctor].into_iter().enumerate() {
         vm.array_set(r, i as u32, v);
     }
     let state = vm.fixed(p, 0).as_smi();
@@ -277,11 +278,11 @@ fn add_reaction(vm: &mut Vm, p: Value, cap: Option<Cap>, on_ful: Value, on_rej: 
         if state == REJECTED && vm.fixed(p, 2) != HANDLED {
             vm.set_fixed(p, 2, HANDLED);
             // まだ知らせていなければ取り消し、知らせたあとなら「あとから処理された」を知らせる
-            match vm.rejections.iter().position(|&(q, _, h)| q == p && !h) {
+            match vm.rejections.iter().position(|r| r.promise == p && !r.handled) {
                 Some(i) => {
                     vm.rejections.remove(i);
                 }
-                None => vm.rejections.push((p, v, true)),
+                None => vm.rejections.push(Rejection { promise: p, reason: v, handled: true, realm: vm.realm }),
             }
         }
         vm.jobs.push_back(Job::Reaction { reaction: r, arg: v, rejected: state == REJECTED });
