@@ -675,7 +675,13 @@ fn storage_after_closing() {
     outer.run("console.log(s.saved); s.lost = 1;");
     outer.run("console.log(sessionStorage.saved, sessionStorage.lost); sessionStorage.kept = 1;");
     Page::flush_storage(&mut outer.vm);
-    check(&log, "undefined\nload https://example.com\n0 undefined\nsave https://example.com [(\"saved\", \"0\"), (\"kept\", \"1\")]");
+    // 外の文書が先に読んでいれば、捨てたあとも同じ中身を使う
+    let inner = log.inside(&outer, INNER, "https://example.com/in", Context::default(), &[SITE]);
+    outer.run("s = document.querySelector('#f').contentWindow.sessionStorage;");
+    drop(inner);
+    outer.run("console.log(s.kept); s.late = 2; console.log(sessionStorage.late);");
+    Page::flush_storage(&mut outer.vm);
+    check(&log, "undefined\nload https://example.com\n0 undefined\nsave https://example.com [(\"saved\", \"0\"), (\"kept\", \"1\")]\n1\n2\nsave https://example.com [(\"saved\", \"0\"), (\"kept\", \"1\"), (\"late\", \"2\")]");
 }
 
 // 外の文書を捨てたあとの Opener は、別の Vm に開く
@@ -694,10 +700,15 @@ fn opener_of_a_closed_document() {
 #[test]
 fn big_documents_are_freed_early() {
     let (_turn, log) = start();
-    let (mut outer, mut inner) = pair(&log);
-    inner.run("for (let i = 0; i < 4; i++) { const c = document.body.appendChild(document.createElement('canvas')); c.width = c.height = 1000; c.getContext('2d').fillRect(0, 0, 9, 9); }");
-    drop(inner);
-    outer.run("document.querySelector('#f').remove(); 0");
-    outer.run("({})");
-    assert_eq!(outer.vm.realm_count(), 1);
+    for fill in [
+        "for (let i = 0; i < 4; i++) { const c = document.body.appendChild(document.createElement('canvas')); c.width = c.height = 1000; c.getContext('2d').fillRect(0, 0, 9, 9); }",
+        "var p = new Path2D(); for (let i = 0; i < 400000; i++) p.lineTo(i, i);",
+    ] {
+        let (mut outer, mut inner) = pair(&log);
+        inner.run(fill);
+        drop(inner);
+        outer.run("document.querySelector('#f').remove(); 0");
+        outer.run("({})");
+        assert_eq!(outer.vm.realm_count(), 1, "{fill}");
+    }
 }

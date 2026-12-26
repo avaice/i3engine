@@ -171,8 +171,7 @@ impl Page {
     fn close(&mut self) {
         // Closed は乱数を出せないので、crypto の種を先に作っておく
         crate::encoding::random_seed(self);
-        // Closed から読む空の保存データを、ほかの文書と共有しない
-        self.storage.shelf = Default::default();
+        self.storage.closed = true;
         self.embedder = Box::new(Closed);
         self.timers = Vec::new();
         self.frame_callbacks = Vec::new();

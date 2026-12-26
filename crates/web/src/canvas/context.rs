@@ -277,7 +277,7 @@ pub struct Objects {
     map: BTreeMap<u32, Object>,
     protos: Option<Protos>,
     /// 経路と描き方が使っているおよそのバイト数。JS のヒープの外なので、増えたら GC を促す
-    held: usize,
+    pub(super) held: usize,
     collect_at: usize,
 }
 
