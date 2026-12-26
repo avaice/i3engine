@@ -230,7 +230,7 @@ pub fn create_list_from_array_like(vm: &mut Vm, o: Value) -> R<Vec<Value>> {
     if !vm.heap_is_object(o) {
         return Err(vm.type_error("CreateListFromArrayLike called on non-object"));
     }
-    if vm.is_array(o) {
+    if vm.is_array(o) && vm.has_plain_elements(o) {
         return Ok(vm.array_values(o));
     }
     let lk = vm.atoms.length;

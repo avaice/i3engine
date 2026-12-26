@@ -579,7 +579,13 @@ impl Vm {
     }
 
     /// [[Set]]。厳密モードでの失敗は呼び出し側が TypeError にする
+    #[inline]
     pub fn set(&mut self, o: Value, key: Value, v: Value, receiver: Value) -> R<bool> {
+        self.set_with(o, key, v, receiver, MAX_FAST_PROPS)
+    }
+
+    /// set で、新しく作るときの名前つきのプロパティの上限（add_named）を決める
+    pub(crate) fn set_with(&mut self, o: Value, key: Value, v: Value, receiver: Value, max: u32) -> R<bool> {
         let mut cur = o;
         loop {
             match self.obj_kind(cur) {
@@ -662,7 +668,7 @@ impl Vm {
                 return self.define_own(receiver, key, Desc { value: Some(v), ..Desc::default() });
             }
         }
-        self.add_property(receiver, key, v, DEFAULT)
+        self.add_property_with(receiver, key, v, DEFAULT, max)
     }
 
     /// 書き込める自分のデータプロパティに書く
@@ -694,7 +700,12 @@ impl Vm {
     }
 
     /// 新しいプロパティを足す（ないことは確かめてあること）
+    #[inline]
     pub fn add_property(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+        self.add_property_with(o, key, v, attrs, MAX_FAST_PROPS)
+    }
+
+    pub(crate) fn add_property_with(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::flags(&self.heap, s) & shape::NOT_EXTENSIBLE != 0 {
             return Ok(false);
@@ -706,16 +717,27 @@ impl Vm {
             ObjKind::TypedArray if key.is_smi() => return Ok(false),
             _ => {}
         }
-        self.add_property_raw(o, key, v, attrs)
+        self.add_own(o, key, v, attrs, max)
     }
 
     /// 例外的なオブジェクトの処理を通さずに足す（私的な名前用。Proxy にもそのまま持たせる）
     pub fn add_property_raw(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+        self.add_own(o, key, v, attrs, MAX_FAST_PROPS)
+    }
+
+    fn add_own(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::flags(&self.heap, s) & shape::NOT_EXTENSIBLE != 0 {
             return Ok(false);
         }
         if key.is_smi() {
+            // length が書き込めない配列は伸ばせない（ArrayDefineOwnProperty）
+            if self.obj_kind(o) == ObjKind::Array && key.as_smi() as u32 >= self.array_length(o) {
+                let length = self.atoms.length;
+                if self.find_own(o, length).is_some_and(|(_, a)| a & WRITABLE == 0) {
+                    return Ok(false);
+                }
+            }
             return self.add_element(o, key.as_smi() as u32, v, attrs);
         }
         if self.obj_kind(o) == ObjKind::Array {
@@ -726,17 +748,18 @@ impl Vm {
                     if !writable {
                         return Ok(false);
                     }
-                    let r = self.add_named(o, key, v, attrs)?;
+                    let r = self.add_named(o, key, v, attrs, max)?;
                     let len = self.number(i as f64 + 1.0);
                     self.set_fixed(o, 0, len);
                     return Ok(r);
                 }
             }
         }
-        self.add_named(o, key, v, attrs)
+        self.add_named(o, key, v, attrs, max)
     }
 
-    fn add_named(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+    /// 名前つきのプロパティを足す。すでに max 個あれば辞書にする
+    fn add_named(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::is_dict(&self.heap, s) {
             let d = self.props(o);
@@ -744,12 +767,16 @@ impl Vm {
             self.heap.wv(o.off() + 4, d);
             return Ok(true);
         }
-        if shape::count(&self.heap, s) >= MAX_FAST_PROPS {
+        if shape::count(&self.heap, s) >= max {
             self.to_dict(o);
-            return self.add_named(o, key, v, attrs);
+            return self.add_named(o, key, v, attrs, max);
         }
         let child = match shape::find_transition(&self.heap, s, key, attrs) {
-            Some(c) => c,
+            Some(c) => {
+                // 同じ順に作り直すときも、途中の形に表を残さない
+                shape::pass_table(&mut self.heap, s, c);
+                c
+            }
             None => self.new_transition(s, key, attrs),
         };
         let (_, slot) = shape::info(&self.heap, child);
@@ -791,15 +818,15 @@ impl Vm {
         child
     }
 
-    /// 要素を足す（隙間が 1024 を超える添字は辞書にする）
+    /// 要素を足す。隙間が大きいか、穴ばかりになる添字は辞書にし、辞書が詰まってくれば並びに戻す
     fn add_element(&mut self, o: Value, i: u32, v: Value, attrs: u32) -> R<bool> {
         let is_array = self.obj_kind(o) == ObjKind::Array;
         let e = self.elems(o);
         let cap = if e.0 == 0 { 0 } else { self.array_len(e) };
         let dict = e.0 != 0 && self.heap.flags(e) & ELEM_DICT != 0;
-        if !dict && attrs == DEFAULT && (i < cap || i <= (cap * 2 + 16).min(cap + 1024)) {
+        let n = (cap * 3 / 2).max(i + 1).max(4);
+        if !dict && attrs == DEFAULT && (i < cap || (i < cap + MAX_GAP && (n <= MAX_UNCHECKED || self.filled(e, cap) * 6 > n))) {
             if i >= cap {
-                let n = ((cap * 3 / 2).max(i + 1)).max(4);
                 let ne = self.alloc_array(n as usize);
                 for j in 0..cap {
                     let x = self.array_get(self.elems(o), j);
@@ -817,15 +844,63 @@ impl Vm {
                 self.elements_to_dict(o);
             }
             let d = self.elems(o);
-            let d = self.dict_insert(d, Value::smi(i as i32), v, attrs);
-            self.heap.set_flags(d, ELEM_DICT);
-            self.heap.wv(o.off() + 8, d);
+            let (_, used, dcap, _) = self.dict_meta(d);
+            if used >= dcap && attrs == DEFAULT {
+                self.elements_from_dict(o, i);
+            }
+            let d = self.elems(o);
+            if self.heap.flags(d) & ELEM_DICT == 0 {
+                self.array_set(d, i, v);
+            } else {
+                let d = self.dict_insert(d, Value::smi(i as i32), v, attrs);
+                self.heap.set_flags(d, ELEM_DICT);
+                self.heap.wv(o.off() + 8, d);
+            }
         }
         if is_array && i >= self.array_length(o) {
             let len = self.number(i as f64 + 1.0);
             self.set_fixed(o, 0, len);
         }
         Ok(true)
+    }
+
+    /// 並び e の、穴でない要素の数
+    fn filled(&self, e: Value, cap: u32) -> u32 {
+        (0..cap).filter(|&i| self.array_get(e, i) != Value::HOLE).count() as u32
+    }
+
+    /// 辞書が詰まっていて、どの属性も既定なら並びに戻す。並びは添字 i まで入る大きさにする
+    fn elements_from_dict(&mut self, o: Value, i: u32) {
+        let d = self.elems(o);
+        let (count, used, _, _) = self.dict_meta(d);
+        let mut n = i + 1;
+        for e in 0..used {
+            let at = D_ENTRIES + 3 * e;
+            let k = self.array_get(d, at);
+            if k == Value::HOLE {
+                continue;
+            }
+            if self.array_get(d, at + 2) != Value::smi(DEFAULT as i32) {
+                return;
+            }
+            n = n.max(k.as_smi() as u32 + 1);
+        }
+        if n / 3 > count {
+            return;
+        }
+        let ne = self.alloc_array(n as usize);
+        for j in 0..n {
+            self.array_set(ne, j, Value::HOLE);
+        }
+        for e in 0..used {
+            let at = D_ENTRIES + 3 * e;
+            let k = self.array_get(d, at);
+            if k != Value::HOLE {
+                let v = self.array_get(d, at + 1);
+                self.array_set(ne, k.as_smi() as u32, v);
+            }
+        }
+        self.heap.wv(o.off() + 8, ne);
     }
 
     fn elements_to_dict(&mut self, o: Value) {
@@ -1635,5 +1710,12 @@ impl Vm {
 /// 要素が辞書になっている（Array のフラグ）
 pub const ELEM_DICT: u32 = 2;
 
+/// 並びの終わりから、これ以上離れた添字に書くと辞書にする
+const MAX_GAP: u32 = 1024;
+/// 並びの大きさがこれ以下なら、穴の割合を見ない
+const MAX_UNCHECKED: u32 = 500;
+
 /// これより多くのプロパティを足すと辞書にする
-const MAX_FAST_PROPS: u32 = 128;
+pub(crate) const MAX_FAST_PROPS: u32 = 128;
+/// `o.x = v` と `{ x: v }` で足すときの上限。名前がコードにあるので、キーの種類は増え続けない
+pub(crate) const MAX_NAMED_PROPS: u32 = 1020;

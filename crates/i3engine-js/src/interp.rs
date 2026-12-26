@@ -3141,7 +3141,7 @@ impl Vm {
             return self.put_value(obj, key, v, strict);
         }
         let before = self.shape_of(obj);
-        self.put_value(obj, key, v, strict)?;
+        self.put_value_with(obj, key, v, strict, crate::object::MAX_NAMED_PROPS)?;
         self.learn_set(obj, key, before, ic, code);
         Ok(())
     }
@@ -3149,7 +3149,7 @@ impl Vm {
     fn define_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code) -> R<()> {
         let before = self.shape_of(obj);
         if self.find_own(obj, key).is_none() && !key.is_smi() {
-            self.add_property(obj, key, v, shape::DEFAULT)?;
+            self.add_property_with(obj, key, v, shape::DEFAULT, crate::object::MAX_NAMED_PROPS)?;
         } else {
             self.create_data_property_or_throw(obj, key, v)?;
         }
@@ -3188,13 +3188,17 @@ impl Vm {
 
     /// PutValue: プリミティブに書くのは無視（strict では TypeError）
     pub fn put_value(&mut self, obj: Value, key: Value, v: Value, strict: bool) -> R<()> {
+        self.put_value_with(obj, key, v, strict, crate::object::MAX_FAST_PROPS)
+    }
+
+    fn put_value_with(&mut self, obj: Value, key: Value, v: Value, strict: bool, max: u32) -> R<()> {
         if obj.is_nullish() {
             let k = crate::builtins::object::key_text(self, key);
             let what = if obj == Value::NULL { "null" } else { "undefined" };
             return Err(self.type_error(&alloc::format!("Cannot set properties of {} (setting '{}')", what, k)));
         }
         let ok = if self.heap_is_object(obj) {
-            self.set(obj, key, v, obj)?
+            self.set_with(obj, key, v, obj, max)?
         } else {
             let p = self.proto_for_primitive(obj)?;
             self.set(p, key, v, obj)?
@@ -3216,12 +3220,15 @@ impl Vm {
         if e.0 == 0 && self.obj_kind(obj) == ObjKind::TypedArray {
             return crate::builtins::typed::get_index(self, obj, i);
         }
-        if e.0 == 0 || self.heap.flags(e) & crate::object::ELEM_DICT != 0 || i >= self.array_len(e) {
+        if e.0 == 0 || self.heap.flags(e) & crate::object::ELEM_DICT != 0 {
             return None;
+        }
+        if i >= self.array_len(e) {
+            return self.missing_index(obj);
         }
         let v = self.array_get(e, i);
         if v == Value::HOLE {
-            return None;
+            return self.missing_index(obj);
         }
         if self.obj_kind(obj) == ObjKind::Array && i >= self.array_length(obj) {
             return None;
@@ -3254,22 +3261,42 @@ impl Vm {
             self.array_set(e, i, v);
             return true;
         }
-        // 配列の末尾に足す（穴は作らない）
-        if kind == ObjKind::Array && i == self.array_length(obj) && self.proto_chain_has_no_elements(obj) {
-            if shape::flags(&self.heap, self.shape_of(obj)) & shape::NOT_EXTENSIBLE != 0 {
-                return false;
-            }
+        // 配列の穴を埋めるか、末尾に足す（穴は作らない）
+        if kind != ObjKind::Array || !self.can_add_elements(obj) || !self.proto_chain_has_no_elements(obj) {
+            return false;
+        }
+        let len = self.array_length(obj);
+        if i < len && i < self.array_len(e) {
+            self.array_set(e, i, v);
+            return true;
+        }
+        if i == len {
             self.array_push(obj, v);
             return true;
         }
         false
     }
 
+    /// 拡張できて、length を書き換えられる配列
+    fn can_add_elements(&mut self, a: Value) -> bool {
+        let s = self.shape_of(a);
+        if s == self.intr.array_shape {
+            return true;
+        }
+        let length = self.atoms.length;
+        shape::flags(&self.heap, s) & shape::NOT_EXTENSIBLE == 0 && self.find_own(a, length).is_some_and(|(_, attrs)| attrs & shape::WRITABLE != 0)
+    }
+
+    /// obj が持たない添字の値。プロトタイプの鎖を見て undefined と分かるときだけ返す
+    fn missing_index(&self, obj: Value) -> Option<Value> {
+        (matches!(self.obj_kind(obj), ObjKind::Array | ObjKind::Plain) && self.proto_chain_has_no_elements(obj)).then_some(Value::UNDEFINED)
+    }
+
     /// プロトタイプの鎖に要素（添字のプロパティ）がない
     fn proto_chain_has_no_elements(&self, o: Value) -> bool {
         let mut p = shape::proto(&self.heap, self.shape_of(o));
         while p != Value::NULL && p.is_ref() {
-            if self.obj_kind(p) == ObjKind::Proxy || self.elems(p).0 != 0 {
+            if !matches!(self.obj_kind(p), ObjKind::Plain | ObjKind::Array | ObjKind::Function | ObjKind::Native | ObjKind::Error) || self.elems(p).0 != 0 {
                 return false;
             }
             p = shape::proto(&self.heap, self.shape_of(p));
@@ -3368,10 +3395,20 @@ impl Vm {
         r
     }
 
+    /// 配列の要素を、getter もプロトタイプも見ずに array_values で取り出してよい
+    pub fn has_plain_elements(&self, a: Value) -> bool {
+        let e = self.elems(a);
+        if e.0 != 0 && self.heap.flags(e) & crate::object::ELEM_DICT != 0 {
+            return false;
+        }
+        let n = self.array_length(a);
+        self.proto_chain_has_no_elements(a) || (e.0 != 0 && n <= self.array_len(e) && (0..n).all(|i| self.array_get(e, i) != Value::HOLE))
+    }
+
     /// 配列の反復が書き換えられていない
     pub fn array_iteration_is_pristine(&mut self, a: Value) -> bool {
         let s = self.shape_of(a);
-        if shape::proto(&self.heap, s) != self.intr.array_proto || shape::is_dict(&self.heap, s) {
+        if shape::proto(&self.heap, s) != self.intr.array_proto || shape::is_dict(&self.heap, s) || !self.has_plain_elements(a) {
             return false;
         }
         let key = self.atoms.sym_iterator;
