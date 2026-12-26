@@ -34,4 +34,11 @@ console.log(show(old), show(el.getAttributeNodeNS(ns, "href")));
 const kept = el.getAttributeNode("x");
 el.setAttribute("x", 3);
 console.log(show(kept), kept === el.getAttributeNode("x"));
+
+// Object.prototype に同じ名前があっても、読まない
+Object.defineProperty(Object.prototype, "y", { get() { console.log("getter"); }, configurable: true });
+el.setAttribute("y", 4);
+el.removeAttribute("y");
+el.setAttribute("y", 5);
+console.log(show(el.getAttributeNode("y")));
 </script>

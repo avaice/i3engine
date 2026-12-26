@@ -246,7 +246,7 @@ fn attr_node(vm: &mut Vm, el: NodeId, name: &str) -> R<Value> {
     vm.roots.push(map);
     let mut table = vm.fixed(map, 2);
     if !vm.heap_is_object(table) {
-        table = vm.new_plain();
+        table = vm.new_plain_with(Value::NULL, 0);
         vm.set_fixed(map, 2, table);
     }
     let key = vm.key_from_str(name);
@@ -584,7 +584,7 @@ fn set_node(vm: &mut Vm, el: NodeId, a: Value) -> R<Value> {
     vm.roots.push(map);
     let mut table = vm.fixed(map, 2);
     if !vm.heap_is_object(table) {
-        table = vm.new_plain();
+        table = vm.new_plain_with(Value::NULL, 0);
         vm.set_fixed(map, 2, table);
     }
     let key = vm.key_from_str(&name);
