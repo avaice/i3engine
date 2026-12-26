@@ -68,9 +68,16 @@ impl Layouter {
     }
 
     fn hits(&self, doc: &Document, styles: &Styles, x: i32, y: i32) -> Vec<(Vec<Key>, NodeId)> {
+        let hits = self.hits_within(doc, styles, self.hulls(doc, styles), x, y);
+        let nodes = |hits: &[(Vec<Key>, NodeId)]| hits.iter().map(|hit| hit.1).collect::<Vec<_>>();
+        debug_assert_eq!(nodes(&hits), nodes(&self.hits_within(doc, styles, &[], x, y)), "当たる部分木を飛ばした");
+        hits
+    }
+
+    // hulls（要素の番号で引く、子孫まで含めた範囲）に点がなければ、部分木ごと飛ばす
+    fn hits_within(&self, doc: &Document, styles: &Styles, hulls: &[[i32; 4]], x: i32, y: i32) -> Vec<(Vec<Key>, NodeId)> {
         let Some(resolver) = self.resolver(doc, styles) else { return Vec::new() };
         let ratio = resolver.viewport.scale.max(1) as f64 / 64.0;
-        let hulls = self.hulls(doc, styles);
         // 変換の積み重ねと、その中での点の位置
         let mut spaces = alloc::vec![(Space::ROOT, (x, y))];
         let mut steps: Vec<Step> = Vec::new();

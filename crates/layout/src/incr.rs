@@ -1273,7 +1273,7 @@ impl Layouter {
     }
 
     /// 要素とその子孫の箱を全部囲む範囲（x0, y0, x1, y1。要素の番号で引く）。並べ直すまで変わらない。
-    /// 変換される箱や、スクロールに追従する箱を含むものは、どこにでもあることにする
+    /// 変換される箱、スクロールに追従する箱、トップレイヤーの箱を含むものは、どこにでもあることにする
     pub(crate) fn hulls(&self, doc: &Document, styles: &Styles) -> &[[i32; 4]] {
         let Some(store) = &self.store else { return &[] };
         store.hulls.get_or_init(|| {
@@ -1283,7 +1283,9 @@ impl Layouter {
             while let Some((node, parent, follows)) = stack.pop() {
                 let Some(st) = styles.used(node).filter(|_| doc.kind(node) == engine::NodeKind::Element) else { continue };
                 let follows = follows || self.mover_index(node.index() as u32).is_some();
-                let hull = if follows || crate::place::may_enter(st) {
+                // トップレイヤーの箱は、祖先の変換から外れる
+                let top = doc.top_layer(node).is_some() && st.boxs.position != Position::Static;
+                let hull = if follows || top || crate::place::may_enter(st) {
                     EVERYWHERE
                 } else {
                     let own = self.place_of(node).map(|p| p.0);
