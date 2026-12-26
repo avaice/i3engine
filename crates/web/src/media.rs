@@ -84,6 +84,11 @@ impl State {
         }
     }
 
+    /// MediaSource が持つデータのバイト数
+    pub(crate) fn memory(&self) -> usize {
+        self.sources.iter().flatten().map(|s| s.borrow().memory_used()).sum()
+    }
+
     /// src の変更を知らせる先があるか（メディア要素が 1 度でも使われたか、ではなく JS の準備ができたか）
     pub(crate) fn wants_src(&self) -> bool {
         self.src_changed.is_some()
