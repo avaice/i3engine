@@ -453,6 +453,9 @@ fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: 
 
 /// スクリプトを 1 つ実行する（入れ子でも呼べる）。name はエラー表示用
 fn exec(vm: &mut Vm, node: Option<NodeId>, text: String, name: &str) {
+    if !security::context(vm).scripting() {
+        return;
+    }
     let ts = node.is_some_and(|n| is_ts(&page(vm).doc, n));
     let prev = core::mem::replace(&mut page(vm).scripts.current, node);
     let code = if ts { i3engine_js::strip_types(&text, name).and_then(|text| vm.compile_owned(text, name)) } else { vm.compile_owned(text, name) };
@@ -694,7 +697,9 @@ pub fn start(vm: &mut Vm) {
     crate::img::start(vm);
     crate::media::start_files(vm);
     events::checkpoint(vm);
-    let list: Vec<NodeId> = {
+    let list: Vec<NodeId> = if !security::context(vm).scripting() {
+        Vec::new()
+    } else {
         let doc = &page(vm).doc;
         doc.descendants(doc.root()).filter(|&n| doc.is_html(n, names::SCRIPT) && ((is_js(doc, n) && !for_event_blocked(vm, n)) || is_module(doc, n) || is_importmap(doc, n))).collect()
     };
@@ -748,6 +753,9 @@ pub fn start(vm: &mut Vm) {
 
 /// 文書に入った実行待ちのスクリプトを始める（挿入や属性の変更のあとで呼ぶ）
 pub(crate) fn poke(vm: &mut Vm) {
+    if !security::context(vm).scripting() {
+        return;
+    }
     // 種類が合わないスクリプトは、まだ始まっていないことにして残す
     let mut skipped: Vec<u32> = Vec::new();
     loop {
@@ -964,6 +972,9 @@ fn compile_module(vm: &mut Vm, key: String, name: &str, text: String, low: bool)
 
 /// N.modulePreload(url): modulepreload の取得を始める。0: 届いたら link の hook に知らせる  1: もうある  2: 失敗している
 pub(crate) fn module_preload(vm: &mut Vm, el: NodeId, url: String) -> i32 {
+    if !security::context(vm).scripting() {
+        return 2;
+    }
     match page(vm).scripts.modules.get(&url) {
         Some(ModuleState::Ready(_)) => 1,
         Some(ModuleState::Failed) => 2,

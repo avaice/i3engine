@@ -293,6 +293,8 @@ fn media_and_supports() {
         @supports (frobnicate: 1) or (selector(:has(a))) { p { padding-left: 9px } }
         @supports (display: nonsense) { p { padding-left: 1px } }
         @supports selector(:frob) { p { padding-top: 1px } }
+        @media (scripting) { p { margin-right: 10px } }
+        @media (scripting: none) { p { padding-right: 11px } }
         @media (unknown-feature: 1) { p { padding-top: 2px } }";
     let d = doc("<p id=x>t</p>");
     let mut sheets = StyleSheets::with_ua();
@@ -309,12 +311,14 @@ fn media_and_supports() {
     assert_eq!(w.size.padding[0], Len::Px(8 * PX));
     assert_eq!(w.size.padding[3], Len::Px(9 * PX));
     assert_eq!(w.size.margin[2], Len::Px(16 * PX));
+    assert_eq!((w.size.margin[1], w.size.padding[1]), (Len::Px(10 * PX), Len::ZERO));
     let narrow = sheets.compute(
         &d,
-        &Env { width: 480, height: 800, scale: 128, dark: true, ..Env::default() },
+        &Env { width: 480, height: 800, scale: 128, dark: true, scripting: false, ..Env::default() },
         &States::default(),
     );
     let n = narrow.get(x).unwrap();
+    assert_eq!((n.size.margin[1], n.size.padding[1]), (Len::ZERO, Len::Px(11 * PX)));
     assert_eq!(n.size.width, Len::Px(3 * PX));
     assert_eq!(n.size.height, Len::Auto);
     assert_eq!(n.text.color, Color::WHITE);

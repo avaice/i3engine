@@ -336,7 +336,7 @@ function evalFeature(name, val, e) {
     case 'min-color': return 8 >= parseInt(val, 10);
     case 'monochrome': return val === undefined ? false : parseInt(val, 10) === 0;
     case 'display-mode': return val === 'browser';
-    case 'scripting': return val === 'enabled';
+    case 'scripting': return val === undefined ? e[12] : val === (e[12] ? 'enabled' : 'none');
     case 'update': return val === 'fast';
     case 'color-gamut': return val === 'srgb';
     case 'dynamic-range': return val === 'standard';

@@ -1359,14 +1359,23 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// 内容属性のハンドラの順番を、足すリスナーより前に決める。文書の決まりがまだ決まっていないことがあるので、
+/// 属性を関数にするのは、使うときにする
 fn sync_for_add(vm: &mut Vm, t: Value, ty: Value) {
     let tyname = vm.to_rust(ty);
     let tg = classify(vm, t);
     let reflected = BODY_REFLECTED.contains(&tyname.as_str());
     let Some(atom) = attr_atom(vm, &tyname) else { return };
     let src = attr_source(vm, tg, reflected);
-    if src.is_some() {
-        sync_attr_handler(vm, t, src, ty, &tyname, Some(atom), matches!(tg, Target::Window));
+    if src.is_none_or(|n| page(vm).doc.attr(n, atom).is_none()) {
+        return;
+    }
+    let l = list_ensure(vm, t);
+    if find_handler(vm, l, ty).is_none() {
+        let e = new_entry(vm, Value::NULL, ty, L_HANDLER | L_ATTR, Value::UNDEFINED);
+        vm.roots.push(e);
+        vm.array_push(l, e);
+        vm.roots.pop();
     }
 }
 
@@ -1738,7 +1747,7 @@ fn find_handler(vm: &Vm, l: Value, ty: Value) -> Option<Value> {
 
 /// 内容属性の本文を関数にする（失敗は null）
 fn compile_attr_handler(vm: &mut Vm, tyname: &str, body: &str, window_like: bool) -> Value {
-    if !crate::security::inline_handler(vm, body) {
+    if !crate::security::context(vm).scripting() || !crate::security::inline_handler(vm, body) {
         return Value::NULL;
     }
     let params = if tyname == "error" && window_like { "event, source, lineno, colno, error" } else { "event" };

@@ -22,11 +22,13 @@ pub struct Env {
     pub reduced_motion: bool,
     /// マウスなど、ホバーできる入力があるか
     pub hover: bool,
+    /// スクリプトが動く文書か（scripting）
+    pub scripting: bool,
 }
 
 impl Default for Env {
     fn default() -> Env {
-        Env { width: 1024, height: 768, scale: 64, dark: false, reduced_motion: false, hover: true }
+        Env { width: 1024, height: 768, scale: 64, dark: false, reduced_motion: false, hover: true, scripting: true }
     }
 }
 
@@ -212,7 +214,8 @@ impl M<'_> {
             k::PREFERS_CONTRAST | k::PREFERS_REDUCED_TRANSPARENCY | k::PREFERS_REDUCED_DATA => {
                 Fv::Ident(k::NO_PREFERENCE)
             }
-            k::FORCED_COLORS | k::INVERTED_COLORS | k::SCRIPTING => Fv::Ident(k::NONE),
+            k::FORCED_COLORS | k::INVERTED_COLORS => Fv::Ident(k::NONE),
+            k::SCRIPTING => Fv::Ident(if e.scripting { k::ENABLED } else { k::NONE }),
             k::HOVER | k::ANY_HOVER => Fv::Ident(if e.hover { k::HOVER } else { k::NONE }),
             k::POINTER | k::ANY_POINTER => Fv::Ident(if e.hover { k::FINE } else { k::NONE }),
             k::DISPLAY_MODE => Fv::Ident(k::BROWSER),

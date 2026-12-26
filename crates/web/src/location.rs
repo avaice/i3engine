@@ -247,6 +247,8 @@ fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     }
     let l = vm.new_str(&e.language);
     vm.array_push(arr, l);
+    let scripting = crate::security::context(vm).scripting();
+    vm.array_push(arr, Value::bool(scripting));
     vm.roots.truncate(base);
     Ok(arr)
 }
