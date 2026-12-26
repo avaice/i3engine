@@ -313,7 +313,9 @@ impl Heap {
         if size <= SMALL_MAX {
             let head = self.small[size / 8];
             if head != FREE_LIST_END {
-                self.small[size / 8] = self.r32(head + 4);
+                let next = self.r32(head + 4);
+                self.small[size / 8] = next;
+                self.prefetch(next);
                 return Some(head as usize);
             }
         }
@@ -357,13 +359,16 @@ impl Heap {
             self.cur_end = off + total;
             return Some(off);
         }
-        // 小さい空きを切って使う
+        // 小さい空きを区間にする
         if size <= SMALL_MAX {
             for class in size / 8 + 1..CLASSES {
                 let head = self.small[class];
                 if head != FREE_LIST_END {
-                    self.small[class] = self.r32(head + 4);
-                    self.give_back(head as usize + size, class * 8 - size);
+                    let next = self.r32(head + 4);
+                    self.small[class] = next;
+                    self.prefetch(next);
+                    self.cur = head as usize + size;
+                    self.cur_end = head as usize + class * 8;
                     return Some(head as usize);
                 }
             }

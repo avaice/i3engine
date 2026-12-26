@@ -12,7 +12,7 @@ mod stmt;
 mod using;
 
 pub use eval::{EvalOut, EvalSite, compile_eval};
-use crate::bytecode::{self, Code, Handler, Lazy, Op};
+use crate::bytecode::{self, Code, FRESH_LEFT, FRESH_RIGHT, Handler, Lazy, Op};
 use crate::value::Value;
 use crate::vm::Vm;
 use alloc::boxed::Box;

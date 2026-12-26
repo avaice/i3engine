@@ -420,6 +420,10 @@ impl Vm {
 
     /// new f の this（f は JS の関数）。prototype のスロットを直接読む
     fn create_this(&mut self, f: Value) -> R<Value> {
+        let c = self.code(self.fixed(f, 0)).this_shape;
+        if c.func_shape == self.heap.r32(f.off()) && self.heap.rv(f.off() + c.off) == c.proto {
+            return Ok(self.new_object(c.shape));
+        }
         let pk = self.atoms.prototype;
         let proto = match self.find_own(f, pk) {
             Some((crate::object::Loc::Field(off), attrs)) if attrs & shape::ACCESSOR == 0 => {
@@ -429,13 +433,35 @@ impl Vm {
             _ => self.get(f, pk, f)?,
         };
         let proto = if self.heap_is_object(proto) { proto } else { self.intr.object_proto };
-        Ok(self.new_plain_with(proto, 4))
+        let n = self.this_inline(f);
+        let shape = self.root_shape(ObjKind::Plain, proto, n);
+        let fs = self.shape_of(f);
+        if let Some((crate::object::Loc::Field(off), attrs)) = self.find_own(f, pk) {
+            let off = off.wrapping_sub(f.off());
+            if attrs & shape::ACCESSOR == 0 && !shape::is_dict(&self.heap, fs) && off < shape::instance_size(&self.heap, fs) as u32 {
+                let cell = self.fixed(f, 0);
+                self.code_mut(cell).this_shape = bytecode::ThisShape { func_shape: fs.0, off, proto: self.heap.rv(f.off() + off), shape };
+            }
+        }
+        Ok(self.new_object(shape))
     }
 
     /// new.target.prototype から作るオブジェクト（OrdinaryCreateFromConstructor）
     pub fn ordinary_create_from(&mut self, new_target: Value, fallback: fn(&Vm) -> Value) -> R<Value> {
         let proto = self.proto_from_ctor(new_target, fallback)?;
-        Ok(self.new_plain_with(proto, 4))
+        let n = self.this_inline(new_target);
+        Ok(self.new_plain_with(proto, n))
+    }
+
+    /// new.target が f のとき、作るオブジェクトの中に取るプロパティの場所の数
+    fn this_inline(&self, f: Value) -> u32 {
+        if self.obj_kind(f) == ObjKind::Function {
+            let code = self.fixed(f, 0);
+            if !self.is_lazy(code) {
+                return shape::inline_for(self.code(code).this_props as u32);
+            }
+        }
+        shape::INLINE_MIN
     }
 
     pub fn proto_from_ctor(&mut self, new_target: Value, fallback: fn(&Vm) -> Value) -> R<Value> {
@@ -673,7 +699,9 @@ impl Vm {
             self.roots.pop();
             let p = p?;
             if self.heap_is_object(p) {
-                self.set_prototype_of(g, p)?;
+                // まだ何も足していないので、形を入れ替えるだけでよい
+                let s = self.root_shape(kind, p, 0);
+                self.heap.wv(g.off(), s);
             }
             Ok(g)
         } else {
@@ -988,8 +1016,8 @@ impl Vm {
         // Smi どうしで結果も Smi になる演算。当てはまらなければ共通の遅い道へ
         macro_rules! arith {
             ($op:expr, $fast:expr, $float:expr) => {{
-                let r = rd16(bc, pc);
-                pc += 6;
+                let (r, fresh) = (rd16(bc, pc), unsafe { *bc.add(pc + 2) } as u32);
+                pc += 3;
                 let a = *reg!(r);
                 if a.is_smi() && acc.is_smi() {
                     let fast: fn(i32, i32) -> Option<Value> = $fast;
@@ -1002,7 +1030,7 @@ impl Vm {
                 if let Some(float) = float {
                     if self.is_number(a) && self.is_number(acc) {
                         let r = float(self.num(a), self.num(acc));
-                        acc = self.number(r);
+                        acc = self.number_in(r, fresh, a, acc);
                         continue;
                     }
                 }
@@ -1450,10 +1478,18 @@ impl Vm {
                 Op::CreateObject => {
                     let n = rd16(bc, pc);
                     pc += 2;
-                    let _ = n;
-                    acc = self.new_plain();
+                    acc = if n as u32 <= shape::INLINE_MIN {
+                        self.new_plain()
+                    } else {
+                        self.new_plain_with(self.intr.object_proto, shape::inline_for(n as u32))
+                    };
                 }
-                Op::CreateArray => acc = self.new_array(0),
+                Op::CreateArray => {
+                    let n = rd16(bc, pc);
+                    pc += 2;
+                    acc = self.new_array(n as u32);
+                    self.set_fixed(acc, 0, Value::smi(0));
+                }
                 Op::ArrayPush | Op::ArrayPushHole => {
                     let r = rd16(bc, pc);
                     pc += 2;
@@ -1537,7 +1573,7 @@ impl Vm {
                     let o = *reg!(r);
                     if self.heap_is_object(acc) || acc == Value::NULL {
                         save!();
-                        tri!(self.set_prototype_of(o, acc));
+                        tri!(self.set_prototype_of_new(o, acc));
                     }
                 }
                 Op::TemplateObject => {
@@ -1546,8 +1582,8 @@ impl Vm {
                     acc = code!().consts[k as usize];
                 }
                 Op::Add => {
-                    let r = rd16(bc, pc);
-                    pc += 6;
+                    let (r, fresh) = (rd16(bc, pc), unsafe { *bc.add(pc + 2) } as u32);
+                    pc += 3;
                     let a = *reg!(r);
                     if a.is_smi() && acc.is_smi() {
                         let s = a.as_smi() as i64 + acc.as_smi() as i64;
@@ -1557,7 +1593,7 @@ impl Vm {
                         };
                     } else if self.is_number(a) && self.is_number(acc) {
                         let r = self.num(a) + self.num(acc);
-                        acc = self.number(r);
+                        acc = self.number_in(r, fresh, a, acc);
                     } else {
                         save!();
                         acc = tri!(self.add(a, acc));
@@ -1822,6 +1858,15 @@ impl Vm {
                             let end = code!().bytecode.len() as u32 + 1;
                             self.frames.last_mut().unwrap().pc = end;
                             return Err(e);
+                        }
+                    }
+                    if fr.construct && result == f.this && f.new_target == f.func && code!().this_props == 0 {
+                        let s = self.shape_of(result);
+                        if self.obj_kind(result) == ObjKind::Plain && !shape::is_dict(&self.heap, s) {
+                            let n = shape::count(&self.heap, s).clamp(1, shape::INLINE_MAX);
+                            let c = unsafe { &mut *code_ptr };
+                            c.this_props = n as u8;
+                            c.this_shape = Default::default();
                         }
                     }
                     // 呼んだ側のスタックは残っている（Value に Drop はない）
@@ -2650,25 +2695,28 @@ impl Vm {
         let len = self.array_length(a);
         let e = self.elems(a);
         let cap = if e.0 == 0 { 0 } else { self.array_len(e) };
-        if e.0 != 0 && self.heap.flags(e) & crate::object::ELEM_DICT != 0 {
+        let dict = e.0 != 0 && self.heap.flags(e) & crate::object::ELEM_DICT != 0;
+        if len < cap && !dict {
+            self.array_set(e, len, v);
+            self.set_fixed(a, 0, Value::smi(len as i32 + 1));
+            return;
+        }
+        if dict {
             let _ = self.add_property(a, Value::smi(len as i32), v, shape::DEFAULT);
             return;
         }
-        if len >= cap {
-            let n = (cap * 3 / 2).max(len + 1).max(4);
-            let ne = self.alloc_array(n as usize);
-            let e = self.elems(a);
-            for i in 0..cap {
-                let x = self.array_get(e, i);
-                self.array_set(ne, i, x);
-            }
-            for i in cap..n {
-                self.array_set(ne, i, Value::HOLE);
-            }
-            self.heap.wv(a.off() + 8, ne);
-        }
+        let n = (cap * 3 / 2).max(len + 1).max(4);
+        let ne = self.alloc_array(n as usize);
         let e = self.elems(a);
-        self.array_set(e, len, v);
+        for i in 0..cap {
+            let x = self.array_get(e, i);
+            self.array_set(ne, i, x);
+        }
+        for i in cap..n {
+            self.array_set(ne, i, Value::HOLE);
+        }
+        self.heap.wv(a.off() + 8, ne);
+        self.array_set(ne, len, v);
         let l = self.number(len as f64 + 1.0);
         self.set_fixed(a, 0, l);
     }
@@ -3128,8 +3176,20 @@ impl Vm {
             }
             3 => {
                 // 遷移して足す（インラインのスロットのとき）
+                if self.guards[e.holder as usize] != e.mid {
+                    return false;
+                }
                 self.heap.w32(obj.off(), e.holder_shape);
                 self.heap.wv(obj.off() + e.off, v);
+                true
+            }
+            4 => {
+                let p = self.heap.rv(obj.off() + 4);
+                if p.0 == 0 || self.array_len(p) <= e.off || self.guards[e.holder as usize] != e.mid {
+                    return false;
+                }
+                self.heap.w32(obj.off(), e.holder_shape);
+                self.heap.wv(p.off() + 8 + 4 * e.off, v);
                 true
             }
             _ => false,
@@ -3142,7 +3202,7 @@ impl Vm {
         }
         let before = self.shape_of(obj);
         self.put_value_with(obj, key, v, strict, crate::object::MAX_NAMED_PROPS)?;
-        self.learn_set(obj, key, before, ic, code);
+        self.learn_set(obj, key, before, ic, code, false);
         Ok(())
     }
 
@@ -3153,11 +3213,12 @@ impl Vm {
         } else {
             self.create_data_property_or_throw(obj, key, v)?;
         }
-        self.learn_set(obj, key, before, ic, code);
+        self.learn_set(obj, key, before, ic, code, true);
         Ok(())
     }
 
-    fn learn_set(&mut self, obj: Value, key: Value, before: Value, ic: u32, code: *mut Code) {
+    /// define は、プロトタイプを見ずに足したか
+    fn learn_set(&mut self, obj: Value, key: Value, before: Value, ic: u32, code: *mut Code, define: bool) {
         if unsafe { &*code }.ics.is_empty() {
             return;
         }
@@ -3178,12 +3239,35 @@ impl Vm {
                 let p = self.heap.rv(obj.off() + 4);
                 bytecode::Ic { shape: after.0, kind: 1, off: (off - p.off() - 8) / 4, holder: 0, holder_shape: 0, mid: 0 }
             }
-        } else if inline && shape::parent(&self.heap, after) == before {
-            bytecode::Ic { shape: before.0, kind: 3, off: rel, holder: 0, holder_shape: after.0, mid: 0 }
+        } else if shape::parent(&self.heap, after) == before {
+            let guard = if define {
+                crate::vm::GUARDS
+            } else if self.protos_let_add(obj, key) {
+                self.guard_of(key)
+            } else {
+                return;
+            };
+            let (kind, off) = if inline { (3, rel) } else { (4, (off - self.props(obj).off() - 8) / 4) };
+            bytecode::Ic { shape: before.0, kind, off, holder: guard as u32, holder_shape: after.0, mid: self.guards[guard] }
         } else {
             return;
         };
         unsafe { &mut *code }.set_ic(ic, e);
+    }
+
+    /// obj への代入で key を足すとき、プロトタイプのどれも（setter や書き込めないプロパティで）関わらないか
+    fn protos_let_add(&mut self, obj: Value, key: Value) -> bool {
+        let mut p = shape::proto(&self.heap, self.shape_of(obj));
+        while p != Value::NULL {
+            if matches!(self.obj_kind(p), ObjKind::Proxy | ObjKind::TypedArray | ObjKind::Namespace) || self.is_exotic_host(p) {
+                return false;
+            }
+            if self.find_own(p, key).is_some_and(|(_, a)| a & (shape::ACCESSOR | shape::WRITABLE) != shape::WRITABLE) {
+                return false;
+            }
+            p = shape::proto(&self.heap, self.shape_of(p));
+        }
+        true
     }
 
     /// PutValue: プリミティブに書くのは無視（strict では TypeError）

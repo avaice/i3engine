@@ -71,14 +71,15 @@ impl Compiler<'_, '_> {
                     if !may_assign(right) {
                         self.expr(right)?;
                         self.pos(e.span.start);
-                        self.binary(*op, r);
+                        self.binary(*op, r, fresh_right(right));
                         return Ok(());
                     }
                 }
                 let l = self.expr_reg(left)?;
                 self.expr(right)?;
                 self.pos(e.span.start);
-                self.binary(*op, l);
+                let left = if makes_number(left) { FRESH_LEFT } else { 0 };
+                self.binary(*op, l, left | fresh_right(right));
                 self.regs = mark;
                 Ok(())
             }
@@ -299,24 +300,22 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn binary(&mut self, op: BinaryOp, l: u16) {
+    /// fresh は、使い捨ての値の側の印（FRESH_LEFT、FRESH_RIGHT）
+    pub(crate) fn binary(&mut self, op: BinaryOp, l: u16, fresh: u32) {
         let r = l as u32;
         match op {
-            BinaryOp::Add => {
-                let ic = self.ic();
-                self.emit(Op::Add, &[r, ic])
-            }
-            BinaryOp::Sub => self.emit(Op::Sub, &[r, 0]),
-            BinaryOp::Mul => self.emit(Op::Mul, &[r, 0]),
-            BinaryOp::Div => self.emit(Op::Div, &[r, 0]),
-            BinaryOp::Mod => self.emit(Op::Mod, &[r, 0]),
-            BinaryOp::Exp => self.emit(Op::Exp, &[r, 0]),
-            BinaryOp::BitAnd => self.emit(Op::BitAnd, &[r, 0]),
-            BinaryOp::BitOr => self.emit(Op::BitOr, &[r, 0]),
-            BinaryOp::BitXor => self.emit(Op::BitXor, &[r, 0]),
-            BinaryOp::Shl => self.emit(Op::Shl, &[r, 0]),
-            BinaryOp::Shr => self.emit(Op::Shr, &[r, 0]),
-            BinaryOp::UShr => self.emit(Op::UShr, &[r, 0]),
+            BinaryOp::Add => self.emit(Op::Add, &[r, fresh]),
+            BinaryOp::Sub => self.emit(Op::Sub, &[r, fresh]),
+            BinaryOp::Mul => self.emit(Op::Mul, &[r, fresh]),
+            BinaryOp::Div => self.emit(Op::Div, &[r, fresh]),
+            BinaryOp::Mod => self.emit(Op::Mod, &[r, fresh]),
+            BinaryOp::Exp => self.emit(Op::Exp, &[r, fresh]),
+            BinaryOp::BitAnd => self.emit(Op::BitAnd, &[r, fresh]),
+            BinaryOp::BitOr => self.emit(Op::BitOr, &[r, fresh]),
+            BinaryOp::BitXor => self.emit(Op::BitXor, &[r, fresh]),
+            BinaryOp::Shl => self.emit(Op::Shl, &[r, fresh]),
+            BinaryOp::Shr => self.emit(Op::Shr, &[r, fresh]),
+            BinaryOp::UShr => self.emit(Op::UShr, &[r, fresh]),
             BinaryOp::Eq => self.emit(Op::Eq, &[r]),
             BinaryOp::NotEq => self.emit(Op::NotEq, &[r]),
             BinaryOp::StrictEq => self.emit(Op::StrictEq, &[r]),
@@ -721,7 +720,7 @@ impl Compiler<'_, '_> {
                 let Ref::Reg { r, .. } = self.resolve(n, target.span.start) else { unreachable!() };
                 self.expr(value)?;
                 self.pos(span.start);
-                self.binary(bop, r);
+                self.binary(bop, r, fresh_right(value));
                 self.emit(Op::Star, &[r as u32]);
             }
             AssignOp::Binary(bop) => {
@@ -733,7 +732,7 @@ impl Compiler<'_, '_> {
                 self.emit(Op::Star, &[l as u32]);
                 self.expr(value)?;
                 self.pos(span.start);
-                self.binary(bop, l);
+                self.binary(bop, l, fresh_right(value));
                 self.ev.skip_flag = dflag;
                 self.write_ref(&r)?;
                 self.ev.skip_flag = None;
@@ -782,7 +781,7 @@ impl Compiler<'_, '_> {
     /// スプレッドを含む引数を配列に
     pub(crate) fn spread_args(&mut self, args: &[Element]) -> CResult<u16> {
         let arr = self.temp();
-        self.op(Op::CreateArray);
+        self.emit(Op::CreateArray, &[0]);
         self.emit(Op::Star, &[arr as u32]);
         for a in args {
             let save = self.regs;
@@ -963,15 +962,13 @@ impl Compiler<'_, '_> {
         for (i, x) in t.exprs.iter().enumerate() {
             self.expr(x)?;
             self.op(Op::ToStringOp);
-            let ic = self.ic();
-            self.emit(Op::Add, &[acc as u32, ic]);
+            self.emit(Op::Add, &[acc as u32, 0]);
             self.emit(Op::Star, &[acc as u32]);
             let q = t.quasis[i + 1].cooked.as_ref().ok_or("Invalid escape in template")?;
             if !matches!(q, Str::Utf8(s) if s.is_empty()) {
                 let k = self.str_const(q);
                 self.emit(Op::LdaConst, &[k]);
-                let ic = self.ic();
-                self.emit(Op::Add, &[acc as u32, ic]);
+                self.emit(Op::Add, &[acc as u32, 0]);
                 self.emit(Op::Star, &[acc as u32]);
             }
         }
@@ -1037,7 +1034,7 @@ impl Compiler<'_, '_> {
     fn array_literal(&mut self, items: &[Option<Element>]) -> CResult {
         let mark = self.regs;
         let arr = self.temp();
-        self.op(Op::CreateArray);
+        self.emit(Op::CreateArray, &[items.len().min(u16::MAX as usize) as u32]);
         self.emit(Op::Star, &[arr as u32]);
         for it in items {
             let save = self.regs;
@@ -1145,7 +1142,7 @@ impl Compiler<'_, '_> {
 
     /// デコレーターの式を順に評価した配列（レジスタ）
     fn decorator_array(&mut self, decs: &[Expr]) -> CResult<u16> {
-        self.op(Op::CreateArray);
+        self.emit(Op::CreateArray, &[0]);
         let arr = self.temp();
         self.emit(Op::Star, &[arr as u32]);
         for d in decs {
@@ -1157,7 +1154,7 @@ impl Compiler<'_, '_> {
 
     /// 配列を作って、レジスタの値を順に入れる（None は undefined、Err は即値）
     fn deco_args(&mut self, items: &[Result<u16, i32>]) -> u16 {
-        self.op(Op::CreateArray);
+        self.emit(Op::CreateArray, &[0]);
         let arr = self.temp();
         self.emit(Op::Star, &[arr as u32]);
         for it in items {
@@ -1243,7 +1240,7 @@ impl Compiler<'_, '_> {
                 self.op(Op::LdaUndefined);
             }
             self.emit(Op::Star, &[meta as u32]);
-            self.op(Op::CreateArray);
+            self.emit(Op::CreateArray, &[0]);
             let sf = self.temp();
             self.emit(Op::Star, &[sf as u32]);
             (st, meta, sf)
@@ -1280,7 +1277,7 @@ impl Compiler<'_, '_> {
                     || matches!(m, ClassMember::Method { key: PropKey::Private(_), is_static: false, .. })
             });
         if has_instance_fields {
-            self.op(Op::CreateArray);
+            self.emit(Op::CreateArray, &[0]);
             self.emit(Op::Star, &[fields as u32]);
         }
         // 私的なインスタンスメソッド・アクセサは入れ物に定義し、インスタンスごとに付ける（brand）
@@ -1707,6 +1704,16 @@ fn is_anonymous_fn(e: &Expr) -> bool {
     }
 }
 
+
+/// 値が Number のセルなら、必ずその場で作ったもの（ほかから指されていない）になる式か
+fn makes_number(e: &Expr) -> bool {
+    use BinaryOp::*;
+    matches!(&e.kind, ExprKind::Binary { op: Add | Sub | Mul | Div | Mod | Exp | BitAnd | BitOr | BitXor | Shl | Shr | UShr, .. })
+}
+
+fn fresh_right(e: &Expr) -> u32 {
+    if makes_number(e) { FRESH_RIGHT } else { 0 }
+}
 
 /// 式がレジスタの変数に代入しうるか（控えめに: 分からなければ true）
 pub(crate) fn may_assign(e: &Expr) -> bool {

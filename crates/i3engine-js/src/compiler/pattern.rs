@@ -258,7 +258,7 @@ impl Compiler<'_, '_> {
                 if let Some(r) = rest {
                     let pre = if decl.is_none() { self.pre_ref(r)? } else { None };
                     let arr = self.temp();
-                    self.op(Op::CreateArray);
+                    self.emit(Op::CreateArray, &[0]);
                     self.emit(Op::Star, &[arr as u32]);
                     let end = self.label();
                     self.emit(Op::Ldar, &[done as u32]);
@@ -313,7 +313,7 @@ impl Compiler<'_, '_> {
                 self.emit(Op::Star, &[obj as u32]);
                 let keys = if rest.is_some() {
                     let k = self.temp();
-                    self.op(Op::CreateArray);
+                    self.emit(Op::CreateArray, &[0]);
                     self.emit(Op::Star, &[k as u32]);
                     Some(k)
                 } else {

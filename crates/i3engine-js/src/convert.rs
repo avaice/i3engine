@@ -489,6 +489,9 @@ impl Vm {
         }
         let key = self.atoms.sym_has_instance;
         let h = self.get(target, key, target)?;
+        if h == self.intr.has_instance_fn {
+            return self.ordinary_has_instance(target, v);
+        }
         if !h.is_nullish() {
             let r = self.call(h, target, &[v])?;
             return Ok(self.to_boolean(r));

@@ -1,6 +1,6 @@
 //! VM 全体: ヒープ、intern の表、コード、組み込みオブジェクト、GC の駆動
 
-use crate::bytecode::Code;
+use crate::bytecode::{Code, FRESH_LEFT, FRESH_RIGHT};
 use crate::heap::{Heap, Kind, header};
 use crate::realm::RealmState;
 use crate::shape::{self, ObjKind};
@@ -34,7 +34,7 @@ values_struct!(Intrinsics {
     aggregate_error_proto, suppressed_error_proto, disposable_stack_proto, async_disposable_stack_proto,
     async_iterator_proto, dispose_async_impl,
     object_ctor, function_ctor, array_ctor, promise_ctor, symbol_ctor, regexp_ctor,
-    throw_type_error, array_proto_values, promise_resolve_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
+    throw_type_error, array_proto_values, promise_resolve_fn, has_instance_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
     // 形
     plain_shape, array_shape, function_shape, method_shape, arrow_shape, native_shape, ctor_native_shape, html_dda_shape,
     error_shape, arguments_shape, iter_result_shape, generator_shape, async_function_shape, class_ctor_shape,
@@ -56,6 +56,8 @@ values_struct!(Atoms {
 });
 
 const SHAPE_CACHE: usize = 64;
+/// guards の数（2 の累乗。末尾の 1 つを除く）
+pub(crate) const GUARDS: usize = 256;
 /// prop_cache の数（2 の累乗）
 pub(crate) const PROP_CACHE: usize = 512;
 /// lookup_cache の数（2 の累乗）
@@ -234,6 +236,10 @@ pub struct Vm {
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
     pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
+    /// キーのハッシュごとの番号。そのキーのアクセサか書き込めないプロパティをどこかに作るたびに進めて、
+    /// 代入でプロパティを足す IC を無効にする（プロトタイプの setter を飛ばさないように）。
+    /// 末尾は、プロトタイプを見ずに足すもの（オブジェクトリテラル）用で、進まない
+    pub(crate) guards: Vec<u32>,
     /// 形とキーから引く、自身のプロパティの (形, キー, (スロット番号, 属性)) の表。GC で空にする
     pub(crate) lookup_cache: Vec<(u32, u32, Option<(u32, u32)>)>,
     /// 形から引く、for-in のキーの一覧の表。GC で空にする
@@ -351,6 +357,7 @@ impl Vm {
             pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
+            guards: alloc::vec![0; GUARDS + 1],
             lookup_cache: alloc::vec![Default::default(); LOOKUP_CACHE],
             for_in_cache: alloc::vec![Default::default(); FOR_IN_CACHE],
             gc_stress: 0,
@@ -453,6 +460,11 @@ impl Vm {
                 return v;
             }
         }
+        self.new_number(x)
+    }
+
+    /// Number のセルを作る
+    fn new_number(&mut self, x: f64) -> Value {
         if self.gc_stress == 0 {
             if let Some(v) = self.heap.alloc_number(x) {
                 return v;
@@ -461,6 +473,26 @@ impl Vm {
         let n = self.alloc(16, header(Kind::Number, 0));
         self.heap.wf64(n.off() + 8, x);
         n
+    }
+
+    /// 二項演算 a op b の結果。fresh の印（bytecode::FRESH_*）がある側は使い捨ての値なので、そのセルに書いて確保を省く
+    #[inline(always)]
+    pub fn number_in(&mut self, x: f64, fresh: u32, a: Value, b: Value) -> Value {
+        let i = x as i32;
+        if i as f64 == x && (i != 0 || x.is_sign_positive()) {
+            if let Some(v) = Value::try_smi(i as i64) {
+                return v;
+            }
+        }
+        let cell = if fresh & FRESH_LEFT != 0 && a.is_ref() {
+            a
+        } else if fresh & FRESH_RIGHT != 0 && b.is_ref() {
+            b
+        } else {
+            return self.new_number(x);
+        };
+        self.heap.wf64(cell.off() + 8, x);
+        cell
     }
 
     #[inline]

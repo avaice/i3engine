@@ -172,6 +172,15 @@ pub fn obj_kind(h: &Heap, s: Value) -> ObjKind {
 pub fn fixed(h: &Heap, s: Value) -> u32 {
     (h.r32(s.off() + 24) >> 8) & 0xff
 }
+/// ふつうのオブジェクトの中に取るプロパティの場所の数。セルは 8 バイト単位なので、奇数なら余りが出ない
+pub const INLINE_MIN: u32 = 5;
+pub const INLINE_MAX: u32 = 41;
+
+/// n 個のプロパティを持つ見込みのオブジェクトの中に取る場所の数
+pub fn inline_for(n: u32) -> u32 {
+    n.clamp(INLINE_MIN, INLINE_MAX) | 1
+}
+
 #[inline(always)]
 pub fn inline_cap(h: &Heap, s: Value) -> u32 {
     (h.r32(s.off() + 24) >> 16) & 0xff
