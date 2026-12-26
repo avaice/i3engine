@@ -1,0 +1,37 @@
+,,,,,,, ,,,,,,, ,,,,,,,1
+,,,,,,, ,,,,,,, ,,,,,,,1
+,,,,,,, ,,,,,,, ,,,,,,,1
+,,,1,1,,, ,,,1,1,,, ,,,,,,,1
+,,,1,1,,, ,,,1,1,,, ,,,,,,,1
+,,2,1,1,,, ,,2,1,1,,, ,,,,,,,1
+,,2,1,1,,, ,,2,1,1,,, ,,,,,,,1
+3,,2,1,1,3,3,3 3,,2,1,1,3,3,3 ,,,,,,,1
+3,,2,1,1,3,3,3 3,,2,1,1,3,3,3 ,,,,,,,1
+3,,2,1,1,4,3,3 3,,2,1,1,4,3,3 ,,,,,,,1
+3,,2,1,1,4,3,3 3,,2,1,1,4,3,3 ,,,,,,,1
+3,,2,2,2,4,3,3 3,,2,2,2,4,3,3 ,,,,,,,1
+3,,3,3,3,4,3,3 3,,3,3,3,4,3,3 ,,,,,,,1
+,,,,,4,, ,,,,,4,, ,,,,,,,1
+,,,,,,, ,,,,,,, ,,,,,,,1
+,,a,b,b,,, ,,a,b,b,,, ,,,,,,,1
+,,a,,,,, ,,a,,,,, ,,,,,,,1
+proxy p,,a,,,,, proxy p,,a,,,,, proxy q,,,,,,,1
+number,number,undefined,string,string,function,undefined
+number,number,undefined,string,string,function,undefined
+number,number,undefined,string,string,function,undefined
+undefined undefined undefined
+undefined undefined undefined
+1 1 1
+undefined undefined undefined
+undefined undefined undefined
+5 5 5
+undefined undefined undefined
+a a a
+object object object,2,3 true
+object object object,2,3 true
+object object object,2,3 true
+TypeError
+TypeError
+TypeError
+5
+false false false [Symbol.hasInstance] 1 Symbol(Symbol.hasInstance),apply,arguments,bind,call,caller,constructor,length,name,toString
