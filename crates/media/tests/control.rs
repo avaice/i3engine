@@ -529,10 +529,21 @@ fn changes_apply_to_queued_audio() {
         assert_eq!(s.pcm.len(), before + 1, "先に出した音を捨てる");
         assert!(s.queued >= 48 * 290, "{}", s.queued);
         assert!((s.p.current_time() - time - 0.1).abs() < 0.01, "{time} → {}", s.p.current_time());
+        // 続けて変える間は、作り直さずに進める
+        let (time, before) = (s.p.current_time(), s.pcm.len());
+        for i in 0..20 {
+            s.p.set_volume(f64::from(i) / 40.0).unwrap();
+            s.p.set_playback_rate(1.0 + f64::from(i) / 100.0).unwrap();
+            s.tick(10);
+        }
+        assert_eq!(s.pcm.len(), before);
+        assert!(s.p.current_time() - time > 0.15, "{}", s.p.current_time() - time);
+        s.tick(50);
+        assert_eq!(s.pcm.len(), before + 1);
         // 終わった後や止めた後は、列にほかの要素の音があるかもしれないので、捨てない
         assert!(s.run_until(10, 2000, |s| s.p.ended()));
         s.p.set_muted(false);
         change(&mut s.p);
-        assert!(!s.p.tick(s.now + 10, None).stop_audio);
+        assert!(!s.p.tick(s.now + 100, None).stop_audio);
     }
 }

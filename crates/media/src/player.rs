@@ -184,6 +184,8 @@ pub struct Tick {
     pub stop_audio: bool,
 }
 
+/// 音量や速さが変わらなくなってから、先に出した音を作り直すまでの時間
+const REMIX_MS: u64 = 50;
 /// 再生の位置が無いとき、この距離の先に区間があれば飛ぶ
 const GAP_JUMP: i64 = SEC / 2;
 
@@ -199,6 +201,9 @@ pub struct Player {
     /// 次の tick で復号の位置を合わせ直す
     reposition: bool,
     reposition_audio: bool,
+    /// 先に出した音を、今の音量と速さで作り直す時刻
+    remix_at: Option<u64>,
+    now: u64,
     time: i64,
     rate: f64,
     volume: f64,
@@ -236,6 +241,8 @@ impl Player {
             seek_notify: false,
             reposition: false,
             reposition_audio: false,
+            remix_at: None,
+            now: 0,
             time: 0,
             rate: 1.0,
             volume: 1.0,
@@ -477,9 +484,9 @@ impl Player {
         }
     }
 
-    /// 先に出力の列へ入れた音も、今の音量と速さで作り直す。止まっているときは列に音がない
+    /// 先に出力の列へ入れた音も、今の音量と速さで作り直す。作り直すと音が少し切れるので、続けて変わる間は待つ
     fn remix(&mut self) {
-        self.reposition_audio |= !self.paused;
+        self.remix_at = Some(self.now + REMIX_MS);
     }
 
     fn set_ready(&mut self, new: ReadyState) {
@@ -539,6 +546,7 @@ impl Player {
     /// `audio_queued` は出力の列に残っている標本数（48kHz のステレオ 1 組で 1）。音声の機器がなければ None
     pub fn tick(&mut self, now_ms: u64, audio_queued: Option<usize>) -> Tick {
         let mut out = Tick::default();
+        self.now = now_ms;
         self.official = None;
         if let Some(rc) = self.ms.clone() {
             let mut ms = rc.borrow_mut();
@@ -657,6 +665,10 @@ impl Player {
         } else {
             None
         };
+        if self.remix_at.is_some_and(|at| at <= now) {
+            self.remix_at = None;
+            self.reposition_audio |= !self.paused; // 止まっているときは、列に音がない
+        }
         if self.reposition || self.reposition_audio {
             if self.reposition
                 && let (Some(v), Some(t)) = (self.video.as_mut(), ms.video_track())
@@ -682,6 +694,7 @@ impl Player {
             self.wall = None;
             self.reposition = false;
             self.reposition_audio = false;
+            self.remix_at = None;
         }
         // 時計
         let playing = !self.paused && !self.seeking && !self.ended && self.ready >= ReadyState::HaveFutureData;
