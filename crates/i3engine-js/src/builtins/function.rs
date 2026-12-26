@@ -126,7 +126,7 @@ fn materialize_prototype_in(vm: &mut Vm, f: Value) -> Value {
         p
     };
     let pk = vm.atoms.prototype;
-    if let Some((Loc::Field(off), _)) = vm.find_own(f, pk) {
+    if let Some((Loc::Field(off) | Loc::Dict(_, off), _)) = vm.find_own(f, pk) {
         vm.heap.wv(off, p);
     }
     p
