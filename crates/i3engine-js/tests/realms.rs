@@ -44,6 +44,8 @@ fn text(vm: &mut Vm, src: &str) -> String {
 
 fn gcs(vm: &mut Vm) {
     for _ in 0..3 {
+        // JS は動いていないので、Rust のスタックは走査しない。前に使った値が残っていて、生き残ることがある
+        vm.stack_base = 0;
         vm.gc();
         vm.run_jobs();
     }

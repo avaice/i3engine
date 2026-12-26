@@ -6,7 +6,7 @@
 use crate::heap::Kind;
 use crate::shape::{self, ACCESSOR, CONFIGURABLE, DEFAULT, ENUMERABLE, NATIVE, ObjKind, WRITABLE};
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{GUARDS, Vm};
 use alloc::vec::Vec;
 
 pub type R<T> = Result<T, Value>;
@@ -152,7 +152,7 @@ impl Vm {
         self.heap.wv(o.off() + shape::fixed_offset(i), v)
     }
     #[inline]
-    fn props(&self, o: Value) -> Value {
+    pub(crate) fn props(&self, o: Value) -> Value {
         self.heap.rv(o.off() + 4)
     }
     #[inline]
@@ -761,6 +761,7 @@ impl Vm {
     /// 名前つきのプロパティを足す。すでに max 個あれば辞書にする
     fn add_named(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
+        self.guard_attrs(key, attrs);
         if shape::is_dict(&self.heap, s) {
             let d = self.props(o);
             let d = self.dict_insert(d, key, v, attrs);
@@ -803,6 +804,20 @@ impl Vm {
         let off = self.slot_offset(o, child, slot);
         self.heap.wv(off, v);
         Ok(true)
+    }
+
+    #[inline]
+    pub(crate) fn guard_of(&self, key: Value) -> usize {
+        shape::hash_key(&self.heap, key) as usize & (GUARDS - 1)
+    }
+
+    /// key のプロパティを attrs で作る前に呼ぶ
+    #[inline]
+    fn guard_attrs(&mut self, key: Value, attrs: u32) {
+        if attrs & (ACCESSOR | WRITABLE) != WRITABLE {
+            let g = self.guard_of(key);
+            self.guards[g] += 1;
+        }
     }
 
     pub fn new_transition(&mut self, s: Value, key: Value, attrs: u32) -> Value {
@@ -1041,6 +1056,18 @@ impl Vm {
     }
 
     pub fn set_prototype_of(&mut self, o: Value, proto: Value) -> R<bool> {
+        let before = shape::proto(&self.heap, self.shape_of(o));
+        let done = self.set_prototype_of_new(o, proto)?;
+        if shape::proto(&self.heap, self.shape_of(o)) != before {
+            for g in &mut self.guards[..GUARDS] {
+                *g += 1;
+            }
+        }
+        Ok(done)
+    }
+
+    /// まだ何のプロトタイプにもなっていないオブジェクトの [[SetPrototypeOf]]
+    pub(crate) fn set_prototype_of_new(&mut self, o: Value, proto: Value) -> R<bool> {
         if self.obj_kind(o) == ObjKind::Proxy {
             return crate::builtins::proxy::set_prototype_of(self, o, proto);
         }
@@ -1226,6 +1253,7 @@ impl Vm {
             self.heap.set_flags(d, ELEM_DICT);
             self.heap.wv(o.off() + 8, d);
         } else {
+            self.guard_attrs(key, attrs);
             self.to_dict(o);
             let d = self.props(o);
             let d = self.dict_insert(d, key, value, attrs);

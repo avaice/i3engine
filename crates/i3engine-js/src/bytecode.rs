@@ -20,6 +20,10 @@ macro_rules! ops {
     };
 }
 
+/// 二項演算の、左（R）と右（acc）の値が使い捨てである印。その式が作ったばかりで、ほかからは指されていない
+pub const FRESH_LEFT: u32 = 1;
+pub const FRESH_RIGHT: u32 = 2;
+
 ops! {
     // 読み込み
     LdaUndefined = "",
@@ -86,7 +90,8 @@ ops! {
     NewPrivateName = "K",
     // リテラル
     CreateObject = "N",
-    CreateArray = "",
+    /// N は、これから足す要素の数の見込み（その分の場所を先に取る）
+    CreateArray = "N",
     ArrayPush = "R",
     ArrayPushHole = "R",
     ArraySpread = "R",
@@ -105,19 +110,19 @@ ops! {
     SetHome = "R",
     /// オブジェクトリテラルの __proto__: R のオブジェクトのプロトタイプを acc に
     SetProtoLit = "R",
-    // 演算（acc = R op acc）
-    Add = "RC",
-    Sub = "RC",
-    Mul = "RC",
-    Div = "RC",
-    Mod = "RC",
-    Exp = "RC",
-    BitAnd = "RC",
-    BitOr = "RC",
-    BitXor = "RC",
-    Shl = "RC",
-    Shr = "RC",
-    UShr = "RC",
+    // 演算（acc = R op acc）。B は FRESH_* の印
+    Add = "RB",
+    Sub = "RB",
+    Mul = "RB",
+    Div = "RB",
+    Mod = "RB",
+    Exp = "RB",
+    BitAnd = "RB",
+    BitOr = "RB",
+    BitXor = "RB",
+    Shl = "RB",
+    Shr = "RB",
+    UShr = "RB",
     AddSmi = "I",
     Inc = "",
     Dec = "",
@@ -298,20 +303,31 @@ pub struct Handler {
     pub finally: bool,
 }
 
+/// new で作るオブジェクトの形。関数の形と prototype の値が同じなら使える（GC のたびに消す）
+#[derive(Clone, Copy, Default)]
+pub struct ThisShape {
+    /// 関数の形（0 は空）
+    pub func_shape: u32,
+    /// 関数の中の、prototype の値の位置
+    pub off: u32,
+    pub proto: Value,
+    pub shape: Value,
+}
+
 /// プロパティの IC
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ic {
     /// 受け手の形（0 は空）
     pub shape: u32,
     /// 見つかった所: 0 = 自分のインライン、1 = 自分の props、2 = プロトタイプ（holder）のインライン、3 = 遷移して足す、
-    /// 6 = getter（holder のインライン。holder が 0 なら自分）
+    /// 4 = 遷移して props に足す、6 = getter（holder のインライン。holder が 0 なら自分）
     pub kind: u8,
     /// インラインならオブジェクトの先頭からのバイト数、props なら番号
     pub off: u32,
-    /// プロトタイプで見つかったときの持ち主とその形 / 足すときは遷移先の形
+    /// プロトタイプで見つかったときの持ち主とその形 / 足すときは Vm::guards の番号と遷移先の形
     pub holder: u32,
     pub holder_shape: u32,
-    /// 2 段上のプロトタイプで見つかったとき、間のプロトタイプの形（0 は 1 段以内）
+    /// 2 段上のプロトタイプで見つかったとき、間のプロトタイプの形（0 は 1 段以内） / 足すときは覚えたときの guards の値
     pub mid: u32,
 }
 
@@ -479,6 +495,10 @@ pub struct Code {
     pub positions: Vec<u8>,
     /// クラスの constructor なら、フィールドの初期化関数（Code のセル）
     pub fields: Value,
+    /// constructor なら、最初に作ったオブジェクトのプロパティの数（0 はまだ分からない）。次からその分の場所を中に取る
+    pub this_props: u8,
+    /// constructor なら、前に作ったオブジェクトの形
+    pub this_shape: ThisShape,
     /// 直接 eval の呼び出し位置ごとの、見えている名前など
     pub evals: Vec<alloc::sync::Arc<crate::compiler::EvalSite>>,
 }
@@ -508,6 +528,8 @@ impl Code {
             span: (0, 0),
             positions: Vec::new(),
             fields: Value(0),
+            this_props: 0,
+            this_shape: ThisShape::default(),
             evals: Vec::new(),
         }
     }
@@ -546,12 +568,15 @@ impl Code {
     }
 
     pub fn clear_dead_ics(&mut self, heap: &Heap) {
+        self.this_shape = ThisShape::default();
         for ic in self.ics.iter_mut() {
             if ic.shape != 0 {
+                // 足すときの holder と mid は番号で、セルではない
+                let adds = matches!(ic.kind, 3 | 4);
                 let dead = !heap.is_marked(Value(ic.shape))
-                    || (ic.holder != 0 && !heap.is_marked(Value(ic.holder)))
+                    || (!adds && ic.holder != 0 && !heap.is_marked(Value(ic.holder)))
                     || (ic.holder_shape != 0 && !heap.is_marked(Value(ic.holder_shape)))
-                    || (ic.mid != 0 && !heap.is_marked(Value(ic.mid)));
+                    || (!adds && ic.mid != 0 && !heap.is_marked(Value(ic.mid)));
                 if dead {
                     *ic = Ic::default();
                 }

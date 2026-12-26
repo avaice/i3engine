@@ -45,6 +45,7 @@ pub fn init(vm: &mut Vm) {
     method(vm, fp, "toString", 0, to_string);
     let k = vm.atoms.sym_has_instance;
     let f = method_sym(vm, fp, k, "[Symbol.hasInstance]", 1, has_instance);
+    vm.intr.has_instance_fn = f;
     // 書き込めない
     let _ = vm.define_own(fp, k, Desc::data(f, 0));
 

@@ -284,7 +284,7 @@ pub fn init_realm(vm: &mut Vm) {
     vm.set_fixed(function_proto, 0, v);
     vm.intr.function_proto = function_proto;
 
-    vm.intr.plain_shape = vm.root_shape(ObjKind::Plain, object_proto, 4);
+    vm.intr.plain_shape = vm.root_shape(ObjKind::Plain, object_proto, shape::INLINE_MIN);
     vm.intr.native_shape = function_shape(vm, ObjKind::Native, function_proto, shape::CALLABLE, None);
     vm.intr.html_dda_shape =
         function_shape(vm, ObjKind::Native, function_proto, shape::CALLABLE | shape::HTMLDDA, None);
