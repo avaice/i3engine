@@ -1,8 +1,93 @@
 //! 映像の流れ: トラックバッファ → H.264 復号 → 表示待ちの列
 use crate::time::SEC;
 use crate::track::{Codec, Config, GopRef, TrackBuffer};
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+pub type Job = Box<dyn FnOnce() + Send>;
+/// 仕事を別のスレッドで動かす関数。頼んだ順に動かす
+pub type Background = fn(Job);
+
+/// 復号器への頼み
+enum Step {
+    /// avcC で復号器を作り直す
+    Open(Vec<u8>),
+    Sample(Arc<[u8]>, i64),
+    Flush,
+    Reset,
+}
+
+/// 復号器から出てきたもの
+enum Out {
+    Frame(h264::Frame),
+    /// 次の設定（VideoPipe::opening）のフレームに変わる
+    Opened,
+    Error,
+    Fatal,
+}
+
+/// 復号器と、続けてする頼み
+struct Work {
+    dec: Option<h264::Decoder>,
+    steps: Vec<Step>,
+    out: Vec<Out>,
+}
+
+impl Work {
+    fn run(&mut self) {
+        for step in core::mem::take(&mut self.steps) {
+            match step {
+                Step::Open(avcc) => {
+                    self.dec = h264::Decoder::from_avcc(&avcc).ok();
+                    self.out.push(if self.dec.is_some() { Out::Opened } else { Out::Fatal });
+                }
+                Step::Sample(data, pts) => {
+                    if self.dec.as_mut().is_some_and(|d| d.decode_sample(&data, pts).is_err()) {
+                        self.out.push(Out::Error);
+                    }
+                }
+                Step::Flush => {
+                    if let Some(d) = &mut self.dec {
+                        d.flush();
+                    }
+                }
+                Step::Reset => {
+                    if let Some(d) = &mut self.dec {
+                        d.reset();
+                    }
+                }
+            }
+            while let Some(f) = self.dec.as_mut().and_then(h264::Decoder::next_frame) {
+                self.out.push(Out::Frame(f));
+            }
+        }
+    }
+}
+
+/// 別のスレッドに渡した Work の戻る所
+struct Return(AtomicPtr<Work>);
+
+impl Return {
+    fn put(&self, work: Box<Work>) {
+        self.0.store(Box::into_raw(work), Ordering::Release);
+    }
+
+    fn take(&self) -> Option<Box<Work>> {
+        let work = self.0.swap(core::ptr::null_mut(), Ordering::Acquire);
+        // SAFETY: put が入れたもの。取り出せるのは 1 度だけ
+        (!work.is_null()).then(|| unsafe { Box::from_raw(work) })
+    }
+}
+
+impl Drop for Return {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
 
 /// 復号済みで表示を待つフレーム
 pub(crate) struct Decoded {
@@ -13,8 +98,18 @@ pub(crate) struct Decoded {
 }
 
 pub(crate) struct VideoPipe {
-    dec: Option<h264::Decoder>,
+    /// 復号器と、まだしていない頼み。別のスレッドで復号している間は None
+    work: Option<Box<Work>>,
+    away: Option<Arc<Return>>,
+    background: Option<Background>,
+    /// away の結果は、シークの前のもの
+    stale: bool,
+    /// 最後に頼んだ設定
     cfg: Option<Rc<Config>>,
+    /// 出てくるフレームの設定（先頭）と、その後に頼んだ設定
+    opening: VecDeque<Rc<Config>>,
+    /// 復号器を 1 度は作った
+    opened: bool,
     cur: Option<GopRef>,
     idx: usize,
     /// 渡した標本の (pts, 終わり)
@@ -45,10 +140,15 @@ pub(crate) struct Params {
 }
 
 impl VideoPipe {
-    pub fn new() -> Self {
+    pub fn new(background: Option<Background>) -> Self {
         VideoPipe {
-            dec: None,
+            work: Some(Box::new(Work { dec: None, steps: Vec::new(), out: Vec::new() })),
+            away: None,
+            background,
+            stale: false,
             cfg: None,
+            opening: VecDeque::new(),
+            opened: false,
             cur: None,
             idx: 0,
             fed: VecDeque::new(),
@@ -64,11 +164,45 @@ impl VideoPipe {
         }
     }
 
+    /// 復号器に頼む。別のスレッドに出さないなら、すぐにする
+    fn ask(&mut self, step: Step) {
+        let Some(work) = &mut self.work else { return };
+        work.steps.push(step);
+        if self.background.is_none() {
+            work.run();
+            self.collect();
+        }
+    }
+
+    /// 頼みを別のスレッドに渡す
+    fn send(&mut self) {
+        let Some(background) = self.background else { return };
+        let Some(mut work) = self.work.take_if(|work| !work.steps.is_empty()) else { return };
+        let back = Arc::new(Return(AtomicPtr::new(core::ptr::null_mut())));
+        self.away = Some(back.clone());
+        background(Box::new(move || {
+            work.run();
+            back.put(work);
+        }));
+    }
+
+    /// 別のスレッドから戻っていれば、結果を受け取る。まだなら false
+    fn receive(&mut self) -> bool {
+        let Some(back) = &self.away else { return true };
+        let Some(work) = back.take() else { return false };
+        self.away = None;
+        self.work = Some(work);
+        self.collect();
+        if core::mem::take(&mut self.stale) {
+            self.ask(Step::Reset);
+        }
+        true
+    }
+
     /// t の直前のキーフレームから出し直す
     pub fn seek(&mut self, t: i64, tb: &TrackBuffer) {
-        if let Some(d) = &mut self.dec {
-            d.reset();
-        }
+        self.stale = self.away.is_some();
+        self.ask(Step::Reset);
         self.queue.clear();
         self.fed.clear();
         self.shown = None;
@@ -80,33 +214,44 @@ impl VideoPipe {
     }
 
     fn ensure_decoder(&mut self, cfg: &Rc<Config>) -> bool {
-        if self.cfg.as_ref().is_some_and(|c| Rc::ptr_eq(c, cfg)) && self.dec.is_some() {
+        if self.cfg.as_ref().is_some_and(|c| Rc::ptr_eq(c, cfg)) {
             return true;
         }
-        // 前の設定で復号したものを出し切る
-        if let Some(d) = &mut self.dec {
-            d.flush();
-            self.collect();
-        }
         let Codec::Avc { avcc, .. } = &cfg.codec else { return false };
-        match h264::Decoder::from_avcc(avcc) {
-            Ok(d) => {
-                self.dec = Some(d);
-                self.cfg = Some(cfg.clone());
-                true
-            }
-            Err(_) => {
-                self.fatal = true;
-                false
-            }
-        }
+        // 前の設定で復号したものを出し切る
+        self.ask(Step::Flush);
+        self.cfg = Some(cfg.clone());
+        self.opening.push_back(cfg.clone());
+        self.ask(Step::Open(avcc.clone()));
+        !self.fatal
     }
 
     /// 復号器から出てきたフレームを列に入れる
     fn collect(&mut self) {
-        let Some(d) = &mut self.dec else { return };
-        let Some(cfg) = self.cfg.clone() else { return };
-        while let Some(f) = d.next_frame() {
+        let Some(work) = &mut self.work else { return };
+        for out in core::mem::take(&mut work.out) {
+            let f = match out {
+                Out::Frame(_) if self.stale => continue,
+                Out::Frame(f) => f,
+                Out::Opened => {
+                    // 初めの設定より前に出てくるフレームはない
+                    if core::mem::replace(&mut self.opened, true) {
+                        self.opening.pop_front();
+                    }
+                    continue;
+                }
+                Out::Error => {
+                    self.errors += 1;
+                    self.errors_in_row += 1;
+                    self.fatal |= self.errors_in_row > 60;
+                    continue;
+                }
+                Out::Fatal => {
+                    self.fatal = true;
+                    continue;
+                }
+            };
+            let Some(cfg) = self.opening.front().cloned() else { continue };
             let pts = f.pts;
             let end = match self.fed.iter().position(|e| e.0 == pts) {
                 Some(i) => self.fed.remove(i).unwrap().1,
@@ -120,7 +265,7 @@ impl VideoPipe {
             if self.queue.back().is_some_and(|b| b.pts >= pts) || self.shown.is_some_and(|s| s.0 >= pts) {
                 continue;
             }
-            self.queue.push_back(Decoded { frame: f, pts, end, cfg: cfg.clone() });
+            self.queue.push_back(Decoded { frame: f, pts, end, cfg });
         }
         while self.fed.len() > 64 {
             self.fed.pop_front();
@@ -136,9 +281,7 @@ impl VideoPipe {
                     self.cur = Some(g);
                     self.idx = 0;
                     self.flushed = false;
-                    if let Some(d) = &mut self.dec {
-                        d.reset();
-                    }
+                    self.ask(Step::Reset);
                     return true;
                 }
                 _ => return false,
@@ -190,10 +333,7 @@ impl VideoPipe {
     fn flush(&mut self) {
         if !self.flushed {
             self.flushed = true;
-            if let Some(d) = &mut self.dec {
-                d.flush();
-            }
-            self.collect();
+            self.ask(Step::Flush);
         }
     }
 
@@ -208,10 +348,7 @@ impl VideoPipe {
         let Some(t) = target else { return };
         let skipped = cur.borrow().frames.len().saturating_sub(self.idx);
         self.dropped += skipped as u64;
-        if let Some(d) = &mut self.dec {
-            d.reset();
-        }
-        self.fed.clear();
+        self.ask(Step::Reset);
         self.cur = Some(t);
         self.idx = 0;
         self.flushed = false;
@@ -219,6 +356,9 @@ impl VideoPipe {
 
     /// 列が足りるまで復号する。復号した数を返す
     pub fn pump(&mut self, tb: &TrackBuffer, now: i64, budget: usize, p: &Params) -> usize {
+        if !self.receive() {
+            return 0;
+        }
         let mut used = 0;
         let mut guard = 0;
         while !self.fatal && used < budget {
@@ -226,7 +366,9 @@ impl VideoPipe {
             if guard > 100_000 {
                 break;
             }
-            if self.queue.len() >= p.queue {
+            // 別のスレッドに出すときは、頼んだ分がまだ列にない
+            let asked = if self.background.is_some() { used } else { 0 };
+            if self.queue.len() + asked >= p.queue {
                 break;
             }
             if self.queue.back().is_some_and(|b| b.pts > now + p.lead) {
@@ -265,18 +407,11 @@ impl VideoPipe {
             }
             self.idx += 1;
             self.fed.push_back((f.pts, f.end()));
-            let d = self.dec.as_mut().unwrap();
-            if d.decode_sample(&f.data, f.pts).is_err() {
-                self.errors += 1;
-                self.errors_in_row += 1;
-                if self.errors_in_row > 60 {
-                    self.fatal = true;
-                }
-            }
+            self.ask(Step::Sample(f.data, f.pts));
             self.decoded += 1;
             used += 1;
-            self.collect();
         }
+        self.send();
         used
     }
 
@@ -306,6 +441,6 @@ impl VideoPipe {
             return true;
         }
         // データの終わりまで出し切った
-        self.flushed && self.shown.is_some()
+        self.flushed && self.away.is_none() && self.shown.is_some()
     }
 }

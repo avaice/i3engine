@@ -2,6 +2,7 @@
 use crate::avc::AvcInfo;
 use crate::time::{SEC, TimeRanges};
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -24,7 +25,7 @@ pub struct Config {
 
 #[derive(Clone)]
 pub struct Frame {
-    pub data: Rc<[u8]>,
+    pub data: Arc<[u8]>,
     pub pts: i64,
     pub dur: i64,
     pub key: bool,
@@ -33,7 +34,7 @@ pub struct Frame {
     /// 先頭から捨てる時間（音声で append window に切られた分）
     pub trim: i64,
     /// 復号の前に流す前のフレーム（append window で落としたもの）
-    pub preroll: Option<Rc<[u8]>>,
+    pub preroll: Option<Arc<[u8]>>,
 }
 
 impl Frame {
@@ -288,7 +289,7 @@ impl TrackBuffer {
         let first = old.frames.first()?;
         let i = self.gops.partition_point(|x| x.borrow().key_pts < old.key_pts);
         let g = self.gops.get(i)?;
-        let same = g.borrow().frames.first().is_some_and(|f| Rc::ptr_eq(&f.data, &first.data));
+        let same = g.borrow().frames.first().is_some_and(|f| Arc::ptr_eq(&f.data, &first.data));
         if same { Some(g.clone()) } else { None }
     }
 

@@ -98,6 +98,10 @@ pub trait Embedder {
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
+    /// 動画を別のスレッドで復号する関数（media::Background）。None なら media::tick の中で復号する
+    fn background(&mut self) -> Option<media::Background> {
+        None
+    }
     /// 利用者の操作なしで、音の出る動画や音声を再生してよいか
     fn autoplay(&mut self) -> media::Autoplay {
         media::Autoplay::Allowed

@@ -3,6 +3,7 @@ use crate::resample::{Resampler, step};
 use crate::time::SEC;
 use crate::track::{Codec, Config, Frame, GopRef, TrackBuffer};
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// これより短い隙間は無音で埋める
@@ -16,7 +17,7 @@ pub(crate) struct AudioPipe {
     cur: Option<GopRef>,
     idx: usize,
     /// 復号の前に流して捨てる標本（重ね合わせを整える）
-    preroll: Option<Rc<[u8]>>,
+    preroll: Option<Arc<[u8]>>,
     /// 次に変換器へ入れる標本の時刻
     next_us: i64,
     rs: Resampler,
