@@ -26,6 +26,9 @@ show(old);
 // 同じ場所でいろいろなキー
 const o = { a: 1, get b() { return this.a + 1; }, 3: "three" };
 for (let i = 0; i < 3; i++) console.log(["a", "b", "c", 3, "3", "toString", Symbol.iterator].map((k) => typeof keyed(o, k)).join());
+// 添字は形に表れない
+const first = ({ 0: a }) => a;
+for (const x of [[], [], [1], {}, {}, { 0: 5 }, "", "ab"]) console.log(first(x), keyed(x, 0), keyed(x, "0"));
 // f.call(...)
 const f = function (...a) { return [typeof this, ...a].join(); };
 for (let i = 0; i < 3; i++) console.log(f.call(), f.call(1), f.call("x", 2, 3), Object.prototype.hasOwnProperty.call(o, "a"));

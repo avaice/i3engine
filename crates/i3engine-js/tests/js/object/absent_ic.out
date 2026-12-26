@@ -19,6 +19,14 @@ proxy p,,a,,,,, proxy p,,a,,,,, proxy q,,,,,,,1
 number,number,undefined,string,string,function,undefined
 number,number,undefined,string,string,function,undefined
 number,number,undefined,string,string,function,undefined
+undefined undefined undefined
+undefined undefined undefined
+1 1 1
+undefined undefined undefined
+undefined undefined undefined
+5 5 5
+undefined undefined undefined
+a a a
 object object object,2,3 true
 object object object,2,3 true
 object object object,2,3 true

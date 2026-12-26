@@ -3104,6 +3104,10 @@ impl Vm {
 
     /// 自身から 2 段上までのデータと getter と、どこにもないことを、IC の形にする
     fn find_ic(&mut self, obj: Value, key: Value) -> Option<bytecode::Ic> {
+        // 添字の要素があるかどうかは、形に表れない
+        if key.is_smi() {
+            return None;
+        }
         let s = self.shape_of(obj);
         let own = match self.obj_kind(obj) {
             ObjKind::Proxy | ObjKind::Primitive => false,
