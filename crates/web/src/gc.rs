@@ -86,6 +86,12 @@ impl Host for Link {
                 }
             }
         }
+        // 生きている要素の Attr（スクリプトが付けたプロパティを失わないように）
+        for (&(n, what), &map) in p.node_cache.iter() {
+            if what == crate::attrs::CACHE_ATTRS && !gc.is_marked(map) && p.wrappers.get(n as usize).is_some_and(|&w| w.0 != 0 && gc.is_marked(w)) {
+                out.push(map);
+            }
+        }
         // 生きている木を見ている MutationObserver
         for o in p.mutation.observers(|n| alive.get(&(root_of(p, n).index() as u32)).copied().unwrap_or(n == doc_root)) {
             if !gc.is_marked(o) {

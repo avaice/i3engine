@@ -23,7 +23,7 @@ pub const TAG_DATASET: i32 = 42;
 pub const TAG_ATTRMAP: i32 = 43;
 pub const TAG_ATTR: i32 = 44;
 const CACHE_DATASET: u8 = 10;
-const CACHE_ATTRS: u8 = 12;
+pub(crate) const CACHE_ATTRS: u8 = 12;
 
 fn el_of(vm: &Vm, o: Value, tag: i32) -> Option<NodeId> {
     if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == Value::smi(tag) {
