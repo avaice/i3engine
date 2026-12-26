@@ -1,5 +1,6 @@
 //! 指定の時間がたったら移動する（<meta http-equiv=refresh> と Refresh ヘッダー）
 use alloc::string::String;
+use alloc::vec::Vec;
 use engine::{NodeId, names};
 use i3engine_js::Vm;
 
@@ -49,14 +50,15 @@ fn parse(input: &str) -> Option<(f64, Option<&str>)> {
     Some((time, Some(url)))
 }
 
-/// input のとおりに移ることにする。前に決まっていれば何もしない
-pub(crate) fn declare(vm: &mut Vm, input: &str) {
+/// input のとおりに移ることにする。前に決まっていれば何もしない。based なら、行き先に <base> が効く
+fn declare(vm: &mut Vm, input: &str, based: bool) {
     if page(vm).refresh.set {
         return;
     }
     let Some((seconds, to)) = parse(input) else { return };
     let url = match to {
-        Some(to) => crate::reflect::with_base(vm, |base| Url::parse(to, base)),
+        Some(to) if based => crate::reflect::with_base(vm, |base| Url::parse(to, base)),
+        Some(to) => Url::parse(to, Url::parse(&page(vm).url, None).as_ref()),
         None => Url::parse(&page(vm).url, None),
     };
     let Some(url) = url.filter(|url| url.scheme != "javascript") else { return };
@@ -79,24 +81,45 @@ pub(crate) fn loaded(vm: &mut Vm) {
     }
 }
 
+/// 読み終わる前に、ほかの文書への移動が始まった。文書の読み込みはそこで終わるので、もう移らない
+pub(crate) fn leave(vm: &mut Vm) {
+    if !crate::events::loaded(vm) {
+        page(vm).refresh = State { set: true, ..State::default() };
+    }
+}
+
+fn content(doc: &engine::Document, n: NodeId) -> Option<String> {
+    let refresh = doc.is_html(n, names::META) && doc.attr(n, names::HTTP_EQUIV).is_some_and(|v| v.eq_ignore_ascii_case("refresh"));
+    doc.attr(n, names::CONTENT).filter(|content| refresh && !content.is_empty()).map(String::from)
+}
+
+/// 文書のスクリプトを動かし始める前に、文書にある meta を見る。後ろに書いてある <base> は効かない
+pub(crate) fn start(vm: &mut Vm) {
+    let doc = &page(vm).doc;
+    let mut based = false;
+    let mut list = Vec::new();
+    for n in doc.descendants(doc.root()) {
+        based |= doc.is_html(n, names::BASE) && doc.attr(n, names::HREF).is_some();
+        list.extend(content(doc, n).map(|content| (content, based)));
+    }
+    for (content, based) in list {
+        declare(vm, &content, based);
+    }
+}
+
 /// 文書に meta が入った（nodes とその子孫）
 pub(crate) fn inserted(vm: &mut Vm, nodes: &[NodeId]) {
     if page(vm).refresh.set {
         return;
     }
     let doc = &page(vm).doc;
-    let root = doc.root();
-    let content = |n: NodeId| {
-        let refresh = doc.is_html(n, names::META) && doc.attr(n, names::HTTP_EQUIV).is_some_and(|v| v.eq_ignore_ascii_case("refresh"));
-        doc.attr(n, names::CONTENT).filter(|content| refresh && !content.is_empty()).map(String::from)
-    };
-    let list: alloc::vec::Vec<String> = nodes.iter().flat_map(|&n| core::iter::once(n).chain(doc.descendants(n))).filter_map(content).collect();
+    let list: Vec<String> = nodes.iter().flat_map(|&n| core::iter::once(n).chain(doc.descendants(n))).filter_map(|n| content(doc, n)).collect();
     // Shadow DOM の中のものは効かない
-    if list.is_empty() || !core::iter::successors(nodes.first().copied(), |&n| doc.parent(n)).any(|n| n == root) {
+    if list.is_empty() || !core::iter::successors(nodes.first().copied(), |&n| doc.parent(n)).any(|n| n == doc.root()) {
         return;
     }
     for content in list {
-        declare(vm, &content);
+        declare(vm, &content, true);
     }
 }
 
@@ -121,7 +144,7 @@ pub(crate) fn run(vm: &mut Vm) {
 impl crate::Page {
     /// 応答の Refresh ヘッダーの値（set_url と set_security の後、読み込み前に呼ぶ）
     pub fn set_refresh(vm: &mut Vm, header: &str) {
-        declare(vm, header);
+        declare(vm, header, false);
     }
 }
 

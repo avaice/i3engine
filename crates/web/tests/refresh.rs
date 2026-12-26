@@ -42,7 +42,7 @@ fn open(header: Option<&str>, html: &str, context: Context, after: &str, seconds
     host.now.set(1000.0 + seconds * 1000.0 - 1.0);
     web::Page::run_timers(&mut vm);
     let early: Vec<String> = host.out.borrow().iter().filter(|line| !line.starts_with("submit")).cloned().collect();
-    assert!(early.is_empty(), "{html} {early:?}");
+    assert!(early.is_empty() || html.contains("<script>"), "{html} {early:?}");
     host.now.set(1000.0 + seconds * 1000.0);
     web::Page::run_timers(&mut vm);
     let out = host.out.take();
@@ -63,6 +63,15 @@ fn refresh() {
     for html in ["<meta http-equiv=refresh content='0;url=javascript:alert(1)'>", "<meta http-equiv=refresh>", "<noscript><meta http-equiv=refresh content='0;x'></noscript>"] {
         assert!(plain(html, 1.0).is_empty(), "{html}");
     }
+    // 行き先に効く <base> は、meta より前のもの。ヘッダーには効かない
+    assert_eq!(plain("<meta http-equiv=refresh content='1;x'><base href=https://b.test/>", 1.0), go("https://a.test/dir/x"));
+    assert_eq!(open(Some("1; x"), "<base href=https://b.test/>", Context::default(), "", 1.0), go("https://a.test/dir/x"));
+    // 読み終わる前にスクリプトが移動を始めたら、上書きしない。# だけの移動なら続ける
+    let script = |script: &str| open(None, &format!("<meta http-equiv=refresh content='0;x'><form id=f></form><script>{script}</script>"), Context::default(), "", 0.0);
+    assert_eq!(script("location.replace('y#z')"), go("https://a.test/dir/y#z"));
+    assert_eq!(script("onload = () => location = 'y'"), go("https://a.test/dir/y"));
+    assert_eq!(script("f.submit()"), ["submit true"]);
+    assert_eq!(script("location.hash = 'z'"), go("https://a.test/dir/x"));
     // ヘッダーが先
     assert_eq!(open(Some("1; url=/header"), META, Context::default(), "", 1.0), go("https://a.test/header"));
     // スクリプトを止めた文書でも移る。sandbox の中では移らない

@@ -1014,8 +1014,12 @@ fn send(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) {
     let p = page(vm);
     let by = submitter.filter(|&s| p.doc.attr(s, names::FORMTARGET).is_some());
     let (el, attr) = by.map_or((form, names::TARGET), |s| (s, names::FORMTARGET));
-    if matches!(crate::host::destination(&p.doc, el, attr), crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
+    let to = crate::host::destination(&p.doc, el, attr);
+    if matches!(to, crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
         return;
+    }
+    if to == crate::host::Destination::Here || to == crate::host::Destination::Outer && !p.frames.inner() {
+        crate::refresh::leave(vm);
     }
     let replace = !events::loaded(vm); // 文書を読み終わる前
     p.embedder.submit_form(&p.doc, form, submitter, replace);

@@ -175,11 +175,15 @@ fn set_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn navigate(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let u = rs(vm, arg(args, 0))?;
     let replace = vm.to_boolean(arg(args, 1));
+    if Url::parse(&u, None).is_some_and(|url| matches!(&*url.scheme, "http" | "https" | "file" | "about" | "blob" | "data")) {
+        crate::refresh::leave(vm);
+    }
     page(vm).embedder.navigate(&u, replace);
     Ok(Value::UNDEFINED)
 }
 
 fn reload(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    crate::refresh::leave(vm);
     page(vm).embedder.reload();
     Ok(Value::UNDEFINED)
 }
