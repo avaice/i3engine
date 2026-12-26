@@ -203,6 +203,8 @@ pub struct Player {
     reposition_audio: bool,
     /// 先に出した音を、今の音量と速さで作り直す時刻
     remix_at: Option<u64>,
+    /// 再生しているが、音の機器はほかの要素が使っている
+    unheard: bool,
     now: u64,
     time: i64,
     rate: f64,
@@ -242,6 +244,7 @@ impl Player {
             reposition: false,
             reposition_audio: false,
             remix_at: None,
+            unheard: false,
             now: 0,
             time: 0,
             rate: 1.0,
@@ -562,7 +565,9 @@ impl Player {
     pub fn advance(&mut self, now_ms: u64, audio_queued: Option<usize>) -> Tick {
         let mut out = Tick::default();
         let playing = !self.paused && !self.seeking && !self.ended && self.error.is_none() && self.ready >= ReadyState::HaveFutureData;
-        if !playing || self.reposition || self.reposition_audio || self.rate <= 0.0 {
+        // 音の機器を使う要素が替わったときも、次の tick に任せる
+        let passed = if audio_queued.is_some() { self.unheard } else { self.out_total > 0 };
+        if !playing || passed || self.reposition || self.reposition_audio || self.rate <= 0.0 {
             return out;
         }
         let Some(rc) = self.ms.clone() else { return out };
@@ -667,7 +672,17 @@ impl Player {
         };
         if self.remix_at.is_some_and(|at| at <= now) {
             self.remix_at = None;
-            self.reposition_audio |= !self.paused; // 止まっているときは、列に音がない
+            self.reposition_audio |= !self.paused && queued.is_some(); // ほかのときは、列に音がない
+        }
+        // 音の機器をほかの要素に渡したら、列の音を自分のものとして数えない。戻ってきたら、今の位置から出す
+        if !self.paused {
+            if queued.is_none() {
+                self.out_total = 0;
+                self.marks.clear();
+            } else if self.unheard {
+                self.reposition_audio = true;
+            }
+            self.unheard = queued.is_none();
         }
         if self.reposition || self.reposition_audio {
             if self.reposition

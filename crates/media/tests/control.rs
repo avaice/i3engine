@@ -547,3 +547,37 @@ fn changes_apply_to_queued_audio() {
         assert!(!s.p.tick(s.now + 100, None).stop_audio);
     }
 }
+
+/// 音の機器をほかの要素に渡した後は、音量を変えても止めても、列の音を捨てない。戻ってきたら、今の位置から出す
+#[test]
+fn hands_the_device_over() {
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/tests/media/tone.mp4")).unwrap();
+    let mut s = Sim::new(PlayerConfig { audio_ahead_ms: 300, ..PlayerConfig::default() });
+    s.ms = std::rc::Rc::new(std::cell::RefCell::new(MediaSource::from_mp4(&bytes, Limits::default(), DEFAULT_QUOTA).unwrap()));
+    s.p.attach(s.ms.clone());
+    s.p.play();
+    assert!(s.run_until(10, 500, |s| s.p.current_time() > 0.1));
+    assert!(s.p.advance(s.now + 10, None).frame.is_none());
+    let time = s.p.current_time();
+    for i in 0..30 {
+        s.now += 10;
+        if i == 5 {
+            s.p.set_muted(true);
+            s.p.set_volume(0.5).unwrap();
+        }
+        let t = s.p.tick(s.now, None);
+        assert!(!t.stop_audio && t.pcm.is_empty());
+    }
+    let now = s.p.current_time();
+    assert!((now - time - 0.3).abs() < 0.03, "{time} → {now}");
+    // 戻ってきた。列にはほかの要素の音が残っていない
+    assert!(s.p.advance(s.now, Some(0)).pcm.is_empty());
+    let t = s.p.tick(s.now, Some(0));
+    assert!(!t.stop_audio && t.pcm.len() / 2 >= 48 * 290);
+    let t = s.p.tick(s.now + 100, Some(t.pcm.len() / 2 - 4800));
+    assert!(!t.stop_audio);
+    assert!((s.p.current_time() - now - 0.1).abs() < 0.03, "{now} → {}", s.p.current_time());
+    s.p.tick(s.now + 110, None);
+    s.p.pause();
+    assert!(!s.p.tick(s.now + 120, None).stop_audio);
+}
