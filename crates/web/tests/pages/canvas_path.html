@@ -1,0 +1,64 @@
+<!doctype html><canvas id="c" width="40" height="40"></canvas><script>
+const x = document.getElementById('c').getContext('2d');
+const at = (px, py) => x.getImageData(px, py, 1, 1).data[3];
+const fails = (f) => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+// 引数の変換が canvas の大きさを変えても、新しい絵に描く
+x.fillRect({ valueOf() { x.canvas.width = 30; return 0; } }, 0, 10, 10);
+console.log(x.canvas.width, at(5, 5), at(15, 5));
+x.fillRect(0, 0, NaN, 10);
+// Path2D と今の経路
+const p = new Path2D('M20 0 h10 v10 h-10 z');
+const q = new Path2D(p);
+q.addPath(q, { e: 0, f: 20 });
+x.setTransform(1, 0, 0, 1, 0, 10);
+x.fill(q);
+console.log(at(25, 5), at(25, 15), at(25, 25), at(25, 35), x.isPointInPath(q, 25, 15), x.isPointInPath(25, 15));
+console.log(x.getTransform().f, fails(() => x.setTransform({ a: 1, m11: 2 })), fails(() => x.setTransform(1, 2)));
+x.resetTransform();
+x.beginPath();
+x.roundRect(0, 20, 10, 10, [5, { x: 1, y: 2 }]);
+console.log(x.isPointInPath(5, 25), x.isPointInPath(0.5, 20.5), x.isPointInPath(9.5, 20.5));
+console.log(fails(() => x.arc(0, 0, -1, 0, 1)), fails(() => x.arc(0, 0, 1, 0)), fails(() => x.roundRect(0, 0, 1, 1, -1)), fails(() => x.roundRect(0, 0, 1, 1, [1, 2, 3, 4, 5])));
+console.log(fails(() => x.fill({})), fails(() => x.stroke({})), fails(() => x.fill(p, 'odd')), fails(() => q.addPath({})));
+console.log(fails(() => Path2D('')), fails(() => new CanvasGradient()), fails(() => Path2D.prototype.rect.call({}, 0, 0, 1, 1)), CanvasPattern.name, String(p));
+// arcTo の直線と弧の間に、余分な継ぎ目が付かない
+x.lineWidth = 6;
+const count = (f) => { let n = 0; x.clearRect(0, 0, 30, 40); f(); const d = x.getImageData(0, 0, 30, 40).data; for (let i = 3; i < d.length; i += 4) n += d[i] === 255; return n; };
+const joined = count(() => { x.beginPath(); x.moveTo(3.1, 0); x.arcTo(3.1, 30.3, 28.7, 34.9, 9.3); x.stroke(); });
+const parts = count(() => { x.lineJoin = 'bevel'; x.beginPath(); x.moveTo(3.1, 0); x.arcTo(3.1, 30.3, 28.7, 34.9, 9.3); x.stroke(); x.lineJoin = 'miter'; });
+console.log(joined === parts, joined > 100);
+// 属性
+x.lineWidth = 1;
+x.fillStyle = '#ABC';
+x.lineWidth = 0;
+x.lineCap = 'none';
+x.shadowColor = 'rgba(1, 2, 3, 0.25)';
+x.setLineDash([1, 2, 3]);
+x.setLineDash([1, -1]);
+x.font = ' italic   12px/2  A,  B ';
+console.log(x.fillStyle, x.lineWidth, x.lineCap, x.shadowColor, x.getLineDash().join(), x.font);
+console.log(fails(() => x.setLineDash(1)), fails(() => x.createLinearGradient(0, 0, 1, 1).addColorStop(2, 'red')), fails(() => x.createLinearGradient(0, 0, 1, 1).addColorStop(0, 'x')));
+const g = x.createLinearGradient(0, 0, 1, 1);
+x.save();
+x.fillStyle = g;
+x.lineJoin = 'round';
+console.log(x.fillStyle === g, x.lineJoin);
+x.restore();
+x.restore();
+console.log(x.fillStyle, x.lineJoin);
+const m = x.measureText('a');
+console.log(m instanceof TextMetrics, 'width' in m, typeof m.emHeightAscent, Object.keys(m).length, fails(() => TextMetrics.prototype.width));
+console.log(Object.keys(CanvasRenderingContext2D.prototype).includes('lineTo'), x.arc.length, x.roundRect.length);
+// save() で JS のヒープの外のメモリを使い切れない
+x.reset();
+x.lang = 'a'.repeat(1 << 22);
+console.log(fails(() => { for (let i = 0; i < 100; i++) x.save(); }));
+for (let i = 0; i < 100; i++) x.restore();
+x.lang = '';
+console.log(fails(() => { for (let i = 0; i < 1000; i++) x.save(); }));
+// 長い SVG のパスは、途中で断る
+console.log(fails(() => new Path2D('M0 0' + 'a5 5 0 0 1 9 9'.repeat(1 << 19))));
+x.reset();
+x.fill(new Path2D('M 5 5 H 15 V 15 H 5 Z'));
+console.log(at(10, 10), at(20, 10));
+</script>

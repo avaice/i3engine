@@ -2164,7 +2164,7 @@ fn style_set(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     r
 }
 
-fn get_computed_style(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
+pub(crate) fn get_computed_style(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let Some(el) = node_of(vm, arg(args, 0)).filter(|&n| page(vm).doc.kind(n) == NodeKind::Element) else {
         return Err(vm.type_error("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
     };

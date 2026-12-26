@@ -2,15 +2,16 @@
 
 use libm::{atan2, floor, sqrt};
 
-use super::raster::{Mat, apply};
+use super::raster::{IDENT, Mat, apply};
 
 pub struct Stop {
     pub at: f32,
     pub rgba: [f32; 4], // 0..1、乗算していない
 }
 
+#[derive(Clone, Copy)]
 pub enum Kind {
-    Solid,
+    Solid([f32; 4]), // 乗算済み
     Linear([f64; 4]),
     Radial([f64; 6]),
     Conic(f64, f64, f64),
@@ -20,8 +21,7 @@ pub enum Kind {
 pub struct Paint<'a> {
     pub kind: Kind,
     pub inv: Mat, // 画面の座標 → 色の座標
-    pub solid: [f32; 4],
-    pub stops: alloc::vec::Vec<Stop>,
+    pub stops: &'a [Stop],
     pub pixels: &'a [u8],
 }
 
@@ -30,52 +30,22 @@ fn premul(c: [f32; 4]) -> [f32; 4] {
 }
 
 impl<'a> Paint<'a> {
-    /// d: [種類, 逆行列 6 個, 種類ごとの値...]
-    pub fn parse(d: &[f64], pixels: &'a [u8]) -> Option<Paint<'a>> {
-        if d.len() < 7 {
-            return None;
-        }
-        let inv = [d[1], d[2], d[3], d[4], d[5], d[6]];
-        let r = &d[7..];
-        let mut p = Paint { kind: Kind::Solid, inv, solid: [0.0; 4], stops: alloc::vec::Vec::new(), pixels };
-        let stops = |p: &mut Paint, r: &[f64]| {
-            let n = r.first().map_or(0, |&n| n as usize);
-            for k in 0..n {
-                let s = r.get(1 + k * 5..6 + k * 5)?;
-                p.stops.push(Stop { at: s[0] as f32, rgba: [s[1] as f32 / 255.0, s[2] as f32 / 255.0, s[3] as f32 / 255.0, s[4] as f32] });
-            }
-            Some(())
-        };
-        match d[0] as i32 {
-            0 => p.solid = [r.first().copied()? as f32 / 255.0, r.get(1).copied()? as f32 / 255.0, r.get(2).copied()? as f32 / 255.0, r.get(3).copied()? as f32],
-            1 => {
-                p.kind = Kind::Linear([*r.first()?, *r.get(1)?, *r.get(2)?, *r.get(3)?]);
-                stops(&mut p, &r[4..])?;
-            }
-            2 => {
-                p.kind = Kind::Radial([*r.first()?, *r.get(1)?, *r.get(2)?, *r.get(3)?, *r.get(4)?, *r.get(5)?]);
-                stops(&mut p, &r[6..])?;
-            }
-            3 => {
-                p.kind = Kind::Conic(*r.first()?, *r.get(1)?, *r.get(2)?);
-                stops(&mut p, &r[3..])?;
-            }
-            4 => {
-                let (w, h) = (*r.first()? as usize, *r.get(1)? as usize);
-                if w == 0 || h == 0 || pixels.len() < w * h * 4 {
-                    return None;
-                }
-                p.kind = Kind::Pattern { w, h, repeat_x: *r.get(2)? != 0.0, repeat_y: *r.get(3)? != 0.0, smooth: *r.get(4)? != 0.0, clamp: *r.get(5)? != 0.0 };
-            }
-            _ => return None,
-        }
-        Some(p)
+    /// rgba は乗算していない色
+    pub fn solid(rgba: [f32; 4]) -> Paint<'a> {
+        Paint { kind: Kind::Solid(premul(rgba)), inv: IDENT, stops: &[], pixels: &[] }
+    }
+
+    /// kind は Kind::Pattern。画素が足りなければ None
+    pub fn image(kind: Kind, inv: Mat, pixels: &'a [u8]) -> Option<Paint<'a>> {
+        let Kind::Pattern { w, h, .. } = kind else { return None };
+        let need = w.checked_mul(h)?.checked_mul(4)?;
+        (need > 0 && pixels.len() >= need).then_some(Paint { kind, inv, stops: &[], pixels })
     }
 
     /// 乗算済みの色。x・y は画面の座標（画素の中心）
     pub fn at(&self, x: f64, y: f64) -> [f32; 4] {
         match self.kind {
-            Kind::Solid => premul(self.solid),
+            Kind::Solid(color) => color,
             Kind::Linear([x0, y0, x1, y1]) => {
                 let (u, v) = apply(&self.inv, x, y);
                 let (dx, dy) = (x1 - x0, y1 - y0);
@@ -129,7 +99,7 @@ impl<'a> Paint<'a> {
     }
 
     fn ramp(&self, t: f64) -> [f32; 4] {
-        let s = &self.stops;
+        let s = self.stops;
         let (Some(first), Some(last)) = (s.first(), s.last()) else { return [0.0; 4] };
         let t = if t.is_nan() { 0.0 } else { t } as f32;
         if t <= first.at {
