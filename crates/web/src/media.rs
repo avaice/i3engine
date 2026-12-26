@@ -223,6 +223,20 @@ pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output
     out
 }
 
+/// スクリプトが続けて動いている間に、再生中の音とフレームだけを進める。JS を動かさず、JS のヒープにも触らないので、
+/// インタプリタの途中から呼べる。イベントは次の `tick` が出す
+pub fn advance(vm: &Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output> {
+    let mut audio = audio_queued;
+    let mut out = Vec::new();
+    for s in page(vm).media.players.iter_mut().filter(|s| s.source.is_some() && !s.player.paused()) {
+        let t = s.player.advance(now_ms, audio.take());
+        if !t.pcm.is_empty() || t.frame.is_some() {
+            out.push(Output { node: s.node, pcm: t.pcm, frame: t.frame, stop_audio: false });
+        }
+    }
+    out
+}
+
 // ---- 補助 ----
 
 fn throw(vm: &mut Vm, e: Error, what: &str) -> Value {
