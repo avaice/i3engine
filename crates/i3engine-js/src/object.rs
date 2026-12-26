@@ -774,9 +774,7 @@ impl Vm {
         let child = match shape::find_transition(&self.heap, s, key, attrs) {
             Some(c) => {
                 // 同じ順に作り直すときも、途中の形に表を残さない
-                if shape::table(&self.heap, c).0 == 0 {
-                    shape::pass_table(&mut self.heap, s, c);
-                }
+                shape::pass_table(&mut self.heap, s, c);
                 c
             }
             None => self.new_transition(s, key, attrs),
