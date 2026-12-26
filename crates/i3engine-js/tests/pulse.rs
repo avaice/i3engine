@@ -22,9 +22,13 @@ fn beats_while_working() {
     assert_eq!(count(&mut vm, "1 + 1"), 0);
     // 繰り返し、関数の呼び出し、組み込み関数、解析
     assert!(count(&mut vm, "for (let i = 0; i < 100000; i++);") >= 20);
+    assert!(count(&mut vm, "{ let i = 0; do { i++ } while (i < 100000) }") >= 20);
+    assert!(count(&mut vm, "{ let i = 0; a: do { i++ } while (i < 100000) }") >= 20);
     assert!(count(&mut vm, "(function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2) })(22)") >= 5);
     assert!(count(&mut vm, "Array.from({ length: 20000 }, Math.abs)") >= 20);
     assert!(count(&mut vm, &"var a = 1;\n".repeat(10000)) >= 10);
+    assert!(count(&mut vm, &format!("var a = [{}]", "1,".repeat(50000))) >= 10);
+    assert!(count(&mut vm, &format!("var a = {{{}}}", "a:1,".repeat(50000))) >= 10);
     pulse::set(None);
     assert_eq!(count(&mut vm, "for (let i = 0; i < 100000; i++);"), 0);
 }
