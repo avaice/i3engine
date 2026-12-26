@@ -649,7 +649,7 @@ pub fn run_page_heap(html: &[u8], dir: PathBuf, page_name: &str, out: Out, limit
             let now = clock.get();
             queued = queued.saturating_sub(((now - last) * 48.0) as usize);
             last = now;
-            for o in web::media::tick(&mut vm, now as u64, Some(queued)) {
+            web::media::tick(&mut vm, now as u64, Some(queued), |o| {
                 if o.stop_audio {
                     queued = 0;
                 }
@@ -661,7 +661,7 @@ pub fn run_page_heap(html: &[u8], dir: PathBuf, page_name: &str, out: Out, limit
                         save_frame(f, &live_dir().join(format!("frame{}.bmp", frames)));
                     }
                 }
-            }
+            });
             if live && now - shown >= 2000.0 {
                 shown = now;
                 eprintln!("[media] {:.1}s frames {} samples {}", now / 1000.0, frames, samples);

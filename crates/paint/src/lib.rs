@@ -379,7 +379,13 @@ impl Painter {
         self.add_image_with(src, image, None)
     }
 
-    /// src の画素の入れ物を取り出す（すぐに add_image で差し替えるときに、使い回す）
+    /// 動画のフレームのように続けて差し替わる、不透明な絵を渡す。画素は 0x00RRGGBB（AA を確かめたり直したりしない）
+    pub fn add_frame(&mut self, src: &str, pixels: Vec<u32>, size: (u32, u32), natural: (u32, u32)) -> bool {
+        debug_assert!(pixels.iter().all(|pixel| pixel >> 24 == 0));
+        self.placed_image(src, |images, page| images.add_frame(src, pixels, size, natural, page))
+    }
+
+    /// src の画素の入れ物を取り出す（すぐに差し替えるときに、使い回す）
     pub fn take_pixels(&mut self, src: &str) -> Vec<u32> {
         self.images.take_pixels(src)
     }
@@ -404,7 +410,11 @@ impl Painter {
     }
 
     fn add_image_with(&mut self, src: &str, image: Image, vector: Option<image::Vector>) -> bool {
-        if !self.images.add_vector(src, image, vector, &self.list.images) {
+        self.placed_image(src, |images, page| images.add_vector(src, image, vector, page))
+    }
+
+    fn placed_image(&mut self, src: &str, add: impl FnOnce(&mut Images, &[alloc::string::String]) -> bool) -> bool {
+        if !add(&mut self.images, &self.list.images) {
             return false;
         }
         // その画像を置いた所だけを、次の draw で描き直す
@@ -687,7 +697,7 @@ impl Painter {
             focus: shown.focus,
             selection: &self.selection,
             ground: self.ground,
-            persp: None, space: None, apart: false, twin: None,
+            persp: None, space: None, apart: false, twin: None, hidden: None,
         };
         pass.paint(region);
     }
@@ -728,7 +738,7 @@ impl Painter {
             focus,
             selection: &self.selection,
             ground: self.ground,
-            persp: None, space: None, apart: false, twin: None,
+            persp: None, space: None, apart: false, twin: None, hidden: None,
         };
         let from = old.map_or((0, 0), |old| old.scroll);
         let by = (scroll.0 as i64 - from.0 as i64, scroll.1 as i64 - from.1 as i64);
@@ -876,6 +886,8 @@ struct Pass<'a> {
     twin: Option<(&'a mut [u32], &'a mut Corners)>,
     /// 別の絵に描いている途中か（下の画素が見えないので、backdrop-filter は掛けない）
     apart: bool,
+    /// 後で塗りつぶされる範囲（画面の座標）と、塗りつぶす項目。それより前の項目は、ここを塗らなくてよい
+    hidden: Option<(usize, Bounds)>,
 }
 
 /// 同じ 3D の空間にある絵 1 枚
@@ -935,13 +947,15 @@ impl Pass<'_> {
 
     // region（画面の座標。area の中）を描き直す
     fn paint(&mut self, region: Bounds) {
-        raster::fill(self.pixels, self.width, region, if self.ground == 0xFF_FFFF { raster::over(self.list.background, self.ground) } else { raster::over(self.list.canvas, self.ground) });
         self.corners.frames.clear();
         self.corners.saved.clear();
         let (dx, dy) = self.offset();
         let (top, bottom) = (region.y0 as i64 - dy, region.y1 as i64 - dy);
         self.index.find(top, bottom, self.found);
         let found = core::mem::take(self.found);
+        self.hidden = self.covered(&found, region);
+        let ground = if self.ground == 0xFF_FFFF { self.list.background } else { self.list.canvas };
+        self.fill_shown(0, region, raster::over(ground, self.ground) | 0xFF00_0000);
         let mut skip = 0usize;
         for &at in &found {
             if at as usize <= skip && skip != 0 {
@@ -950,6 +964,7 @@ impl Pass<'_> {
             self.each(at as usize, region, &mut skip);
         }
         *self.found = found;
+        self.hidden = None;
         self.corners.shadow.trim();
 
         let Some(link) = self.focus.and_then(|link| self.list.links.get(link)) else { return };
@@ -965,6 +980,79 @@ impl Pass<'_> {
             for edge in edges {
                 raster::paint(self.pixels, self.width, edge.moved(dx, dy, region), FRAME_COLOR);
             }
+        }
+    }
+
+    // region の半分より広い範囲を塗りつぶす、いちばん手前の項目と、その範囲（画面の座標）。
+    // 後ろの画素を使うものが残る所は除く
+    fn covered(&self, found: &[u32], region: Bounds) -> Option<(usize, Bounds)> {
+        let (dx, dy) = self.offset();
+        let size = |b: Bounds| if b.is_empty() { 0 } else { (b.x1 - b.x0) as i64 * (b.y1 - b.y0) as i64 };
+        let mut open: Vec<Option<Bounds>> = Vec::new(); // 開いている組の、後ろの画素を使わない範囲（なければ None）
+        let mut best = None;
+        for &at in found {
+            let entry = self.list.entries.get(at as usize)?;
+            let solid = match entry.item {
+                // 周りの画素も読む
+                Item::Backdrop { .. } => return best,
+                Item::PushOpacity { transform, .. } if transform != u32::MAX => {
+                    let end = diff::close(self.list, at as usize);
+                    if self.list.entries[at as usize..end].iter().any(|e| matches!(e.item, Item::Backdrop { .. })) {
+                        return best;
+                    }
+                    open.push(None);
+                    continue;
+                }
+                Item::PushRound { rect, shape } => {
+                    let shape = self.list.shapes.get(shape as usize)?;
+                    open.push(Some(Round::from_shape(screen(rect, dx, dy), shape).middle()));
+                    continue;
+                }
+                Item::PushOpacity { alpha, .. } => {
+                    let plain = alpha == 255 && !matches!(self.list.entries.get(at as usize + 1).map(|e| e.item), Some(Item::Masked { .. }));
+                    open.push(plain.then_some(Bounds::ALL));
+                    continue;
+                }
+                Item::PushText { .. } => {
+                    open.push(None);
+                    continue;
+                }
+                Item::PopClip => {
+                    open.pop();
+                    continue;
+                }
+                Item::Rect { rect, color } if color >> 24 == 255 => rect,
+                Item::Image { rect, image, .. } if self.images.solid(image) => rect,
+                _ => continue,
+            };
+            let mut inner = Bounds::of(solid).moved(dx, dy, self.index.clip(at).moved(dx, dy, region));
+            for group in &open {
+                inner = group.map_or(Bounds { x1: inner.x0, ..inner }, |group| inner.and(group));
+            }
+            if size(inner) * 2 > size(region) {
+                best = Some((at as usize, inner));
+            }
+        }
+        best
+    }
+
+    // area のうち、項目 at より後に塗りつぶされない所
+    fn shown(&self, at: usize, area: Bounds) -> [Bounds; 4] {
+        let none = Bounds { x0: 0, y0: 0, x1: 0, y1: 0 };
+        let hidden = self.hidden.filter(|hidden| at < hidden.0).map(|hidden| hidden.1.and(area));
+        let Some(hidden) = hidden.filter(|hidden| !hidden.is_empty()) else { return [area, none, none, none] };
+        [
+            Bounds { y1: hidden.y0, ..area },
+            Bounds { y0: hidden.y1, ..area },
+            Bounds { x1: hidden.x0, y0: hidden.y0, y1: hidden.y1, ..area },
+            Bounds { x0: hidden.x1, y0: hidden.y0, y1: hidden.y1, ..area },
+        ]
+    }
+
+    // 項目 at の area を color で塗る
+    fn fill_shown(&mut self, at: usize, area: Bounds, color: u32) {
+        for part in self.shown(at, area) {
+            raster::paint(self.pixels, self.width, part, color);
         }
     }
 
@@ -1004,13 +1092,15 @@ impl Pass<'_> {
             }
             match entry.item {
                 Item::Rect { rect, color } => {
-                    raster::paint(self.pixels, self.width, Bounds::of(rect).moved(dx, dy, clip), color)
+                    self.fill_shown(at as usize, Bounds::of(rect).moved(dx, dy, clip), color)
                 }
                 Item::Underline { rect, color, all } => self.underline(at as usize, rect, color, all, (dx, dy), clip),
                 Item::RRect { rect, color, shape, .. } => match self.list.shapes.get(shape as usize) {
                     Some(shape) => {
                         let round = Round::from_shape(screen(rect, dx, dy), shape);
-                        round::fill(self.pixels, self.width, &round, clip, color)
+                        for part in self.shown(at as usize, clip) {
+                            round::fill(self.pixels, self.width, &round, part, color);
+                        }
                     }
                     None => raster::paint(self.pixels, self.width, Bounds::of(rect).moved(dx, dy, clip), color),
                 },
@@ -1406,6 +1496,7 @@ impl Pass<'_> {
                 persp,
                 space: None,
                 apart: true,
+                hidden: None,
             };
             let inner = Bounds { x0: 0, y0: 0, x1: w as i32, y1: h2 as i32 };
             let mut next = 0usize;

@@ -115,9 +115,9 @@ impl Default for PlayerConfig {
     fn default() -> Self {
         PlayerConfig {
             max_decode_per_tick: 3,
-            audio_ahead_ms: 150,
-            video_queue: 4,
-            video_lead_ms: 150,
+            audio_ahead_ms: 400,
+            video_queue: 8,
+            video_lead_ms: 300,
             late_ms: 200,
             enough_ms: 1000,
             future_ms: 100,
@@ -184,6 +184,8 @@ pub struct Tick {
     pub stop_audio: bool,
 }
 
+/// 音量や速さが変わらなくなってから、先に出した音を作り直すまでの時間
+const REMIX_MS: u64 = 50;
 /// 再生の位置が無いとき、この距離の先に区間があれば飛ぶ
 const GAP_JUMP: i64 = SEC / 2;
 
@@ -199,6 +201,9 @@ pub struct Player {
     /// 次の tick で復号の位置を合わせ直す
     reposition: bool,
     reposition_audio: bool,
+    /// 先に出した音を、今の音量と速さで作り直す時刻
+    remix_at: Option<u64>,
+    now: u64,
     time: i64,
     rate: f64,
     volume: f64,
@@ -220,6 +225,8 @@ pub struct Player {
     stall_since: Option<u64>,
     loaded_data: bool,
     corrupted: u64,
+    /// advance で進めている間、スクリプトに見せておく (time, video_size)。次の tick で今の値に合わせる
+    official: Option<(i64, (u32, u32))>,
 }
 
 impl Player {
@@ -234,6 +241,8 @@ impl Player {
             seek_notify: false,
             reposition: false,
             reposition_audio: false,
+            remix_at: None,
+            now: 0,
             time: 0,
             rate: 1.0,
             volume: 1.0,
@@ -254,6 +263,7 @@ impl Player {
             stall_since: None,
             loaded_data: false,
             corrupted: 0,
+            official: None,
         }
     }
 
@@ -313,10 +323,10 @@ impl Player {
     }
     /// currentTime（秒）
     pub fn current_time(&self) -> f64 {
-        us_to_secs(self.time)
+        us_to_secs(self.current_time_us())
     }
     pub fn current_time_us(&self) -> i64 {
-        self.time
+        self.official.map_or(self.time, |o| o.0)
     }
     /// duration（秒。未定は NaN）
     pub fn duration(&self) -> f64 {
@@ -342,11 +352,11 @@ impl Player {
     }
     /// videoWidth・videoHeight（画素）
     pub fn video_size(&self) -> (u32, u32) {
-        self.video_size
+        self.official.map_or(self.video_size, |o| o.1)
     }
     /// 画素の縦横比を入れた表示の大きさ
     pub fn display_size(&self) -> (u32, u32) {
-        let (w, h) = self.video_size;
+        let (w, h) = self.video_size();
         let (a, b) = self.sar;
         if a > b { ((w as u64 * a as u64 / b as u64) as u32, h) } else { (w, (h as u64 * b as u64 / a as u64) as u32) }
     }
@@ -404,6 +414,7 @@ impl Player {
         if !self.paused {
             self.paused = true;
             self.reposition_audio = true;
+            self.official = None;
             self.events.push(MediaEvent::TimeUpdate);
             self.events.push(MediaEvent::Pause);
         }
@@ -431,6 +442,7 @@ impl Player {
     fn start_seek(&mut self, t: i64, notify: bool) {
         self.seek_notify = notify || (self.seeking && self.seek_notify);
         self.time = t;
+        self.official = None;
         self.seeking = true;
         self.ended = false;
         self.reposition = true;
@@ -446,6 +458,7 @@ impl Player {
         if r != self.rate {
             self.rate = r;
             self.wall = None;
+            self.remix();
             self.events.push(MediaEvent::RateChange);
         }
         Ok(())
@@ -457,6 +470,7 @@ impl Player {
         }
         if v != self.volume {
             self.volume = v;
+            self.remix();
             self.events.push(MediaEvent::VolumeChange);
         }
         Ok(())
@@ -465,8 +479,14 @@ impl Player {
     pub fn set_muted(&mut self, m: bool) {
         if m != self.muted {
             self.muted = m;
+            self.remix();
             self.events.push(MediaEvent::VolumeChange);
         }
+    }
+
+    /// 先に出力の列へ入れた音も、今の音量と速さで作り直す。作り直すと音が少し切れるので、続けて変わる間は待つ
+    fn remix(&mut self) {
+        self.remix_at = Some(self.now + REMIX_MS);
     }
 
     fn set_ready(&mut self, new: ReadyState) {
@@ -526,6 +546,8 @@ impl Player {
     /// `audio_queued` は出力の列に残っている標本数（48kHz のステレオ 1 組で 1）。音声の機器がなければ None
     pub fn tick(&mut self, now_ms: u64, audio_queued: Option<usize>) -> Tick {
         let mut out = Tick::default();
+        self.now = now_ms;
+        self.official = None;
         if let Some(rc) = self.ms.clone() {
             let mut ms = rc.borrow_mut();
             self.step(&mut ms, now_ms, audio_queued, &mut out);
@@ -535,7 +557,39 @@ impl Player {
         out
     }
 
-    fn step(&mut self, ms: &mut MediaSource, now: u64, queued: Option<usize>, out: &mut Tick) {
+    /// スクリプトが続けて動いている間に呼ぶ。再生中の音とフレームだけを進める。
+    /// スクリプトから見える値（currentTime・readyState など）は変えず、イベントも出さない。どちらも次の tick で追いつく
+    pub fn advance(&mut self, now_ms: u64, audio_queued: Option<usize>) -> Tick {
+        let mut out = Tick::default();
+        let playing = !self.paused && !self.seeking && !self.ended && self.error.is_none() && self.ready >= ReadyState::HaveFutureData;
+        if !playing || self.reposition || self.reposition_audio || self.rate <= 0.0 {
+            return out;
+        }
+        let Some(rc) = self.ms.clone() else { return out };
+        let Ok(mut ms) = rc.try_borrow_mut() else { return out };
+        let ahead = ms.media_buffered_us().find(self.time).map_or(0, |(_, end)| end - self.time);
+        if ahead < self.cfg.future_ms as i64 * 1000 {
+            return out;
+        }
+        self.official.get_or_insert((self.time, self.video_size));
+        let src_ended = ms.ready_state() == SourceState::Ended;
+        self.run_clock(&ms, now_ms, audio_queued, src_ended, ms.duration_us().unwrap_or(INF), &mut out);
+        self.run_video(&ms, self.time, src_ended, &mut out);
+        self.apply_volume(&mut out);
+        ms.now = self.time;
+        out
+    }
+
+    fn apply_volume(&self, out: &mut Tick) {
+        if !out.pcm.is_empty() && (self.muted || self.volume < 1.0) {
+            let g = if self.muted { 0 } else { (self.volume * 32768.0) as i32 };
+            for s in out.pcm.iter_mut() {
+                *s = ((*s as i32 * g) >> 15) as i16;
+            }
+        }
+    }
+
+    fn step(&mut self, ms: &mut MediaSource, now: u64, mut queued: Option<usize>, out: &mut Tick) {
         let notes = core::mem::take(&mut ms.notes);
         if notes.duration_changed {
             self.events.push(MediaEvent::DurationChange);
@@ -611,114 +665,52 @@ impl Player {
         } else {
             None
         };
+        if self.remix_at.is_some_and(|at| at <= now) {
+            self.remix_at = None;
+            self.reposition_audio |= !self.paused; // 止まっているときは、列に音がない
+        }
         if self.reposition || self.reposition_audio {
             if self.reposition
                 && let (Some(v), Some(t)) = (self.video.as_mut(), ms.video_track())
             {
                 v.seek(end_frame_time.unwrap_or(self.time), &t.buf);
             }
+            // 再生中に音だけを作り直すときは、いま鳴っている所から続ける
+            if !self.reposition
+                && !self.paused
+                && let Some(t) = queued.and_then(|q| self.mark_time(self.out_total.saturating_sub(q as u64)))
+            {
+                self.time = self.time.max(t);
+            }
             if let (Some(a), Some(t)) = (self.audio.as_mut(), ms.audio_track()) {
                 a.seek(self.time, &t.buf);
             }
             if !self.marks.is_empty() || self.out_total > 0 {
                 out.stop_audio = true;
+                queued = queued.map(|_| 0);
             }
             self.marks.clear();
             self.out_total = 0;
             self.wall = None;
             self.reposition = false;
             self.reposition_audio = false;
+            self.remix_at = None;
         }
         // 時計
         let playing = !self.paused && !self.seeking && !self.ended && self.ready >= ReadyState::HaveFutureData;
         if playing && self.rate > 0.0 {
-            let q = queued.map(|q| q as u64);
-            let audio_live = self.audio.as_ref().is_some_and(|a| !a.finished()) || !self.marks.is_empty();
-            let mut used_audio = false;
-            if let (Some(q), true, Some(t)) = (q, audio_live && self.audio.is_some(), ms.audio_track()) {
-                let played = self.out_total.saturating_sub(q);
-                let drained = self.audio.as_ref().is_some_and(|a| a.finished()) && played >= self.out_total;
-                if !drained {
-                    used_audio = true;
-                    if let Some(t) = self.mark_time(played)
-                        && t > self.time
-                    {
-                        self.time = t;
-                    }
-                    while self.marks.len() > 2 && self.marks[1].0 <= played {
-                        self.marks.pop_front();
-                    }
-                    let target = OUT_RATE as u64 * self.cfg.audio_ahead_ms as u64 / 1000;
-                    let want = target.saturating_sub(q) as usize;
-                    let a = self.audio.as_mut().unwrap();
-                    if want > 0 {
-                        let t0 = a.time();
-                        let n = a.produce(&t.buf, src_ended, &mut out.pcm, want, self.rate);
-                        if n > 0 {
-                            if self.marks.back() != Some(&(self.out_total, t0)) {
-                                self.marks.push_back((self.out_total, t0));
-                            }
-                            self.out_total += n as u64;
-                            self.marks.push_back((self.out_total, a.time()));
-                        }
-                    }
-                    self.wall = Some((now, self.time));
-                } else {
-                    self.marks.clear();
-                }
-            }
-            if !used_audio {
-                let (wm, wt) = *self.wall.get_or_insert((now, self.time));
-                let t = wt + ((now.saturating_sub(wm)) as f64 * 1000.0 * self.rate) as i64;
-                if t > self.time {
-                    self.time = t;
-                }
-            }
-            if src_ended && self.time > duration {
-                self.time = duration;
-            }
+            self.run_clock(ms, now, queued, src_ended, duration, out);
         } else {
             self.wall = None;
         }
         if self.audio.as_ref().is_some_and(|a| a.fatal) || self.video.as_ref().is_some_and(|v| v.fatal) {
             self.fail(MediaErrorCode::Decode);
-            out.stop_audio = self.out_total > 0;
+            out.stop_audio |= self.out_total > 0;
             return;
         }
         // 映像
         let video_time = end_frame_time.unwrap_or(self.time);
-        if let (Some(v), Some(t)) = (self.video.as_mut(), ms.video_track()) {
-            let p = Params {
-                queue: self.cfg.video_queue.max(1),
-                lead: self.cfg.video_lead_ms as i64 * 1000,
-                late: self.cfg.late_ms as i64 * 1000,
-                ended: src_ended,
-            };
-            v.pump(&t.buf, video_time, self.cfg.max_decode_per_tick, &p);
-            if let Some(d) = v.take(video_time) {
-                let (sar, matrix, full_range) = match &d.cfg.codec {
-                    Codec::Avc { info, .. } => (info.sar, info.matrix, info.full_range),
-                    _ => ((1, 1), Matrix::Bt601, false),
-                };
-                let f = d.frame;
-                if (f.width, f.height) != self.video_size {
-                    self.video_size = (f.width, f.height);
-                    self.sar = sar;
-                    self.events.push(MediaEvent::Resize);
-                }
-                out.frame = Some(VideoFrame {
-                    width: f.width,
-                    height: f.height,
-                    y: f.y,
-                    u: f.u,
-                    v: f.v,
-                    time: us_to_secs(d.pts),
-                    matrix,
-                    full_range,
-                    sar,
-                });
-            }
-        }
+        self.run_video(ms, video_time, src_ended, out);
         // シークの完了
         if self.seeking {
             let has_data = buffered.find(self.time).is_some() || (src_ended && self.time >= duration);
@@ -786,11 +778,90 @@ impl Player {
             self.last_progress = now;
             self.events.push(MediaEvent::Progress);
         }
-        // 音量
-        if !out.pcm.is_empty() && (self.muted || self.volume < 1.0) {
-            let g = if self.muted { 0 } else { (self.volume * 32768.0) as i32 };
-            for s in out.pcm.iter_mut() {
-                *s = ((*s as i32 * g) >> 15) as i16;
+        self.apply_volume(out);
+    }
+
+    /// 時計を進めて、出力の列に音を足す
+    fn run_clock(&mut self, ms: &MediaSource, now: u64, queued: Option<usize>, src_ended: bool, duration: i64, out: &mut Tick) {
+        let q = queued.map(|q| q as u64);
+        let audio_live = self.audio.as_ref().is_some_and(|a| !a.finished()) || !self.marks.is_empty();
+        let mut used_audio = false;
+        if let (Some(q), true, Some(t)) = (q, audio_live && self.audio.is_some(), ms.audio_track()) {
+            let played = self.out_total.saturating_sub(q);
+            let drained = self.audio.as_ref().is_some_and(|a| a.finished()) && played >= self.out_total;
+            if !drained {
+                used_audio = true;
+                if let Some(t) = self.mark_time(played)
+                    && t > self.time
+                {
+                    self.time = t;
+                }
+                while self.marks.len() > 2 && self.marks[1].0 <= played {
+                    self.marks.pop_front();
+                }
+                let target = OUT_RATE as u64 * self.cfg.audio_ahead_ms as u64 / 1000;
+                let want = target.saturating_sub(q) as usize;
+                let a = self.audio.as_mut().unwrap();
+                if want > 0 {
+                    let t0 = a.time();
+                    let n = a.produce(&t.buf, src_ended, &mut out.pcm, want, self.rate);
+                    if n > 0 {
+                        if self.marks.back() != Some(&(self.out_total, t0)) {
+                            self.marks.push_back((self.out_total, t0));
+                        }
+                        self.out_total += n as u64;
+                        self.marks.push_back((self.out_total, a.time()));
+                    }
+                }
+                self.wall = Some((now, self.time));
+            } else {
+                self.marks.clear();
+            }
+        }
+        if !used_audio {
+            let (wm, wt) = *self.wall.get_or_insert((now, self.time));
+            let t = wt + ((now.saturating_sub(wm)) as f64 * 1000.0 * self.rate) as i64;
+            if t > self.time {
+                self.time = t;
+            }
+        }
+        if src_ended && self.time > duration {
+            self.time = duration;
+        }
+    }
+
+    /// 映像を復号して、time に表示するフレームを出す
+    fn run_video(&mut self, ms: &MediaSource, video_time: i64, src_ended: bool, out: &mut Tick) {
+        if let (Some(v), Some(t)) = (self.video.as_mut(), ms.video_track()) {
+            let p = Params {
+                queue: self.cfg.video_queue.max(1),
+                lead: self.cfg.video_lead_ms as i64 * 1000,
+                late: self.cfg.late_ms as i64 * 1000,
+                ended: src_ended,
+            };
+            v.pump(&t.buf, video_time, self.cfg.max_decode_per_tick, &p);
+            if let Some(d) = v.take(video_time) {
+                let (sar, matrix, full_range) = match &d.cfg.codec {
+                    Codec::Avc { info, .. } => (info.sar, info.matrix, info.full_range),
+                    _ => ((1, 1), Matrix::Bt601, false),
+                };
+                let f = d.frame;
+                if (f.width, f.height) != self.video_size {
+                    self.video_size = (f.width, f.height);
+                    self.sar = sar;
+                    self.events.push(MediaEvent::Resize);
+                }
+                out.frame = Some(VideoFrame {
+                    width: f.width,
+                    height: f.height,
+                    y: f.y,
+                    u: f.u,
+                    v: f.v,
+                    time: us_to_secs(d.pts),
+                    matrix,
+                    full_range,
+                    sar,
+                });
             }
         }
     }

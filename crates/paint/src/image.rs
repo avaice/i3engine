@@ -301,6 +301,20 @@ impl Images {
         if opaque {
             image.pixels.iter_mut().for_each(|pixel| *pixel &= 0xFF_FFFF);
         }
+        self.put_picture(src, image, vector, opaque, page);
+        true
+    }
+
+    /// 不透明な絵を渡す。画素は 0x00RRGGBB
+    pub fn add_frame(&mut self, src: &str, pixels: Vec<u32>, (width, height): (u32, u32), natural: (u32, u32), page: &[String]) -> bool {
+        if pixels.is_empty() || (width as usize).checked_mul(height as usize) != Some(pixels.len()) || width.max(height) > LONGEST {
+            return false;
+        }
+        self.put_picture(src, Image { pixels, width, height, natural, opaque: true }, None, true, page);
+        true
+    }
+
+    fn put_picture(&mut self, src: &str, image: Image, vector: Option<Vector>, opaque: bool, page: &[String]) {
         let natural =
             if image.natural.0 == 0 || image.natural.1 == 0 { (image.width, image.height) } else { image.natural };
         let (width, height) = (image.width, image.height);
@@ -320,7 +334,12 @@ impl Images {
         for (slot, _) in self.slots.iter_mut().zip(page).filter(|(_, name)| *name == src) {
             *slot = at as u32 + 1;
         }
-        true
+    }
+
+    /// ページの image 番目の画像を描くと、置いた所がすべて塗りつぶされるか
+    pub fn solid(&self, image: u32) -> bool {
+        let picture = self.slots.get(image as usize).and_then(|slot| self.pictures.get(slot.checked_sub(1)? as usize));
+        picture.is_some_and(|picture| picture.opaque && !picture.pixels.is_empty())
     }
 
     /// ページを差し替えたときに、画像の番号を引き直す

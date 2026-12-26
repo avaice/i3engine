@@ -103,6 +103,8 @@ pub struct Heap {
     /// Some なら、次の GC で種類ごとの (個数, バイト数) を数える（調査用）
     pub census: Option<alloc::vec::Vec<(usize, usize)>>,
     pub next_gc: usize,
+    /// 直前の GC で空きにしたバイト数（未使用に戻した所を除く）
+    freed: usize,
     pub gc_count: usize,
     /// 確保できなくて回した GC の数
     pub gc_fail: usize,
@@ -112,6 +114,16 @@ pub struct Heap {
     clean: Vec<u64>,
     /// 返したバイト数の合計
     pub discarded: usize,
+}
+
+/// i 番目のビットを立てる。前から立っていれば false
+#[inline(always)]
+fn set_bit(bits: &mut [u64], i: usize) -> bool {
+    let bit = 1u64 << (i % 64);
+    let word = &mut bits[i / 64];
+    let new = *word & bit == 0;
+    *word |= bit;
+    new
 }
 
 const PAGE: usize = 4096;
@@ -149,6 +161,7 @@ impl Heap {
             live_after_gc: 0,
             census: None,
             next_gc: MIN_GC,
+            freed: 0,
             gc_count: 0,
             gc_fail: 0,
             discard: None,
@@ -453,11 +466,6 @@ impl Heap {
         self.starts[i / 64] |= 1 << (i % 64);
     }
     #[inline(always)]
-    fn clear_start(&mut self, off: usize) {
-        let i = off / 8;
-        self.starts[i / 64] &= !(1 << (i % 64));
-    }
-    #[inline(always)]
     fn is_start(&self, off: usize) -> bool {
         let i = off / 8;
         self.starts[i / 64] & (1 << (i % 64)) != 0
@@ -470,14 +478,7 @@ impl Heap {
     /// 印をつける。前から印があれば false
     #[inline(always)]
     fn set_mark(&mut self, off: usize) -> bool {
-        let i = off / 8;
-        let bit = 1u64 << (i % 64);
-        let word = &mut self.marks[i / 64];
-        if *word & bit != 0 {
-            return false;
-        }
-        *word |= bit;
-        true
+        set_bit(&mut self.marks, off / 8)
     }
 
     /// 本物のセルの先頭を指す参照か（保守的な走査や、壊れた値から守るため）
@@ -514,6 +515,19 @@ impl Heap {
         }
     }
 
+    /// セルの中の参照に印をつける
+    #[inline]
+    pub fn mark_children(&mut self, work: &mut Vec<u32>, off: u32) {
+        // 中身を読む間も印の表を書けるように、表を借り出しておく
+        let mut marks = core::mem::take(&mut self.marks);
+        self.children(off, &mut |v| {
+            if v.is_ref() && v.off() >= Value::FIXED_END && set_bit(&mut marks, v.off() as usize / 8) {
+                work.push(v.off());
+            }
+        });
+        self.marks = marks;
+    }
+
     /// 保守的な走査: [from, to) の語のうち、セルを指していそうなものに印をつける
     pub fn scan_conservative(&mut self, work: &mut Vec<u32>, from: usize, to: usize) {
         let base = self.base as usize;
@@ -538,6 +552,21 @@ impl Heap {
             }
             p += 4;
         }
+    }
+
+    /// もうすぐ読むセルを、キャッシュに取り寄せておく
+    #[inline(always)]
+    pub fn prefetch(&self, off: u32) {
+        #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse"))]
+        unsafe {
+            #[cfg(target_arch = "x86")]
+            use core::arch::x86::{_MM_HINT_T0, _mm_prefetch};
+            #[cfg(target_arch = "x86_64")]
+            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            _mm_prefetch::<_MM_HINT_T0>(self.ptr(off) as *const i8);
+        }
+        #[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse")))]
+        let _ = off;
     }
 
     /// セルの中の参照を列挙する（Code の中身は VM がたどる）
@@ -581,11 +610,14 @@ impl Heap {
         self.small = [FREE_LIST_END; CLASSES];
         self.large.clear();
         self.big.clear();
+        self.freed = 0;
+        let (end, top) = (self.bump, self.top);
         if let Some(c) = self.census.as_mut() {
             c.clear();
             c.resize(128, (0, 0));
+            self.count_range(Value::FIXED_END as usize, end);
+            self.count_range(top, self.limit);
         }
-        let (end, top) = (self.bump, self.top);
         self.sweep_range(Value::FIXED_END as usize, end, false);
         self.sweep_range(top, self.limit, true);
         let words = (end / 8).div_ceil(64).min(self.marks.len());
@@ -595,8 +627,7 @@ impl Heap {
         for w in self.marks[top / 8 / 64..].iter_mut() {
             *w = 0;
         }
-        let free = self.free_bytes() + self.big.iter().map(|e| e.1 as usize).sum::<usize>();
-        let used = self.used() - free;
+        let used = self.used() - self.freed;
         self.live_after_gc = used;
         self.allocated = 0;
         // 生きている量と同じだけ確保したら次の GC（メモリを優先して控えめに）。
@@ -607,49 +638,45 @@ impl Heap {
 
     /// [from, end) のセルを見る。upper は大きなセルの領域
     fn sweep_range(&mut self, from: usize, end: usize, upper: bool) {
+        const WORD: usize = 8 * 64;
         let mut run: Option<usize> = None;
-        let mut counted: Option<(usize, usize)> = None;
-        for wi in from / (8 * 64)..end.div_ceil(8 * 64) {
-            let mut bits = self.starts[wi];
-            while bits != 0 {
-                let b = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let off = (wi * 64 + b) * 8;
-                if off < from {
-                    continue;
+        for wi in from / WORD..end.div_ceil(WORD) {
+            // 範囲の外のセルには触らない
+            let mut inside = u64::MAX;
+            if wi == from / WORD {
+                inside &= u64::MAX << (from % WORD / 8);
+            }
+            if wi == end / WORD {
+                inside &= (1 << (end % WORD / 8)) - 1;
+            }
+            let starts = self.starts[wi] & inside;
+            let live = starts & self.marks[wi];
+            let mut dead = starts & !live;
+            // 空きの始まりの印は、まとめた空きを置くときに付け直す
+            self.starts[wi] &= !dead;
+            let mut left = live;
+            loop {
+                if run.is_none() {
+                    if dead == 0 {
+                        break;
+                    }
+                    let b = dead.trailing_zeros();
+                    run = Some((wi * 64 + b as usize) * 8);
+                    left &= u64::MAX << b;
                 }
-                if off >= end {
+                // 次に生きているセルまでが、ひと続きの空き
+                if left == 0 {
                     break;
                 }
-                let marked = self.marks[wi] & (1 << b) != 0;
-                if self.census.is_some() {
-                    if let Some((o, k)) = counted.take() {
-                        self.count_cell(k, off - o);
-                    }
-                    if marked {
-                        let h = self.r32(off as u32);
-                        counted = Some((off, if h & 1 == 1 { 127 } else { ((h >> 1) & 0x7f) as usize }));
-                    }
-                }
-                if marked {
-                    if let Some(start) = run.take() {
-                        self.free_run(start, off, upper);
-                    }
-                } else if run.is_none() {
-                    run = Some(off);
-                } else {
-                    self.clear_start(off);
-                }
+                let b = left.trailing_zeros();
+                self.free_run(run.take().unwrap(), (wi * 64 + b as usize) * 8, upper);
+                dead &= u64::MAX << b;
             }
-        }
-        if let Some((o, k)) = counted {
-            self.count_cell(k, end - o);
         }
         match run {
             Some(start) if upper => self.free_run(start, end, true),
             Some(start) => {
                 // 末尾の空きは未使用に戻す
-                self.clear_start(start);
                 self.bump = start;
                 self.give_pages(start, end, false);
             }
@@ -657,16 +684,34 @@ impl Heap {
         }
     }
 
+    /// 調査用: [from, end) の生きているセルを、種類ごとに数える
+    fn count_range(&mut self, from: usize, end: usize) {
+        let mut cell: Option<(usize, usize)> = None;
+        for off in (from..end).step_by(8).filter(|&off| self.is_start(off)).collect::<Vec<_>>() {
+            if let Some((o, k)) = cell.take() {
+                self.count_cell(k, off - o);
+            }
+            if self.is_marked(Value::from_off(off as u32)) {
+                let h = self.r32(off as u32);
+                cell = Some((off, if h & 1 == 1 { 127 } else { ((h >> 1) & 0x7f) as usize }));
+            }
+        }
+        if let Some((o, k)) = cell {
+            self.count_cell(k, end - o);
+        }
+    }
+
     /// まとめた空き [start, end) を空きセルにする。大きなセルの領域の先頭なら、領域を縮める
     fn free_run(&mut self, start: usize, end: usize, upper: bool) {
         if !upper {
+            self.freed += end - start;
             self.give_back(start, end - start);
             self.give_pages(start + 8, end, false);
         } else if start == self.top {
-            self.clear_start(start);
             self.top = end;
             self.give_pages(start, end, false);
         } else {
+            self.freed += end - start;
             self.give_back_big(start, end - start);
             self.give_pages(start + 8, end, false);
         }
@@ -682,18 +727,6 @@ impl Heap {
             c.0 += 1;
             c.1 += size;
         }
-    }
-
-    fn free_bytes(&self) -> usize {
-        let mut total = 0;
-        for class in 1..CLASSES {
-            let mut p = self.small[class];
-            while p != FREE_LIST_END {
-                total += class * 8;
-                p = self.r32(p + 4);
-            }
-        }
-        total + self.large.iter().map(|&o| self.free_size(o)).sum::<usize>()
     }
 
     /// 使っている領域の大きさ（未使用の所を除く）
