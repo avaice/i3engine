@@ -415,11 +415,12 @@ fn wide(vm: &mut Vm, s: Value) -> Value {
     w
 }
 
+// Vm::stop が立つと、途中でやめて false を返す。スクリプトは次に spend で打ち切られる
 fn exec_raw(vm: &mut Vm, id: usize, w: Value, start: usize, caps: &mut [Option<(usize, usize)>]) -> bool {
     let len = vm.str_len(w);
     let input = vm.heap.u16s(w.off() + 12, len);
     let re = vm.regexps[id].as_ref().unwrap();
-    re.exec(input, start, caps, &mut vm.regexp_scratch)
+    re.exec_until(input, start, caps, &mut vm.regexp_scratch, vm.stop.as_deref())
 }
 
 /// RegExpBuiltinExec の照合の部分（lastIndex を仕様どおりに読み書きする）
