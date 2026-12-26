@@ -3141,10 +3141,7 @@ impl Vm {
             return self.put_value(obj, key, v, strict);
         }
         let before = self.shape_of(obj);
-        self.max_fast_props = crate::object::MAX_NAMED_PROPS;
-        let r = self.put_value(obj, key, v, strict);
-        self.max_fast_props = crate::object::MAX_FAST_PROPS;
-        r?;
+        self.put_value_with(obj, key, v, strict, crate::object::MAX_NAMED_PROPS)?;
         self.learn_set(obj, key, before, ic, code);
         Ok(())
     }
@@ -3152,10 +3149,7 @@ impl Vm {
     fn define_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code) -> R<()> {
         let before = self.shape_of(obj);
         if self.find_own(obj, key).is_none() && !key.is_smi() {
-            self.max_fast_props = crate::object::MAX_NAMED_PROPS;
-            let r = self.add_property(obj, key, v, shape::DEFAULT);
-            self.max_fast_props = crate::object::MAX_FAST_PROPS;
-            r?;
+            self.add_property_with(obj, key, v, shape::DEFAULT, crate::object::MAX_NAMED_PROPS)?;
         } else {
             self.create_data_property_or_throw(obj, key, v)?;
         }
@@ -3194,13 +3188,17 @@ impl Vm {
 
     /// PutValue: プリミティブに書くのは無視（strict では TypeError）
     pub fn put_value(&mut self, obj: Value, key: Value, v: Value, strict: bool) -> R<()> {
+        self.put_value_with(obj, key, v, strict, crate::object::MAX_FAST_PROPS)
+    }
+
+    fn put_value_with(&mut self, obj: Value, key: Value, v: Value, strict: bool, max: u32) -> R<()> {
         if obj.is_nullish() {
             let k = crate::builtins::object::key_text(self, key);
             let what = if obj == Value::NULL { "null" } else { "undefined" };
             return Err(self.type_error(&alloc::format!("Cannot set properties of {} (setting '{}')", what, k)));
         }
         let ok = if self.heap_is_object(obj) {
-            self.set(obj, key, v, obj)?
+            self.set_with(obj, key, v, obj, max)?
         } else {
             let p = self.proto_for_primitive(obj)?;
             self.set(p, key, v, obj)?
@@ -3397,10 +3395,20 @@ impl Vm {
         r
     }
 
+    /// 配列の要素を、getter もプロトタイプも見ずに array_values で取り出してよい
+    pub fn has_plain_elements(&self, a: Value) -> bool {
+        let e = self.elems(a);
+        if e.0 != 0 && self.heap.flags(e) & crate::object::ELEM_DICT != 0 {
+            return false;
+        }
+        let n = self.array_length(a);
+        self.proto_chain_has_no_elements(a) || (e.0 != 0 && n <= self.array_len(e) && (0..n).all(|i| self.array_get(e, i) != Value::HOLE))
+    }
+
     /// 配列の反復が書き換えられていない
     pub fn array_iteration_is_pristine(&mut self, a: Value) -> bool {
         let s = self.shape_of(a);
-        if shape::proto(&self.heap, s) != self.intr.array_proto || shape::is_dict(&self.heap, s) {
+        if shape::proto(&self.heap, s) != self.intr.array_proto || shape::is_dict(&self.heap, s) || !self.has_plain_elements(a) {
             return false;
         }
         let key = self.atoms.sym_iterator;

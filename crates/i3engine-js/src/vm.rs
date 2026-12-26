@@ -234,8 +234,6 @@ pub struct Vm {
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
     pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
-    /// 名前のプロパティがこの数になったオブジェクトに足すと、辞書にする
-    pub(crate) max_fast_props: u32,
     /// 形とキーから引く、自身のプロパティの (形, キー, (スロット番号, 属性)) の表。GC で空にする
     pub(crate) lookup_cache: Vec<(u32, u32, Option<(u32, u32)>)>,
     /// 形から引く、for-in のキーの一覧の表。GC で空にする
@@ -353,7 +351,6 @@ impl Vm {
             pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
-            max_fast_props: crate::object::MAX_FAST_PROPS,
             lookup_cache: alloc::vec![Default::default(); LOOKUP_CACHE],
             for_in_cache: alloc::vec![Default::default(); FOR_IN_CACHE],
             gc_stress: 0,

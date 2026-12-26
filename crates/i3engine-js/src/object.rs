@@ -578,7 +578,13 @@ impl Vm {
     }
 
     /// [[Set]]。厳密モードでの失敗は呼び出し側が TypeError にする
+    #[inline]
     pub fn set(&mut self, o: Value, key: Value, v: Value, receiver: Value) -> R<bool> {
+        self.set_with(o, key, v, receiver, MAX_FAST_PROPS)
+    }
+
+    /// set で、新しく作るときの名前つきのプロパティの上限（add_named）を決める
+    pub(crate) fn set_with(&mut self, o: Value, key: Value, v: Value, receiver: Value, max: u32) -> R<bool> {
         let mut cur = o;
         loop {
             match self.obj_kind(cur) {
@@ -661,7 +667,7 @@ impl Vm {
                 return self.define_own(receiver, key, Desc { value: Some(v), ..Desc::default() });
             }
         }
-        self.add_property(receiver, key, v, DEFAULT)
+        self.add_property_with(receiver, key, v, DEFAULT, max)
     }
 
     /// 書き込める自分のデータプロパティに書く
@@ -693,7 +699,12 @@ impl Vm {
     }
 
     /// 新しいプロパティを足す（ないことは確かめてあること）
+    #[inline]
     pub fn add_property(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+        self.add_property_with(o, key, v, attrs, MAX_FAST_PROPS)
+    }
+
+    pub(crate) fn add_property_with(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::flags(&self.heap, s) & shape::NOT_EXTENSIBLE != 0 {
             return Ok(false);
@@ -705,11 +716,15 @@ impl Vm {
             ObjKind::TypedArray if key.is_smi() => return Ok(false),
             _ => {}
         }
-        self.add_property_raw(o, key, v, attrs)
+        self.add_own(o, key, v, attrs, max)
     }
 
     /// 例外的なオブジェクトの処理を通さずに足す（私的な名前用。Proxy にもそのまま持たせる）
     pub fn add_property_raw(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+        self.add_own(o, key, v, attrs, MAX_FAST_PROPS)
+    }
+
+    fn add_own(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::flags(&self.heap, s) & shape::NOT_EXTENSIBLE != 0 {
             return Ok(false);
@@ -732,17 +747,18 @@ impl Vm {
                     if !writable {
                         return Ok(false);
                     }
-                    let r = self.add_named(o, key, v, attrs)?;
+                    let r = self.add_named(o, key, v, attrs, max)?;
                     let len = self.number(i as f64 + 1.0);
                     self.set_fixed(o, 0, len);
                     return Ok(r);
                 }
             }
         }
-        self.add_named(o, key, v, attrs)
+        self.add_named(o, key, v, attrs, max)
     }
 
-    fn add_named(&mut self, o: Value, key: Value, v: Value, attrs: u32) -> R<bool> {
+    /// 名前つきのプロパティを足す。すでに max 個あれば辞書にする
+    fn add_named(&mut self, o: Value, key: Value, v: Value, attrs: u32, max: u32) -> R<bool> {
         let s = self.shape_of(o);
         if shape::is_dict(&self.heap, s) {
             let d = self.props(o);
@@ -750,12 +766,18 @@ impl Vm {
             self.heap.wv(o.off() + 4, d);
             return Ok(true);
         }
-        if shape::count(&self.heap, s) >= self.max_fast_props {
+        if shape::count(&self.heap, s) >= max {
             self.to_dict(o);
-            return self.add_named(o, key, v, attrs);
+            return self.add_named(o, key, v, attrs, max);
         }
         let child = match shape::find_transition(&self.heap, s, key, attrs) {
-            Some(c) => c,
+            Some(c) => {
+                // 同じ順に作り直すときも、途中の形に表を残さない
+                if shape::table(&self.heap, c).0 == 0 {
+                    shape::pass_table(&mut self.heap, s, c);
+                }
+                c
+            }
             None => self.new_transition(s, key, attrs),
         };
         let (_, slot) = shape::info(&self.heap, child);
@@ -1693,7 +1715,7 @@ const MAX_GAP: u32 = 1024;
 /// 並びの大きさがこれ以下なら、穴の割合を見ない
 const MAX_UNCHECKED: u32 = 500;
 
-/// これより多くのプロパティを足すと辞書にする（Vm::max_fast_props）
+/// これより多くのプロパティを足すと辞書にする
 pub(crate) const MAX_FAST_PROPS: u32 = 128;
 /// `o.x = v` と `{ x: v }` で足すときの上限。名前がコードにあるので、キーの種類は増え続けない
 pub(crate) const MAX_NAMED_PROPS: u32 = 1020;

@@ -66,3 +66,22 @@ let o = { 0: 'a', 2: 'c' };
 console.log(o[1], o[9]);
 Object.setPrototypeOf(o, { 1: 'q' });
 console.log(o[1], o[9]);
+// 辞書になった配列、getter のある配列、プロトタイプに値のある穴を、まとめて取り出す
+function args() { return arguments; }
+function spread(a) {
+  let list = [[...a], Array.from(a), [...new Set(a)], [...args.apply(null, a)], [...args(...a)], Reflect.apply(args, null, a)];
+  console.log(list.map(x => [x.length, x[0], x[1], x[x.length - 1]].join()).join(' '));
+}
+a = [];
+for (let i = 0; i < 60; i++) a[i * 10] = i;
+spread(a);
+a = [];
+a[5000] = 1;
+spread(a);
+a = [];
+Object.defineProperty(a, 0, { get() { return 'got'; }, configurable: true });
+a[1] = 2;
+spread(a);
+Array.prototype[1] = 'p';
+spread([1, , 3]);
+delete Array.prototype[1];
