@@ -84,6 +84,10 @@ fn parts(vm: &mut Vm, o: Value, op: &str) -> R<(Value, Value)> {
 
 /// handler のトラップ。なければ UNDEFINED
 fn trap(vm: &mut Vm, handler: Value, name: &str) -> R<Value> {
+    // 素通しにした WindowProxy（realm.rs の attach_window_proxy）
+    if handler == Value::UNDEFINED {
+        return Ok(Value::UNDEFINED);
+    }
     let k = vm.intern_str(name);
     let f = vm.get(handler, k, handler)?;
     if f.is_nullish() {

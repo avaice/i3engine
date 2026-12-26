@@ -10,7 +10,7 @@ use crate::interp::{self, Job};
 use crate::object::R;
 use crate::shape::ObjKind;
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Rejection, Vm};
 
 const PENDING: i32 = 0;
 const FULFILLED: i32 = 1;
@@ -81,7 +81,7 @@ fn settle(vm: &mut Vm, p: Value, state: i32, v: Value) {
     // 決まったあとの固定フィールド 2: HANDLED なら then がついている
     vm.set_fixed(p, 2, if reactions.0 != 0 { HANDLED } else { Value(0) });
     if state == REJECTED && reactions.0 == 0 {
-        vm.rejections.push((p, v, false));
+        vm.rejections.push(Rejection { promise: p, reason: v, handled: false, realm: vm.realm });
     }
     if reactions.0 != 0 {
         let n = vm.array_length(reactions);
@@ -277,11 +277,11 @@ fn add_reaction(vm: &mut Vm, p: Value, cap: Option<Cap>, on_ful: Value, on_rej: 
         if state == REJECTED && vm.fixed(p, 2) != HANDLED {
             vm.set_fixed(p, 2, HANDLED);
             // まだ知らせていなければ取り消し、知らせたあとなら「あとから処理された」を知らせる
-            match vm.rejections.iter().position(|&(q, _, h)| q == p && !h) {
+            match vm.rejections.iter().position(|r| r.promise == p && !r.handled) {
                 Some(i) => {
                     vm.rejections.remove(i);
                 }
-                None => vm.rejections.push((p, v, true)),
+                None => vm.rejections.push(Rejection { promise: p, reason: v, handled: true, realm: vm.realm }),
             }
         }
         vm.jobs.push_back(Job::Reaction { reaction: r, arg: v, rejected: state == REJECTED });

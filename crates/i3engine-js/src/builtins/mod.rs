@@ -58,11 +58,11 @@ pub fn arg(args: &[Value], i: usize) -> Value {
 // ---- 関数を作る ----
 
 fn native_index(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn) -> u32 {
-    let key = f as usize;
-    if let Some(&i) = vm.native_ids.get(&key) {
-        if vm.natives[i as usize].name == name {
-            return i;
-        }
+    let key = (f as usize, name.as_ptr() as usize, length as usize);
+    if let Some(&i) = vm.native_ids.get(&key)
+        && vm.natives[i as usize].name == name
+    {
+        return i;
     }
     let i = vm.natives.len() as u32;
     vm.natives.push(Native { f, name, length });
@@ -280,6 +280,7 @@ pub fn init_realm(vm: &mut Vm) {
     let g = vm.new_plain_with(object_proto, 0);
     vm.to_dict(g);
     vm.global = g;
+    vm.intr.global_this = g;
     vm.put_str(g, "globalThis", g, WRITABLE | CONFIGURABLE);
 
     // 関数の形
