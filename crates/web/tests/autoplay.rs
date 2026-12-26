@@ -178,6 +178,13 @@ fn autoplay() {
     }
     assert!(both);
 
+    // 最初の再生は、次の tick を待たずに、スクリプトの間に始められる
+    let mut r = Run::new(Allowed, "<video id=x src=a.mp4></video>", "x.load()");
+    r.wait(3000);
+    r.js("x.play()");
+    let now = *r.now.borrow() as u64;
+    assert!(media::advance(&r.vm, now, Some(0)).iter().any(|o| !o.pcm.is_empty()));
+
     // 前にある x を再生すると、音の機器が y から x に替わる。y の残りの音だけを捨てて、x の音は捨てない
     for pause in ["", "x.onplay = () => y.pause()"] {
         let mut r = Run::new(Allowed, "<video id=x src=a.mp4></video><video id=y src=a.mp4></video>", "x.load(); y.load()");

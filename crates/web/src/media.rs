@@ -237,7 +237,7 @@ pub fn advance(vm: &Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output>
     let mut out = Vec::new();
     let media = &mut page(vm).media;
     for (i, s) in media.players.iter_mut().filter(|s| s.playing()).enumerate() {
-        if i == 0 && media.speaker != Some(s.node) {
+        if i == 0 && *media.speaker.get_or_insert(s.node) != s.node {
             continue; // 音の機器を使う要素が替わった。次の tick が切り替える
         }
         let t = s.player.advance(now_ms, audio_queued.filter(|_| i == 0));
