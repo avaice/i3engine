@@ -3877,12 +3877,14 @@ impl Vm {
         own.into_iter().map(|r| (r.promise, r.reason, r.handled)).collect()
     }
 
+    /// 受け手のない例外を、今の Realm の Host と user を持つ Realm に知らせる
     pub fn report_uncaught(&mut self, e: Value) {
         if Self::is_abort(e) {
             return;
         }
         if let Some(hook) = self.error_hook.take() {
-            let handled = hook(self, e);
+            let owner = self.owner();
+            let handled = self.with_realm(owner, |vm| hook(vm, e));
             self.error_hook = Some(hook);
             if handled {
                 return;

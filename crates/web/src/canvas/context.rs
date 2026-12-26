@@ -1235,7 +1235,8 @@ fn measure_text(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     let Some(protos) = page(vm).canvas.objects.protos else { return Err(vm.type_error("Illegal invocation")) };
     let shape = vm.exotic_shape(protos.metrics, METRICS_FIELDS);
     let out = vm.new_object(shape);
-    vm.set_fixed(out, 0, Value::smi(TAG_METRICS));
+    let tag = vm.host_value(TAG_METRICS);
+    vm.set_fixed(out, 0, tag);
     for (i, v) in (1..).zip([width, left, base, up, down, size]) {
         let v = vm.number(v);
         vm.set_fixed(out, i, v);
@@ -1260,7 +1261,7 @@ const METRICS: [(&str, fn([f64; 6]) -> f64); 12] = [
 
 fn metric(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let i = data(vm).as_smi() as usize;
-    if !vm.heap_is_object(this) || vm.obj_kind(this) != ObjKind::Host || vm.fixed(this, 0) != Value::smi(TAG_METRICS) {
+    if !vm.heap_is_object(this) || vm.obj_kind(this) != ObjKind::Host || vm.fixed(this, 0) != vm.host_value(TAG_METRICS) {
         return Err(vm.type_error("Illegal invocation"));
     }
     let v = [1, 2, 3, 4, 5, 6].map(|i| vm.num(vm.fixed(this, i)));

@@ -617,7 +617,36 @@ fn errors_of_microtasks() {
     outer.run("w.gen(6).next();");
     inner.run("parent.queueMicrotask(() => { throw 7; }); parent.Promise.reject(8);");
     outer.run("(async () => { await 0; throw 9; })();");
-    check(&log, "inner reject 1\ninner error 2\ninner reject 3\ninner reject 4\nouter reject 5\ninner reject 6\ninner error 7\nouter reject 8\nouter reject 9");
+    let shadow = "new ShadowRealm().evaluate('queueMicrotask(() => { throw 10; }); 0');";
+    outer.run(shadow);
+    inner.run(shadow);
+    check(&log, "inner reject 1\ninner error 2\ninner reject 3\ninner reject 4\nouter reject 5\ninner reject 6\ninner error 7\nouter reject 8\nouter reject 9\nouter error 10\ninner error 10");
+}
+
+// iframe の中の canvas は、外のスクリプトからも中のスクリプトからも同じに使える
+#[test]
+fn canvas_inside() {
+    let (_turn, log) = start();
+    let (mut outer, mut inner) = pair(&log);
+    let draw = r##"
+        const draw = (w) => {
+            const d = w.document, x = d.body.appendChild(d.createElement("canvas")).getContext("2d"), at = (px, py) => x.getImageData(px, py, 1, 1).data.join();
+            const g = x.createLinearGradient(0, 0, 1, 0), m = x.measureText("abc"), p = new w.Path2D("M20 0 h10 v10 h-10 z");
+            g.addColorStop(0, "red"); g.addColorStop(1, "red");
+            x.fillStyle = g; x.fillRect(0, 0, 10, 10);
+            p.rect(40, 0, 10, 10); x.fillStyle = "lime"; x.fill(p);
+            console.log(x.fillStyle, at(5, 5), at(25, 5), at(45, 5), at(35, 5), x.isPointInPath(p, 45, 5));
+            console.log(m instanceof w.TextMetrics, typeof m.width, m.width === x.measureText("abc").width, x instanceof w.CanvasRenderingContext2D);
+            return [x, m];
+        };
+    "##;
+    outer.run(&format!("{draw} const [x, m] = draw(document.querySelector('#f').contentWindow); draw(window);"));
+    outer.run("console.log(typeof Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get.call(m));");
+    inner.run(&format!("{draw} draw(window); draw(parent);"));
+    drop(inner);
+    outer.run("x.fillRect(60, 0, 5, 5); console.log(x.getImageData(62, 2, 1, 1).data.join(), typeof m.width);");
+    let drawn = "#00ff00 255,0,0,255 0,255,0,255 0,255,0,255 0,0,0,0 true\ntrue number true true";
+    check(&log, &format!("{drawn}\n{drawn}\nnumber\n{drawn}\n{drawn}\n0,255,0,255 number"));
 }
 
 // 捨てたあとに初めて使っても、crypto の値は決まったものにならない
