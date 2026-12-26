@@ -206,6 +206,12 @@ fn hist_update(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// leave(): 別の文書への移動を、これから頼む
+fn leave(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    crate::refresh::leave(vm);
+    Ok(Value::UNDEFINED)
+}
+
 fn hist_go(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let d = vm.to_number(arg(args, 0))? as i32;
     page(vm).embedder.history_go(d);
@@ -309,6 +315,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "fragment", 1, fragment);
     builtins::method(vm, n, "loaded", 0, loaded);
     builtins::method(vm, n, "histGo", 1, hist_go);
+    builtins::method(vm, n, "leave", 0, leave);
     builtins::method(vm, n, "env", 0, env);
     builtins::method(vm, n, "resizeWindow", 2, resize_window);
     builtins::method(vm, n, "ua", 0, user_agent);

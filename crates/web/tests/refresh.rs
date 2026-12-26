@@ -19,6 +19,9 @@ impl web::Embedder for Host {
     fn navigate(&mut self, url: &str, replace: bool) {
         self.out.borrow_mut().push(format!("{url} {replace}"));
     }
+    fn history_go(&mut self, delta: i32) {
+        self.out.borrow_mut().push(format!("go {delta}"));
+    }
     fn submit_form(&mut self, _doc: &engine::Document, _form: engine::NodeId, _submitter: Option<engine::NodeId>, replace: bool) {
         self.out.borrow_mut().push(format!("submit {replace}"));
     }
@@ -30,6 +33,8 @@ fn open(header: Option<&str>, html: &str, context: Context, after: &str, seconds
     let mut vm = i3engine_js::Vm::new(64 << 20);
     let _page = web::Page::new(&mut vm, engine::parse_scripting(html.as_bytes()), Box::new(host.clone()));
     web::Page::set_url(&mut vm, "https://a.test/dir/");
+    let entry = |url: &str| web::location::HistoryEntry { url: url.into(), state: String::new(), manual: false };
+    web::Page::set_history(&mut vm, 1, &[entry("https://a.test/dir/#1"), entry("https://a.test/dir/")], 1, 0);
     web::Page::set_security(&mut vm, context);
     if let Some(header) = header {
         web::Page::set_refresh(&mut vm, header);
@@ -72,6 +77,10 @@ fn refresh() {
     assert_eq!(script("onload = () => location = 'y'"), go("https://a.test/dir/y"));
     assert_eq!(script("f.submit()"), ["submit true"]);
     assert_eq!(script("location.hash = 'z'"), go("https://a.test/dir/x"));
+    // 前の文書へ戻るときも。同じ文書の中と、項目のない所へは続ける
+    assert_eq!(script("history.go(-2)"), ["go -2"]);
+    assert_eq!(script("history.back()"), go("https://a.test/dir/x"));
+    assert_eq!(script("history.go(-3)"), ["https://a.test/dir/x true", "go -3"]);
     // ヘッダーが先
     assert_eq!(open(Some("1; url=/header"), META, Context::default(), "", 1.0), go("https://a.test/header"));
     // スクリプトを止めた文書でも移る。sandbox の中では移らない
