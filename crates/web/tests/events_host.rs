@@ -21,6 +21,39 @@ impl web::Embedder for Cap {
 fn host() {
     host_events();
     replaced_while_pressed();
+    held_wheels();
+}
+
+// ページがホイールを止めるかもしれない要素
+fn held_wheels() {
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let html = br#"<body><div id=a><b id=a1></b></div><div id=b><b id=b1></b></div><div id=c onwheel="1"><b id=c1></b></div><div id=d><b id=d1></b></div><div id=e></div>
+<script>
+var a = document.getElementById("a"), b = document.getElementById("b"), d = document.getElementById("d"), e = document.getElementById("e");
+a.addEventListener("wheel", function () {});
+b.addEventListener("wheel", function () {}, { passive: true });
+d.onwheel = function () {};
+window.addEventListener("wheel", function () {});
+document.addEventListener("wheel", function () {});
+e.addEventListener("scroll", function () {});
+function everywhere() { e.attachShadow({ mode: "open" }).addEventListener("wheel", function () {}); }
+</script></body>"#;
+    let cap = Cap { out: Rc::new(RefCell::new(Vec::new())), clock: Rc::new(Cell::new(0.0)) };
+    let _page = web::Page::new(&mut vm, engine::parse(html), Box::new(cap));
+    web::Page::run_inline_scripts(&mut vm);
+    let holds = |vm: &i3engine_js::Vm, id: &str| {
+        let doc = &web::page(vm).doc;
+        let name = doc.atoms().get("id").unwrap();
+        let node = doc.descendants(doc.root()).find(|&n| doc.attr(n, name) == Some(id)).unwrap();
+        events::may_hold_wheel(vm, node)
+    };
+    // window と document に付けたものは、指定しなければ passive になる
+    assert_eq!(["a", "a1", "b", "b1", "c1", "d1", "e"].map(|id| holds(&vm, id)), [true, true, false, false, true, true, false]);
+    let g = vm.global;
+    let k = vm.key_from_str("everywhere");
+    let f = vm.get(g, k, g).unwrap();
+    vm.call(f, g, &[]).unwrap();
+    assert!(holds(&vm, "e"));
 }
 
 fn host_events() {
