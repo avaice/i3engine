@@ -957,7 +957,6 @@ fn clear_rect(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 /// drawImage の続き。pixels は RGBA か seal したもの
 // ctx, pixels, w, h, sx, sy, sw, sh, dx, dy, dw, dh
 pub fn cv_image(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let index = canvas_of(vm, arg(args, 0))?;
     let v: [f64; 10] = numbers(vm, args.get(2..).unwrap_or_default())?;
     let [w, h, sx, sy, sw, sh, dx, dy, dw, dh] = v;
     if !finite(&v) || [sw, sh, dw, dh].contains(&0.0) {
@@ -972,7 +971,7 @@ pub fn cv_image(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     }
     let (x0, x1) = (dx + (left - sx) * kx, dx + (right - sx) * kx);
     let (y0, y1) = (dy + (top - sy) * ky, dy + (bottom - sy) * ky);
-    let c = &mut page(vm).canvas.list[index];
+    let c = context(vm, arg(args, 0))?;
     let Some(inv) = raster::invert(&raster::concat(&c.look.m, &[kx, 0.0, 0.0, ky, dx - sx * kx, dy - sy * ky])) else { return Ok(Value::UNDEFINED) };
     let Some((pixels, sealed)) = unseal(vm, arg(args, 1)) else { return Ok(Value::UNDEFINED) };
     let kind = Kind::Pattern { w: w as usize, h: h as usize, repeat_x: false, repeat_y: false, smooth: c.look.smooth, clamp: true };
@@ -1134,17 +1133,37 @@ fn pattern_set_transform(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 
 // ---- Path2D ----
 
+// 残りの量に収まらなければ None
+fn parse_path(vm: &Vm, text: &str) -> Option<Path> {
+    let left = LIMIT.saturating_sub(page(vm).canvas.objects.held + OBJECT);
+    Path::parse(text, left / size_of::<f64>())
+}
+
 /// Path2D のコンストラクタの続き。this, Path2D か SVG のパス文字列か undefined
 pub fn cv_path(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let (this, from) = (arg(args, 0), arg(args, 1));
     let path = if from == Value::UNDEFINED {
+        hold(vm, OBJECT)?;
         Path::default()
     } else if let Some(path) = page(vm).canvas.objects.path(from) {
+        let bytes = path_bytes(path);
+        hold(vm, bytes)?;
         path.clone()
     } else {
-        Path::parse(&str_arg(vm, args, 1)?)
+        let text = str_arg(vm, args, 1)?;
+        let path = match parse_path(vm, &text) {
+            Some(path) => path,
+            None => {
+                vm.gc();
+                match parse_path(vm, &text) {
+                    Some(path) => path,
+                    None => return Err(vm.range_error("Out of memory")),
+                }
+            }
+        };
+        hold(vm, path_bytes(&path))?;
+        path
     };
-    hold(vm, path_bytes(&path))?;
     page(vm).canvas.objects.map.insert(this.0, Object::Path(path));
     Ok(Value::UNDEFINED)
 }

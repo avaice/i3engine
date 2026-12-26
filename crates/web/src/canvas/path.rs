@@ -228,18 +228,22 @@ impl Path {
         self.open = other.open;
     }
 
-    /// SVG のパス文字列。文法の誤りがあれば、その手前まで
-    pub fn parse(text: &str) -> Path {
+    /// SVG のパス文字列。文法の誤りがあれば、その手前まで。cmds が limit 個を超えたら None
+    pub fn parse(text: &str, limit: usize) -> Option<Path> {
         let mut path = Path::default();
         let mut scan = Scan { text: text.as_bytes(), pos: 0 };
         let (mut cur, mut start, mut ctrl) = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
         let (mut cmd, mut prev) = (0u8, 0u8);
         loop {
+            if path.cmds.len() > limit {
+                return None;
+            }
             scan.space();
             let Some(&byte) = scan.text.get(scan.pos) else { break };
             if byte.is_ascii_alphabetic() {
                 cmd = byte;
                 scan.pos += 1;
+                scan.space();
             } else {
                 scan.comma();
                 cmd = match cmd {
@@ -319,7 +323,7 @@ impl Path {
             }
             prev = kind;
         }
-        path
+        Some(path)
     }
 
     fn svg_arc(&mut self, from: (f64, f64), radius: (f64, f64), degrees: f64, large: bool, sweep: bool, to: (f64, f64)) {
@@ -423,12 +427,17 @@ mod tests {
 
     #[test]
     fn svg_paths() {
-        assert_eq!(Path::parse("M1 2L3,4z").cmds, [0.0, 1.0, 2.0, 1.0, 3.0, 4.0, 3.0]);
-        assert_eq!(Path::parse("m1-2 1.5.5").cmds, [0.0, 1.0, -2.0, 1.0, 2.5, -1.5]);
-        assert_eq!(Path::parse("M1 2 L 3 x").cmds, [0.0, 1.0, 2.0]);
-        assert_eq!(Path::parse("L1 2").cmds, [0.0; 0]);
-        assert_eq!(Path::parse("M0 0C1 1 2 2 3 3S5 5 6 6").cmds[10..14], [2.0, 4.0, 4.0, 5.0][..]);
+        let parse = |text| Path::parse(text, 1000).unwrap().cmds;
+        assert_eq!(parse("M1 2L3,4z"), [0.0, 1.0, 2.0, 1.0, 3.0, 4.0, 3.0]);
+        assert_eq!(parse("m1-2 1.5.5"), [0.0, 1.0, -2.0, 1.0, 2.5, -1.5]);
+        assert_eq!(parse(" M 1 2 L\n3 , 4 5 6 h 1 Z "), parse("M1 2L3 4 5 6h1z"));
+        assert_eq!(parse("M 0 0 A 5 5 0 0 1 10 0").len(), parse("M0 0A5 5 0 0 1 10 0").len());
+        assert_eq!(parse("M1 2 L 3 4 5 x"), [0.0, 1.0, 2.0, 1.0, 3.0, 4.0]);
+        assert_eq!(parse("M ,1 2"), [0.0; 0]);
+        assert_eq!(parse("L1 2"), [0.0; 0]);
+        assert_eq!(parse("M0 0C1 1 2 2 3 3S5 5 6 6")[10..14], [2.0, 4.0, 4.0, 5.0][..]);
         // フラグは区切らずに書ける
-        assert_eq!(Path::parse("M0 0a5 5 0 0110 0").cmds, Path::parse("M0 0a5 5 0 0 1 10 0").cmds);
+        assert_eq!(parse("M0 0a5 5 0 0110 0"), parse("M0 0a5 5 0 0 1 10 0"));
+        assert!(Path::parse("M0 0h1h1", 6).is_none());
     }
 }

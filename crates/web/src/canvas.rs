@@ -95,7 +95,8 @@ impl State {
             c.ctx = Value(0);
             // 描き方が持っているオブジェクトも回収される
             c.look = Look::default();
-            c.stack.clear();
+            c.stack = Vec::new();
+            c.path = Path::default();
         }
         self.objects.sweep(gc, self.list.iter().map(context::held).sum());
     }

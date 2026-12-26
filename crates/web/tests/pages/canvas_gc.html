@@ -44,6 +44,15 @@ const next = () => {
   held.stroke(path);
   const alpha = (x, y) => held.getImageData(x, y, 1, 1).data.join();
   console.log(held.fillStyle.mark, alpha(5, 5), alpha(20, 5), alpha(25, 5));
+  setTimeout(shift);
+};
+// drawImage の引数の変換中に前の canvas が回収されて番号がずれても、同じ canvas に描く
+const shift = () => {
+  const last = document.createElement('canvas').getContext('2d');
+  let calls = 0;
+  const width = { valueOf() { calls++; junk(); return 1; } };
+  last.drawImage({ nodeType: 1, localName: 'canvas', width, height: 1, getContext: () => only }, 0, 0, 1, 1);
+  console.log(calls > 0, last.getImageData(0, 0, 1, 1).data[3]);
 };
 setTimeout(next);
 </script>

@@ -14,3 +14,5 @@ true true number 0 TypeError
 true 5 4
 RangeError
 no error
+RangeError
+255 0
