@@ -510,3 +510,29 @@ fn advances_behind_a_long_script() {
     assert!(t.pcm.is_empty() && t.frame.is_none());
     assert_eq!(s.p.current_time(), time);
 }
+
+/// 再生中に音量などを変えると、先に出した音を捨てて、鳴っていた所から同じ長さだけ作り直す
+#[test]
+fn changes_apply_to_queued_audio() {
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/tests/media/tone.mp4")).unwrap();
+    let cfg = PlayerConfig { audio_ahead_ms: 300, ..PlayerConfig::default() };
+    let changes: [fn(&mut Player); 3] = [|p| p.set_muted(true), |p| p.set_volume(0.5).unwrap(), |p| p.set_playback_rate(1.5).unwrap()];
+    for change in changes {
+        let mut s = Sim::new(cfg.clone());
+        s.ms = std::rc::Rc::new(std::cell::RefCell::new(MediaSource::from_mp4(&bytes, Limits::default(), DEFAULT_QUOTA).unwrap()));
+        s.p.attach(s.ms.clone());
+        s.p.play();
+        assert!(s.run_until(10, 500, |s| s.p.current_time() > 0.2));
+        let (time, before) = (s.p.current_time(), s.pcm.len());
+        change(&mut s.p);
+        s.tick(100);
+        assert_eq!(s.pcm.len(), before + 1, "先に出した音を捨てる");
+        assert!(s.queued >= 48 * 290, "{}", s.queued);
+        assert!((s.p.current_time() - time - 0.1).abs() < 0.01, "{time} → {}", s.p.current_time());
+        // 終わった後や止めた後は、列にほかの要素の音があるかもしれないので、捨てない
+        assert!(s.run_until(10, 2000, |s| s.p.ended()));
+        s.p.set_muted(false);
+        change(&mut s.p);
+        assert!(!s.p.tick(s.now + 10, None).stop_audio);
+    }
+}

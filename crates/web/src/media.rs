@@ -185,34 +185,31 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
 }
 
 /// 再生を進める。画面の更新ごとに呼ぶ。`audio_queued` は音声の出力待ちの標本数（ステレオ 1 組で 1。機器がなければ None）。
-/// 音とフレームは、イベントを送る前に `put` へ渡す（イベントの処理の間に `advance` が出す音が、後になる）
+/// 全要素の音とフレームを `put` へ渡してから、イベントを送る（イベントの処理の間に `advance` が続きを出せる）
 pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>, mut put: impl FnMut(Output)) {
     vm.note_stack();
     crate::dom::housekeeping(vm);
-    let mut i = 0;
     let mut audio = audio_queued;
-    loop {
-        let p = page(vm);
-        let Some(s) = p.media.players.get_mut(i) else { break };
-        i += 1;
-        if s.source.is_none() {
-            continue;
-        }
-        let node = s.node;
-        let source = s.source;
+    let mut ticked = Vec::new();
+    for s in page(vm).media.players.iter_mut().filter(|s| s.source.is_some()) {
         // 音声の機器は、最初の再生中の要素が使う
         let a = if s.player.paused() { None } else { audio.take() };
         let t = s.player.tick(now_ms, a);
         if !t.pcm.is_empty() || t.frame.is_some() || t.stop_audio {
-            put(Output { node, pcm: t.pcm, frame: t.frame, stop_audio: t.stop_audio });
+            put(Output { node: s.node, pcm: t.pcm, frame: t.frame, stop_audio: t.stop_audio });
         }
-        if s.can_autoplay && s.player.paused() && t.events.contains(&MediaEvent::CanPlayThrough) && p.doc.attr(node, engine::names::AUTOPLAY).is_some() && may_play(vm, node) {
+        ticked.push((s.node, s.source, t.events));
+    }
+    for (node, source, events) in ticked {
+        let p = page(vm);
+        let waiting = p.media.players.iter().any(|s| s.node == node && s.can_autoplay && s.player.paused());
+        if waiting && events.contains(&MediaEvent::CanPlayThrough) && p.doc.attr(node, engine::names::AUTOPLAY).is_some() && may_play(vm, node) {
             start(vm, node);
         }
         if let Some(id) = source {
             flush_source_events(vm, id);
         }
-        for e in t.events.iter() {
+        for e in events {
             if !page(vm).doc.is_alive(node) {
                 break;
             }

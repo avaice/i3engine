@@ -451,6 +451,7 @@ impl Player {
         if r != self.rate {
             self.rate = r;
             self.wall = None;
+            self.remix();
             self.events.push(MediaEvent::RateChange);
         }
         Ok(())
@@ -462,6 +463,7 @@ impl Player {
         }
         if v != self.volume {
             self.volume = v;
+            self.remix();
             self.events.push(MediaEvent::VolumeChange);
         }
         Ok(())
@@ -470,10 +472,14 @@ impl Player {
     pub fn set_muted(&mut self, m: bool) {
         if m != self.muted {
             self.muted = m;
-            // 先に出力の列へ入れた音も、すぐに切り替える
-            self.reposition_audio = true;
+            self.remix();
             self.events.push(MediaEvent::VolumeChange);
         }
+    }
+
+    /// 先に出力の列へ入れた音も、今の音量と速さで作り直す。止まっているときは列に音がない
+    fn remix(&mut self) {
+        self.reposition_audio |= !self.paused;
     }
 
     fn set_ready(&mut self, new: ReadyState) {
@@ -575,7 +581,7 @@ impl Player {
         }
     }
 
-    fn step(&mut self, ms: &mut MediaSource, now: u64, queued: Option<usize>, out: &mut Tick) {
+    fn step(&mut self, ms: &mut MediaSource, now: u64, mut queued: Option<usize>, out: &mut Tick) {
         let notes = core::mem::take(&mut ms.notes);
         if notes.duration_changed {
             self.events.push(MediaEvent::DurationChange);
@@ -657,11 +663,19 @@ impl Player {
             {
                 v.seek(end_frame_time.unwrap_or(self.time), &t.buf);
             }
+            // 再生中に音だけを作り直すときは、いま鳴っている所から続ける
+            if !self.reposition
+                && !self.paused
+                && let Some(t) = queued.and_then(|q| self.mark_time(self.out_total.saturating_sub(q as u64)))
+            {
+                self.time = self.time.max(t);
+            }
             if let (Some(a), Some(t)) = (self.audio.as_mut(), ms.audio_track()) {
                 a.seek(self.time, &t.buf);
             }
             if !self.marks.is_empty() || self.out_total > 0 {
                 out.stop_audio = true;
+                queued = queued.map(|_| 0);
             }
             self.marks.clear();
             self.out_total = 0;
@@ -678,7 +692,7 @@ impl Player {
         }
         if self.audio.as_ref().is_some_and(|a| a.fatal) || self.video.as_ref().is_some_and(|v| v.fatal) {
             self.fail(MediaErrorCode::Decode);
-            out.stop_audio = self.out_total > 0;
+            out.stop_audio |= self.out_total > 0;
             return;
         }
         // 映像

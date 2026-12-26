@@ -162,6 +162,22 @@ fn autoplay() {
         assert_eq!(r.take(), want, "{times}");
     }
 
+    // どの要素のイベントより先に、全要素の音とフレームを渡す
+    let mut r = Run::new(Allowed, "<video id=x src=a.mp4></video><video id=y src=a.mp4></video>", "for (const v of [x, y]) { v.onseeked = () => console.log('event'); v.load(); }");
+    r.wait(6000);
+    r.take();
+    r.js("x.currentTime = y.currentTime = 0.3");
+    let mut both = false;
+    for _ in 0..10 {
+        *r.now.borrow_mut() += 10.0;
+        let (now, out) = (*r.now.borrow() as u64, r.out.clone());
+        media::tick(&mut r.vm, now, None, |_| out.borrow_mut().push("put".into()));
+        let got = r.take();
+        both |= got.contains("put put event event");
+        assert!(!got.contains("event put"), "{got}");
+    }
+    assert!(both);
+
     let query = "for (const d of [{ name: 'clipboard-write' }, { name: 'x' }, {}]) navigator.permissions.query(d).then((s) => console.log(s.name, s.state), (e) => console.log(e.name))";
     assert_eq!(Run::new(Allowed, "", query).take(), "clipboard-write granted TypeError TypeError");
     assert_eq!(Run::new(AfterActivation, "", query).take(), "clipboard-write prompt TypeError TypeError");
