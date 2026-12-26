@@ -234,6 +234,8 @@ pub(crate) struct Inc<'a> {
     pub page: Turn,
     /// 巻き戻しのための、書き換える前の記録
     pub undo: Vec<(u32, Rec)>,
+    /// 同じく、書き換える前の scrollers
+    pub scroll_undo: Vec<(u32, Option<Scroller>)>,
     pub snaps: u32,
     dirty: Vec<u8>,
     old: Option<&'a Store>,
@@ -242,7 +244,7 @@ pub(crate) struct Inc<'a> {
     pass: u32,
     /// 入れ子の上限に当たった（次からは全体を並べる）
     pub deep: bool,
-    pub scrollers: BTreeMap<u32, Scroller>,
+    scrollers: BTreeMap<u32, Scroller>,
     reused: u32,
     laid: u32,
 }
@@ -303,8 +305,26 @@ impl Inc<'_> {
         }
     }
 
-    pub fn rewind(&mut self, kids: usize, undo: usize) {
+    /// スクロールする箱の様子を書く。スクロールしない箱なら None
+    pub fn set_scroller(&mut self, node: u32, s: Option<Scroller>) {
+        let before = match s {
+            Some(s) => self.scrollers.insert(node, s),
+            None => self.scrollers.remove(&node),
+        };
+        if self.snaps > 0 && before != s {
+            self.scroll_undo.push((node, before));
+        }
+    }
+
+    pub fn rewind(&mut self, kids: usize, undo: usize, scrolls: usize) {
         self.kids.truncate(kids);
+        while self.scroll_undo.len() > scrolls {
+            let Some((node, s)) = self.scroll_undo.pop() else { break };
+            match s {
+                Some(s) => self.scrollers.insert(node, s),
+                None => self.scrollers.remove(&node),
+            };
+        }
         while self.undo.len() > undo {
             let Some((s, r)) = self.undo.pop() else { break };
             self.recs[s as usize] = r;
@@ -1627,6 +1647,7 @@ impl Layouter {
             frames,
             page: Turn::of(Axes::Down),
             undo,
+            scroll_undo: Vec::new(),
             snaps: 0,
             dirty: core::mem::take(&mut self.dirty),
             old: old.as_ref(),

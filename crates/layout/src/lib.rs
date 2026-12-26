@@ -184,6 +184,7 @@ pub(crate) struct Snap {
     sources: usize,
     links: usize,
     undo: usize,
+    scrolls: usize,
     over: [i32; 4],
 }
 
@@ -1775,15 +1776,15 @@ impl<'a> Lay<'a> {
 
     /// 並べ直すために、ここまでの出力の長さを覚える。終わったら release を呼ぶ
     pub(crate) fn snapshot(&mut self) -> Snap {
-        let undo = match self.inc.as_mut() {
+        let (undo, scrolls) = match self.inc.as_mut() {
             Some(i) => {
                 i.snaps += 1;
-                i.undo.len()
+                (i.undo.len(), i.scroll_undo.len())
             }
-            None => 0,
+            None => (0, 0),
         };
         let over = self.inc.as_ref().map_or(incr::NO_OVER, |i| i.over());
-        Snap { m: self.mark(), text: self.out.text.len(), links: self.link_nodes.len(), undo, sources: self.out.sources.len(), over }
+        Snap { m: self.mark(), text: self.out.text.len(), links: self.link_nodes.len(), undo, scrolls, sources: self.out.sources.len(), over }
     }
 
     pub(crate) fn release(&mut self, _s: Snap) {
@@ -1791,6 +1792,7 @@ impl<'a> Lay<'a> {
             i.snaps -= 1;
             if i.snaps == 0 {
                 i.undo.clear();
+                i.scroll_undo.clear();
             }
         }
     }
@@ -1818,7 +1820,7 @@ impl<'a> Lay<'a> {
         self.src_next = NONE;
         self.link_nodes.truncate(s.links);
         if let Some(i) = self.inc.as_mut() {
-            i.rewind(s.m.r as usize, s.undo);
+            i.rewind(s.m.r as usize, s.undo, s.scrolls);
             i.set_over(s.over);
         }
     }

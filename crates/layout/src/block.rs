@@ -1109,8 +1109,8 @@ impl<'a> Lay<'a> {
             }
             let view = [bx + bw[3], y0 + bw[0], bx + bwid - bw[1], y0 + bh - bw[2]].map(px_of);
             self.scroll_box(node, st, Mark { e: g.clip_at + 1, ..from }, view, (px_of(bw[3]), px_of(bw[0])), over);
-        } else if let Some(i) = self.inc.as_mut().filter(|i| !i.scrollers.is_empty()) {
-            i.scrollers.remove(&(node.index() as u32));
+        } else if let Some(i) = self.inc.as_mut() {
+            i.set_scroller(node.index() as u32, None);
         }
         let (frame, fbw) = self.frame_of(node, st, [bx, y0, bwid, bh], bw);
         if g.dmask >> 1 & 15 == 15 && self.native_frame(node, st) {

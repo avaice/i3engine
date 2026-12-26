@@ -484,6 +484,9 @@ fn run_with(seed: u64, steps: usize, extra: &str) -> (u32, u32, u64, u64) {
         fresh.layout(&d, &styles, VP, &mut Fixed);
         for n in elements(&d) {
             assert_eq!(lay.rect(n), fresh.rect(n), "seed {seed} step {step} rect {n:?}\nlog: {log:#?}");
+            if fresh.rect(n).is_some() {
+                assert_eq!(lay.scroller(n), fresh.scroller(n), "seed {seed} step {step} scroller {n:?}\nlog: {log:#?}");
+            }
         }
         for _ in 0..8 {
             let (x, y) = (points.below(420) as i32 - 10, points.below(got.height.max(300) as usize + 20) as i32 - 10);
