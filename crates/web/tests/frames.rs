@@ -665,6 +665,19 @@ fn random_after_closing() {
     assert_ne!(ids[0], ids[1]);
 }
 
+// 捨てた文書の localStorage を初めて使っても、外の文書の保存データを空のもので置き換えない
+#[test]
+fn storage_after_closing() {
+    let (_turn, log) = start();
+    let (mut outer, inner) = pair(&log);
+    outer.run("var s = document.querySelector('#f').contentWindow.sessionStorage;");
+    drop(inner);
+    outer.run("console.log(s.saved); s.lost = 1;");
+    outer.run("console.log(sessionStorage.saved, sessionStorage.lost); sessionStorage.kept = 1;");
+    Page::flush_storage(&mut outer.vm);
+    check(&log, "undefined\nload https://example.com\n0 undefined\nsave https://example.com [(\"saved\", \"0\"), (\"kept\", \"1\")]");
+}
+
 // 外の文書を捨てたあとの Opener は、別の Vm に開く
 #[test]
 fn opener_of_a_closed_document() {

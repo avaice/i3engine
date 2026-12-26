@@ -28,10 +28,14 @@ fn shadow_realm_ctor(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let proto = vm.proto_from_ctor(nt, |vm| vm.intr.shadow_realm_proto)?;
     let realm = vm.create_realm();
     vm.roots.push(proto);
-    let s = vm.root_shape(ObjKind::ShadowRealm, proto, 0);
-    let o = vm.new_object(s);
+    // 使い終えた文書の中では、o に番号を入れるまで、どこからも届かない Realm として GC に捨てられる
+    let o = vm.with_pinned(&[realm], |vm| {
+        let s = vm.root_shape(ObjKind::ShadowRealm, proto, 0);
+        let o = vm.new_object(s);
+        vm.set_fixed(o, 0, Value::smi(realm as i32));
+        o
+    });
     vm.roots.pop();
-    vm.set_fixed(o, 0, Value::smi(realm as i32));
     Ok(o)
 }
 

@@ -118,3 +118,17 @@ fn retired_with_pending_jobs() {
     vm.run_jobs();
     assert_eq!(text(&mut vm, "log.slice(40).join()"), "late 0,late 8,late 16,late 24,late 32");
 }
+
+// 使い終えた Realm の ShadowRealm も、作っている途中の GC で捨てない
+#[test]
+fn shadow_realm_of_a_retired_realm() {
+    let mut vm = new_vm();
+    let realm = open(&mut vm, "inner");
+    vm.eval_script("var Shadow = inner.ShadowRealm; delete globalThis.inner; 0", "t").unwrap();
+    vm.retire_realm(realm, Box::new(()), 0);
+    vm.gc_stress = 1;
+    for _ in 0..8 {
+        assert_eq!(text(&mut vm, "var shadow = Reflect.construct(Shadow, []); shadow.evaluate('globalThis.z = [1, 2].map((v) => v * 2).join()'); shadow.evaluate('z')"), "2,4");
+        assert_eq!(text(&mut vm, "[1].map(() => { class S extends Shadow { x = 1; } return new S(); })[0].evaluate('typeof Array + typeof z')"), "functionundefined");
+    }
+}
