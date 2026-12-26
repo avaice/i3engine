@@ -1,0 +1,10 @@
+removeAttributeNode x=1 p x=2 div x=2 div true
+x=1 null
+removeNamedItem x=1 p x=2 div x=2 div true
+x=1 null
+removeAttribute x=1 p x=2 div x=2 div true
+x=1 null
+toggleAttribute x=1 p x=2 div x=2 div true
+x=1 null
+l:href=1 null l:href=2 div
+x=3 div true

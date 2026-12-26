@@ -378,6 +378,34 @@ fn attr_owner_document(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     Ok(wrap(vm, r))
 }
 
+/// 要素の Attr の表があるか
+pub(crate) fn has_nodes(vm: &mut Vm, el: NodeId) -> bool {
+    page(vm).node_cache.contains_key(&(el.index() as u32, CACHE_ATTRS))
+}
+
+/// 要素から属性 name（名前空間と局所名は uri と local、値は value だった）が消えた。その Attr を外して、表からも消す
+pub(crate) fn removed(vm: &mut Vm, el: NodeId, name: &str, uri: Option<&str>, local: &str, value: &str) {
+    let map = attr_map(vm, el);
+    let table = vm.fixed(map, 2);
+    if !vm.heap_is_object(table) {
+        return;
+    }
+    vm.roots.push(table);
+    let key = vm.key_from_str(name);
+    vm.roots.push(key);
+    if let Ok(a) = vm.get(table, key, table)
+        && let Ok(a) = this_attr(vm, a)
+        && let (u, l) = attr_key(vm, a)
+        && (u.as_deref(), l.as_str()) == (uri, local) // 同じ名前で、名前空間の違う属性がありうる
+    {
+        if node_of(vm, vm.fixed(a, 1)) == Some(el) {
+            detach(vm, a, value);
+        }
+        let _ = vm.set(table, key, Value::UNDEFINED, table);
+    }
+    vm.roots.truncate(vm.roots.len() - 2);
+}
+
 /// 外れた Attr にする（今の値を写して持つ）
 fn detach(vm: &mut Vm, a: Value, value: &str) {
     let v = vm.new_str(value);
