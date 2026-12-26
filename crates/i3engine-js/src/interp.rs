@@ -516,10 +516,10 @@ impl Vm {
         if self.aborting {
             return Err(Value::HOLE);
         }
-        jsparse::pulse::spend(&mut self.pulse, 1);
         if self.frames.len() >= MAX_FRAMES || boundary && self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
+        jsparse::pulse::spend(&mut self.pulse, 1);
         let c = self.code_mut(code);
         c.age = 0;
         // 2 度目の呼び出しで IC の表を作る
