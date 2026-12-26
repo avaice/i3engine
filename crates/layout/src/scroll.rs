@@ -320,7 +320,7 @@ impl<'a> Lay<'a> {
             }
         }
         if let Some(i) = self.inc.as_mut() {
-            i.scrollers.insert(node.index() as u32, s);
+            i.set_scroller(node.index() as u32, Some(s));
         }
     }
 }
