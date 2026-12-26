@@ -16,6 +16,8 @@ pub(crate) struct State {
     to: Option<(String, f64)>,
     /// 移る時刻。load イベントが終わるまでは決まらない
     due: Option<f64>,
+    /// ほかの文書へ移ろうとしている。その間は移らない
+    away: bool,
 }
 
 fn skip(s: &str) -> &str {
@@ -50,15 +52,14 @@ fn parse(input: &str) -> Option<(f64, Option<&str>)> {
     Some((time, Some(url)))
 }
 
-/// input のとおりに移ることにする。前に決まっていれば何もしない。own は文書の URL、based なら行き先に <base> が効く
-fn declare(vm: &mut Vm, input: &str, own: Option<&Url>, based: bool) {
+/// input のとおりに移ることにする。前に決まっていれば何もしない。own は文書の URL、base は行き先の基準
+fn declare(vm: &mut Vm, input: &str, own: Option<&Url>, base: Option<&Url>) {
     if page(vm).refresh.set {
         return;
     }
     let Some((seconds, to)) = parse(input) else { return };
     let url = match to {
-        Some(to) if based => crate::reflect::with_base(vm, |base| Url::parse(to, base)),
-        Some(to) => Url::parse(to, own),
+        Some(to) => Url::parse(to, base),
         None => own.cloned(),
     };
     let Some(url) = url.filter(|url| url.scheme != "javascript") else { return };
@@ -81,14 +82,22 @@ pub(crate) fn loaded(vm: &mut Vm) {
     }
 }
 
-/// ほかの文書への移動が始まった。待っているものはやめる。読み終わる前なら、文書の読み込みもそこで終わるので、後の meta も効かない
+/// ほかの文書への移動が始まった。文書が替わらずに終わる（ダウンロードなど）まで、待っているものを止めておく
 pub(crate) fn leave(vm: &mut Vm) {
-    let set = page(vm).refresh.set || !crate::events::loaded(vm);
-    page(vm).refresh = State { set, ..State::default() };
+    page(vm).refresh.away = true;
+}
+
+/// url へ移ると、文書が替わるか（mailto: などでは替わらない）
+pub(crate) fn leaves(url: &Url) -> bool {
+    matches!(&*url.scheme, "http" | "https" | "file" | "about" | "blob" | "data")
 }
 
 fn own(vm: &Vm) -> Option<Url> {
     Url::parse(&page(vm).url, None)
+}
+
+fn base(vm: &Vm) -> Option<Url> {
+    crate::reflect::with_base(vm, |base| base.cloned())
 }
 
 fn content(doc: &engine::Document, n: NodeId) -> Option<String> {
@@ -105,9 +114,12 @@ pub(crate) fn start(vm: &mut Vm) {
         based |= doc.is_html(n, names::BASE) && doc.attr(n, names::HREF).is_some();
         list.extend(content(doc, n).map(|content| (content, based)));
     }
-    let own = if list.is_empty() { None } else { own(vm) }; // 長いことがあるので、1 回だけ読む
+    if list.is_empty() {
+        return;
+    }
+    let (own, base) = (own(vm), base(vm)); // 長いことがあるので、1 回だけ読む
     for (content, based) in list {
-        declare(vm, &content, own.as_ref(), based);
+        declare(vm, &content, own.as_ref(), if based { base.as_ref() } else { own.as_ref() });
     }
 }
 
@@ -122,20 +134,21 @@ pub(crate) fn inserted(vm: &mut Vm, nodes: &[NodeId]) {
     if list.is_empty() || !core::iter::successors(nodes.first().copied(), |&n| doc.parent(n)).any(|n| n == doc.root()) {
         return;
     }
-    let own = own(vm);
+    let (own, base) = (own(vm), base(vm));
     for content in list {
-        declare(vm, &content, own.as_ref(), true);
+        declare(vm, &content, own.as_ref(), base.as_ref());
     }
 }
 
 pub(crate) fn deadline(vm: &Vm) -> f64 {
-    page(vm).refresh.due.unwrap_or(f64::INFINITY)
+    let refresh = &page(vm).refresh;
+    refresh.due.filter(|_| !refresh.away).unwrap_or(f64::INFINITY)
 }
 
 /// 時刻が来ていれば移る。今の履歴の項目は置き換える
 pub(crate) fn run(vm: &mut Vm) {
     let p = page(vm);
-    if !p.refresh.due.is_some_and(|due| due <= p.embedder.now()) {
+    if p.refresh.away || !p.refresh.due.is_some_and(|due| due <= p.embedder.now()) {
         return;
     }
     p.refresh.due = None;
@@ -150,12 +163,23 @@ impl crate::Page {
     /// 応答の Refresh ヘッダーの値（set_url と set_security の後、読み込み前に呼ぶ）
     pub fn set_refresh(vm: &mut Vm, header: &str) {
         let own = own(vm);
-        declare(vm, header, own.as_ref(), false);
+        declare(vm, header, own.as_ref(), own.as_ref());
     }
 
-    /// 利用者がほかの文書へ移り始めたか、読み込みを中止した。待っている refresh をやめる
-    pub fn cancel_refresh(vm: &mut Vm) {
+    /// 利用者がほかの文書へ移り始めた。待っている refresh を止めておく（ページが頼んだ移動では、頼んだときに止まる）
+    pub fn hold_refresh(vm: &mut Vm) {
         leave(vm);
+    }
+
+    /// 頼まれた移動が、文書を替えずに終わった（ダウンロードなど）。止めていた refresh を続ける。時刻が過ぎていれば、すぐに移る
+    pub fn resume_refresh(vm: &mut Vm) {
+        page(vm).refresh.away = false;
+    }
+
+    /// 利用者が読み込みを中止した。待っている refresh をやめる。読み終わる前なら、後の meta も効かない
+    pub fn cancel_refresh(vm: &mut Vm) {
+        let set = page(vm).refresh.set || !crate::events::loaded(vm);
+        page(vm).refresh = State { set, ..State::default() };
     }
 }
 

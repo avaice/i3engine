@@ -1020,9 +1020,12 @@ fn send(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) {
     }
     let here = to == crate::host::Destination::Here || to == crate::host::Destination::Outer && !p.frames.inner();
     let replace = here && !events::loaded(vm); // 文書を読み終わる前
-    if here {
+    let action = submitter.and_then(|s| p.doc.attr(s, names::FORMACTION)).or_else(|| p.doc.attr(form, names::ACTION)).unwrap_or("");
+    // 送り先がなければ文書の URL なので、移る
+    if here && (action.is_empty() || crate::reflect::with_base(vm, |base| crate::url::Url::parse(action, base)).is_some_and(|url| crate::refresh::leaves(&url))) {
         crate::refresh::leave(vm);
     }
+    let p = page(vm);
     p.embedder.submit_form(&p.doc, form, submitter, replace);
 }
 
