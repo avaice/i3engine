@@ -58,6 +58,11 @@ pub struct State {
 }
 
 impl State {
+    /// 画素のバイト数
+    pub(crate) fn memory(&self) -> usize {
+        self.list.iter().map(|c| c.pixels.capacity() * 4).sum()
+    }
+
     /// 要素と文脈は、片方が生きていれば両方生かす
     pub(crate) fn trace(&self, gc: &Gc, wrappers: &[Value], out: &mut Vec<Value>) {
         for c in self.list.iter().filter(|c| c.ctx.0 != 0) {

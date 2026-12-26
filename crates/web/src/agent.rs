@@ -37,18 +37,31 @@ impl Agent {
     }
 }
 
-/// 1 つの文書と、それを動かす Vm
-pub struct Window {
-    page: ManuallyDrop<Box<Page>>,
+/// 文書を動かす所
+struct Place {
     agent: Rc<Agent>,
     realm: u32,
 }
 
-/// 文書の中の iframe。中の文書を開くときに渡す
+impl Place {
+    #[allow(clippy::mut_from_ref)]
+    fn enter(&self) -> &mut Vm {
+        self.agent.enter(self.realm)
+    }
+}
+
+/// 1 つの文書と、それを動かす Vm。
+/// 同じ Vm で動く Window（shares_vm）から借りた Vm は、同時に 1 つしか使えない。ほかの Window に触れると、
+/// 前に借りた Vm も、あとから触れた文書に切り替わる。Embedder の中からは、どの Window の Vm にも触れない
+pub struct Window {
+    page: ManuallyDrop<Box<Page>>,
+    place: Rc<Place>,
+}
+
+/// 文書の中の iframe。中の文書を開くときに渡す。文書を捨てたあとは、外の文書がないものとして開く
 #[derive(Clone)]
 pub struct Opener {
-    agent: Weak<Agent>,
-    realm: u32,
+    place: Weak<Place>,
     el: NodeId,
 }
 
@@ -60,41 +73,42 @@ impl Window {
         Page::set_security(&mut vm, context);
         let realm = vm.current_realm();
         let agent = Rc::new(Agent { vm: UnsafeCell::new(vm) });
-        Window { page: ManuallyDrop::new(page), agent, realm }
+        Window { page: ManuallyDrop::new(page), place: Rc::new(Place { agent, realm }) }
     }
 
     /// iframe の中の文書を開く。出どころが外の文書と同じなら同じ Vm の中に、違えば new_vm の Vm に作る。
     /// Vm を用意できなければ doc を返す
     pub fn open_inside(opener: &Opener, new_vm: impl FnOnce() -> Option<Box<Vm>>, doc: Document, embedder: Box<dyn Embedder>, url: &str, context: Context) -> Result<Window, Document> {
-        let outer = opener.agent.upgrade();
-        if let Some(agent) = &outer {
-            let vm = agent.enter(opener.realm);
+        let outer = opener.place.upgrade();
+        if let Some(outer) = &outer {
+            let vm = outer.enter();
             if frames::shares_agent(vm, url, &context)
                 && let Some(realm) = vm.create_page_realm()
             {
                 let proxy = frames::window_proxy(vm, opener.el);
-                let vm = agent.enter(realm);
+                let place = Place { agent: outer.agent.clone(), realm };
+                let vm = place.enter();
                 if let Some(proxy) = proxy {
                     vm.attach_window_proxy(proxy);
                 }
                 let page = Page::new(vm, doc, embedder);
                 Page::set_url(vm, url);
                 Page::set_security(vm, context);
-                frames::connect(vm, opener.realm, opener.el);
-                return Ok(Window { page: ManuallyDrop::new(page), agent: agent.clone(), realm });
+                frames::connect(vm, outer.realm, opener.el);
+                return Ok(Window { page: ManuallyDrop::new(page), place: Rc::new(place) });
             }
         }
         let Some(vm) = new_vm() else { return Err(doc) };
         let mut window = Window::open(vm, doc, embedder, url, context);
-        if let Some(agent) = &outer {
-            window.page.storage.shelf = crate::page(agent.enter(opener.realm)).storage.shelf.clone();
+        if let Some(outer) = &outer {
+            window.page.storage.shelf = crate::page(outer.enter()).storage.shelf.clone();
         }
         Ok(window)
     }
 
     /// 文書の中の iframe el
     pub fn opener(&self, el: NodeId) -> Opener {
-        Opener { agent: Rc::downgrade(&self.agent), realm: self.realm, el }
+        Opener { place: Rc::downgrade(&self.place), el }
     }
 
     /// Page のある場所。Window を捨てるまで変わらない
@@ -108,20 +122,20 @@ impl Window {
 
     /// other と同じ Vm で動いているか
     pub fn shares_vm(&self, other: &Window) -> bool {
-        Rc::ptr_eq(&self.agent, &other.agent)
+        Rc::ptr_eq(&self.place.agent, &other.place.agent)
     }
 }
 
 impl Deref for Window {
     type Target = Vm;
     fn deref(&self) -> &Vm {
-        self.agent.enter(self.realm)
+        self.place.enter()
     }
 }
 
 impl DerefMut for Window {
     fn deref_mut(&mut self) -> &mut Vm {
-        self.agent.enter(self.realm)
+        self.place.enter()
     }
 }
 
@@ -129,14 +143,16 @@ impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: ここでだけ取り出す
         let mut page = unsafe { ManuallyDrop::take(&mut self.page) };
-        let before = self.agent.vm().current_realm();
-        let vm = self.agent.enter(self.realm);
+        let realm = self.place.realm;
+        let before = self.place.agent.vm().current_realm();
+        let vm = self.place.enter();
         frames::disconnect(vm);
         vm.detach_window_proxy();
         page.close();
-        vm.retire_realm(self.realm, page);
+        let size = page.doc.memory() + page.canvas.memory();
+        vm.retire_realm(realm, page, size);
         // 今の Realm のままだと、GC が捨てられない
-        vm.switch_realm(if before == self.realm { 0 } else { before });
+        vm.switch_realm(if before == realm { 0 } else { before });
     }
 }
 
@@ -153,6 +169,8 @@ impl Embedder for Closed {
 impl Page {
     /// 外とのつながりを切る。DOM は、中のものを持っているスクリプトのために残す
     fn close(&mut self) {
+        // Closed は乱数を出せないので、crypto の種を先に作っておく
+        crate::encoding::random_seed(self);
         self.embedder = Box::new(Closed);
         self.timers = Vec::new();
         self.frame_callbacks = Vec::new();

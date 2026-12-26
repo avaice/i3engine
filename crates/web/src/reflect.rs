@@ -1,14 +1,14 @@
 //! 属性を映すプロパティ（表で定義する）と、要素ごとの手書きのプロパティ・メソッド
 //! （URL の分解、innerText、focus / blur / click、document.activeElement など）
 //!
-//! 表（REFLECT）の 1 行が getter と setter の 1 組になる。番号は closure の data に入れる。
+//! 表（REFLECT）の 1 行が getter と setter の 1 組になる。番号は host_closure の data に入れる。
 //! フォームの部品の値は form.rs。
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{Atom, Namespace, NodeId, NodeKind, names};
-use i3engine_js::builtins::{accessor, arg, closure, data, method};
+use i3engine_js::builtins::{accessor, arg, host_closure, data, method};
 use i3engine_js::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE};
 use i3engine_js::vm::NativeFn;
 use i3engine_js::{R, Value, Vm};
@@ -477,10 +477,10 @@ fn def_reflect(vm: &mut Vm, o: Value, name: &'static str, idx: usize) {
 pub(crate) fn def_data_accessor(vm: &mut Vm, o: Value, name: &'static str, get: NativeFn, set: Option<NativeFn>, d: Value) {
     let key = vm.intern_str(name);
     vm.roots.push(key);
-    let g = closure(vm, name, 0, get, d);
+    let g = host_closure(vm, name, 0, get, d);
     vm.roots.push(g);
     let s = match set {
-        Some(f) => closure(vm, name, 1, f, d),
+        Some(f) => host_closure(vm, name, 1, f, d),
         None => Value::UNDEFINED,
     };
     vm.roots.push(s);

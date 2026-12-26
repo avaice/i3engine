@@ -1,9 +1,10 @@
 //! Promise と await
 //!
 //! Promise の固定フィールド: [状態][結果][反応の配列]。状態 0 待ち、1 成功、2 失敗。
-//! 反応は Array `[cap_promise, cap_resolve, cap_reject, on_fulfilled, on_rejected, genr]`。
+//! 反応は Array `[cap_promise, cap_resolve, cap_reject, on_fulfilled, on_rejected, genr, ctor]`。
 //! cap_resolve が undefined なら cap_promise は素の Promise で、直接決める。
 //! genr が 0 でなければ await の続き（そのジェネレータを再開する）。
+//! ctor は then を呼んだ Realm の Promise（反応を動かす Realm を決める）。
 
 use super::{arg, closure, ctor, data, method};
 use crate::interp::{self, Job};
@@ -254,12 +255,12 @@ pub fn cap_reject(vm: &mut Vm, cap: Cap, v: Value) -> R<()> {
 // ---- then ----
 
 fn add_reaction(vm: &mut Vm, p: Value, cap: Option<Cap>, on_ful: Value, on_rej: Value, genr: Value) {
-    let r = vm.alloc_array(6);
+    let r = vm.alloc_array(7);
     let (cp, cr, cj) = match cap {
         Some(c) => (c.promise, c.resolve, c.reject),
         None => (Value(0), Value::UNDEFINED, Value::UNDEFINED),
     };
-    for (i, v) in [cp, cr, cj, on_ful, on_rej, genr].into_iter().enumerate() {
+    for (i, v) in [cp, cr, cj, on_ful, on_rej, genr, vm.intr.promise_ctor].into_iter().enumerate() {
         vm.array_set(r, i as u32, v);
     }
     let state = vm.fixed(p, 0).as_smi();

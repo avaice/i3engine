@@ -48,13 +48,14 @@ impl Vm {
     }
 
     /// 組み込み関数を呼ぶ前に、その Realm へ移る（natives の番号を返す）。
-    /// this が別の Realm の Host オブジェクトなら、中身を持つそちらへ移る
+    /// 埋め込む側の関数で、this が別の Realm の Host オブジェクトなら、中身を持つそちらへ移る
     #[inline]
     pub(crate) fn native_enter(&mut self, f: Value, this: Value) -> usize {
         self.spend(16);
         let v = self.fixed(f, 0).as_smi() as u32;
         if self.multi_realm {
-            let realm = self.host_realm(this).unwrap_or(v >> NATIVE_INDEX_BITS);
+            let host = self.natives[(v & INDEX_MASK) as usize].host;
+            let realm = if host { self.host_realm(this) } else { None }.unwrap_or(v >> NATIVE_INDEX_BITS);
             self.switch_realm(realm);
         }
         (v & INDEX_MASK) as usize
@@ -166,12 +167,16 @@ impl Vm {
 
     fn fill_realm(&mut self, id: u32) {
         let gc = core::mem::replace(&mut self.gc_enabled, false);
+        self.building = true;
         self.with_realm(id, crate::builtins::init_realm);
+        self.building = false;
         self.gc_enabled = gc;
     }
 
-    /// 外が Realm を使い終えた。中のものがどこからも届かなくなったら、GC が kept と一緒に捨てる
-    pub fn retire_realm(&mut self, realm: u32, kept: Box<dyn Any>) {
+    /// 外が Realm を使い終えた。中のものがどこからも届かなくなったら、GC が kept と一緒に捨てる。
+    /// size は kept のおおよそのバイト数で、その分だけ次の GC を早める
+    pub fn retire_realm(&mut self, realm: u32, kept: Box<dyn Any>, size: usize) {
+        self.heap.next_gc = self.heap.next_gc.saturating_sub(size);
         self.realm_info[realm as usize].kept = Some(kept);
         for info in self.realm_info.iter_mut().filter(|info| info.owner == realm && info.state == RealmState::Live) {
             info.state = RealmState::Retired;

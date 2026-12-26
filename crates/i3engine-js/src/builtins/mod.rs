@@ -57,7 +57,7 @@ pub fn arg(args: &[Value], i: usize) -> Value {
 
 // ---- 関数を作る ----
 
-fn native_index(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn) -> u32 {
+fn native_index(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, host: bool) -> u32 {
     let key = (f as usize, name.as_ptr() as usize, length as usize);
     if let Some(&i) = vm.native_ids.get(&key)
         && vm.natives[i as usize].name == name
@@ -65,14 +65,19 @@ fn native_index(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn) -> u3
         return i;
     }
     let i = vm.natives.len() as u32;
-    vm.natives.push(Native { f, name, length });
+    vm.natives.push(Native { f, name, length, host });
     vm.native_ids.insert(key, i);
     i
 }
 
 /// 組み込みの関数オブジェクト
 pub fn native(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn) -> Value {
-    let i = native_index(vm, name, length, f);
+    let host = !vm.building;
+    native_with(vm, name, length, f, host)
+}
+
+fn native_with(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, host: bool) -> Value {
+    let i = native_index(vm, name, length, f, host);
     let s = vm.intr.native_shape;
     let o = vm.new_object(s);
     let v = vm.native_value(i);
@@ -86,7 +91,7 @@ fn html_dda_call(_: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
 
 /// [[IsHTMLDDA]] を持つ関数オブジェクト（document.all 用。呼ぶと null）
 pub fn new_html_dda(vm: &mut Vm) -> Value {
-    let i = native_index(vm, "", 0, html_dda_call);
+    let i = native_index(vm, "", 0, html_dda_call, true);
     let s = vm.intr.html_dda_shape;
     let o = vm.new_object(s);
     let v = vm.native_value(i);
@@ -95,9 +100,18 @@ pub fn new_html_dda(vm: &mut Vm) -> Value {
 }
 
 /// data を持つ組み込みの関数（クロージャ）
-pub fn closure(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, data: Value) -> Value {
+pub(crate) fn closure(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, data: Value) -> Value {
+    closure_with(vm, name, length, f, data, false)
+}
+
+/// data を持つ、埋め込む側の関数
+pub fn host_closure(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, data: Value) -> Value {
+    closure_with(vm, name, length, f, data, true)
+}
+
+fn closure_with(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, data: Value, host: bool) -> Value {
     vm.roots.push(data);
-    let o = native(vm, name, length, f);
+    let o = native_with(vm, name, length, f, host);
     vm.roots.pop();
     vm.set_fixed(o, 1, data);
     o
@@ -137,7 +151,8 @@ pub fn ctor_native(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn, pr
 
 /// 大域に置かず、prototype も結ばないコンストラクタ
 pub fn ctor_local(vm: &mut Vm, name: &'static str, length: u32, f: NativeFn) -> Value {
-    let i = native_index(vm, name, length, f);
+    let host = !vm.building;
+    let i = native_index(vm, name, length, f, host);
     let s = vm.intr.ctor_native_shape;
     let c = vm.new_object(s);
     let v = vm.native_value(i);
@@ -264,7 +279,7 @@ pub fn init_realm(vm: &mut Vm) {
     vm.mark_prototype(object_proto);
     let fp_shape = function_shape(vm, ObjKind::Native, object_proto, shape::CALLABLE, None);
     let function_proto = vm.new_object(fp_shape);
-    let noop = native_index(vm, "", 0, function::noop);
+    let noop = native_index(vm, "", 0, function::noop, false);
     let v = vm.native_value(noop);
     vm.set_fixed(function_proto, 0, v);
     vm.intr.function_proto = function_proto;

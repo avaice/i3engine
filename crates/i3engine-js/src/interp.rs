@@ -3815,34 +3815,54 @@ impl Vm {
         self.aborting &= self.entered > 0 || self.stopped();
         while !self.aborting && let Some(job) = self.jobs.pop_front() {
             self.entered += 1;
-            match job {
-                Job::Reaction { reaction, arg, rejected } => {
-                    self.roots.extend_from_slice(&[reaction, arg]);
-                    crate::builtins::promise::run_reaction(self, reaction, arg, rejected);
-                    let n = self.roots.len();
-                    self.roots.truncate(n - 2);
-                }
-                Job::Call { f, this, args, argc } => {
-                    self.roots.extend_from_slice(&[f, this, args[0], args[1]]);
-                    let r = self.call(f, this, &args[..argc as usize]);
-                    let n = self.roots.len();
-                    self.roots.truncate(n - 4);
-                    if let Err(e) = r
-                        && !Self::is_abort(e)
-                    {
-                        // thenable の then が投げたら、その Promise を拒否する（reject が渡されている Job）
-                        if args[1] == Value::UNDEFINED || self.call(args[1], Value::UNDEFINED, &[e]).is_err() {
-                            self.report_uncaught(e);
-                        }
-                    }
-                }
+            let base = self.roots.len();
+            self.roots.extend_from_slice(&job.roots());
+            if self.multi_realm {
+                let realm = self.job_realm(&job);
+                self.with_realm(realm, |vm| vm.run_job(job));
+            } else {
+                self.run_job(job);
             }
+            self.roots.truncate(base);
             self.entered -= 1;
             if self.imports.iter().any(|i| !i.taken) {
                 let mut realms: Vec<u32> = self.imports.iter().filter(|i| !i.taken).map(|i| i.realm).collect();
                 realms.dedup();
                 for realm in realms {
                     self.with_realm(realm, |vm| vm.with_host(|vm, h| h.imports_pending(vm)));
+                }
+            }
+        }
+    }
+
+    /// ジョブを動かす Realm（reject と例外を知らせる先）。async 関数の続きと Call は関数の、反応は then を呼んだ所の Realm
+    fn job_realm(&mut self, job: &Job) -> u32 {
+        let f = match *job {
+            Job::Call { f, .. } => f,
+            Job::Reaction { reaction, .. } => {
+                let genr = self.array_get(reaction, 5);
+                if genr.0 != 0 {
+                    let code = self.array_get(self.fixed(genr, 1), 0);
+                    return self.code_realm(code);
+                }
+                self.array_get(reaction, 6)
+            }
+        };
+        self.function_realm(f).unwrap_or(self.realm)
+    }
+
+    /// job の中のものは、呼ぶ側が roots に積む
+    fn run_job(&mut self, job: Job) {
+        match job {
+            Job::Reaction { reaction, arg, rejected } => crate::builtins::promise::run_reaction(self, reaction, arg, rejected),
+            Job::Call { f, this, args, argc } => {
+                if let Err(e) = self.call(f, this, &args[..argc as usize])
+                    && !Self::is_abort(e)
+                {
+                    // thenable の then が投げたら、その Promise を拒否する（reject が渡されている Job）
+                    if args[1] == Value::UNDEFINED || self.call(args[1], Value::UNDEFINED, &[e]).is_err() {
+                        self.report_uncaught(e);
+                    }
                 }
             }
         }

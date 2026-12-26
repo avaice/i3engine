@@ -157,6 +157,8 @@ pub struct Native {
     pub f: NativeFn,
     pub name: &'static str,
     pub length: u32,
+    /// 埋め込む側の関数。this の Host オブジェクトの Realm で動かす
+    pub(crate) host: bool,
 }
 
 pub struct Vm {
@@ -205,6 +207,8 @@ pub struct Vm {
     pub jobs: alloc::collections::VecDeque<crate::interp::Job>,
     pub stack_base: usize,
     pub gc_enabled: bool,
+    /// 仕様の組み込みオブジェクトを作っている途中
+    pub(crate) building: bool,
     pub symbol_counter: u32,
     pub host: Option<Box<dyn crate::Host>>,
     /// 埋め込む側（ブラウザ）が自由に使うポインタ。ネイティブ関数から自分の状態にたどり着くため
@@ -327,6 +331,7 @@ impl Vm {
             jobs: Default::default(),
             stack_base: 0,
             gc_enabled: false,
+            building: true,
             symbol_counter: 0,
             host: None,
             user: core::ptr::null_mut(),
@@ -372,6 +377,7 @@ impl Vm {
         });
         vm.note_stack();
         crate::builtins::init(&mut vm);
+        vm.building = false;
         vm.gc_enabled = true;
         Some(vm)
     }

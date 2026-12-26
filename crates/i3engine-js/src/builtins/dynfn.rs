@@ -21,7 +21,7 @@ fn async_generator_function(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Valu
 
 /// グローバルに置かないコンストラクタ
 fn make(vm: &mut Vm, name: &'static str, f: NativeFn, proto: Value) {
-    let i = native_index(vm, name, 1, f);
+    let i = native_index(vm, name, 1, f, false);
     let s = vm.intr.ctor_native_shape;
     let c = vm.new_object(s);
     let v = vm.native_value(i);

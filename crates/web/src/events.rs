@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{NodeId, NodeKind, names};
-use i3engine_js::builtins::{self, arg, closure, data};
+use i3engine_js::builtins::{self, arg, host_closure, data};
 use i3engine_js::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, ObjKind, WRITABLE};
 use i3engine_js::vm::NativeFn;
 use i3engine_js::{R, Value, Vm};
@@ -347,7 +347,7 @@ pub(crate) fn init(vm: &mut Vm) {
 
 fn def_getter(vm: &mut Vm, o: Value, name: &'static str, f: NativeFn, d: Value) {
     let key = vm.intern_str(name);
-    let g = closure(vm, name, 0, f, d);
+    let g = host_closure(vm, name, 0, f, d);
     vm.roots.push(g);
     let a = vm.new_accessor(g, Value::UNDEFINED);
     vm.roots.pop();
@@ -441,7 +441,7 @@ fn init_events(vm: &mut Vm) {
     builtins::method(vm, cp, "initCustomEvent", 1, ev_init_custom_event);
     for (k, &(iface, name, _)) in INIT_METHODS.iter().enumerate() {
         let p = page(vm).events.ifaces[by_name(iface)].proto;
-        let f = closure(vm, name, 1, ev_init_typed, Value::smi(k as i32));
+        let f = host_closure(vm, name, 1, ev_init_typed, Value::smi(k as i32));
         vm.roots.push(f);
         vm.put_str(p, name, f, CONFIGURABLE | WRITABLE | ENUMERABLE);
         vm.roots.pop();
@@ -482,9 +482,9 @@ fn init_handlers(vm: &mut Vm) {
             let ty = vm.intern_str(name);
             let gname: &'static str = alloc::boxed::Box::leak(format!("get on{}", name).into_boxed_str());
             let sname: &'static str = alloc::boxed::Box::leak(format!("set on{}", name).into_boxed_str());
-            let g = closure(vm, gname, 0, handler_get, ty);
+            let g = host_closure(vm, gname, 0, handler_get, ty);
             vm.roots.push(g);
-            let s = closure(vm, sname, 1, handler_set, ty);
+            let s = host_closure(vm, sname, 1, handler_set, ty);
             vm.roots.push(s);
             let a = vm.new_accessor(g, s);
             vm.roots.truncate(vm.roots.len() - 2);
@@ -829,7 +829,9 @@ fn mouse_point(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
     let (x, y) = (st_get(vm, st, cx), st_get(vm, st, cy));
     let (x, y) = (vm.to_number(x)?, vm.to_number(y)?);
     let target = st_get(vm, st, S_TARGET);
-    let inside = crate::binding::node_of(vm, target).filter(|_| which >= 2).and_then(|n| crate::geometry::point_in(vm, n, x, y));
+    let inside = vm.host_realm(target).filter(|_| which >= 2).and_then(|realm| {
+        vm.with_realm(realm, |vm| crate::binding::node_of(vm, target).and_then(|n| crate::geometry::point_in(vm, n, x, y)))
+    });
     let (x, y) = inside.unwrap_or_else(|| crate::geometry::page_point(vm, x, y));
     Ok(vm.number(if which % 2 == 0 { x } else { y }))
 }
@@ -942,18 +944,22 @@ fn ev_composed_path(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
         return Ok(out);
     }
     vm.roots.push(out);
-    // 今の currentTarget から見えない（閉じた shadow の中の）ものは除く
-    let cur = node_of(vm, st_get(vm, st, S_CURRENT));
-    for i in 0..vm.array_len(path) {
-        let t = path_at(vm, path, i);
-        if let Target::Node(n) = t {
-            if crate::shadow::closed_hidden(page(vm), n, cur) {
-                continue;
+    let n = path_len(vm, path);
+    let realm = vm.array_get(path, n).as_smi() as u32;
+    vm.with_realm(realm, |vm| {
+        // 今の currentTarget から見えない（閉じた shadow の中の）ものは除く
+        let cur = node_of(vm, st_get(vm, st, S_CURRENT));
+        for i in 0..n {
+            let t = path_at(vm, path, i);
+            if let Target::Node(n) = t {
+                if crate::shadow::closed_hidden(page(vm), n, cur) {
+                    continue;
+                }
             }
+            let v = target_value(vm, t);
+            vm.array_push(out, v);
         }
-        let v = target_value(vm, t);
-        vm.array_push(out, v);
-    }
+    });
     vm.roots.pop();
     Ok(out)
 }
@@ -1359,7 +1365,7 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
             let d = vm.alloc_array(2);
             vm.array_set(d, 0, t);
             vm.array_set(d, 1, e);
-            let f = closure(vm, "abort", 0, abort_remove, d);
+            let f = host_closure(vm, "abort", 0, abort_remove, d);
             vm.roots.push(f);
             let o = vm.new_plain();
             vm.roots.push(o);
@@ -1497,6 +1503,11 @@ fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 
 // ---- ディスパッチ ----
 
+/// 経路の長さ。生配列の最後には、ノードの番号が指す文書の Realm を入れる
+fn path_len(vm: &Vm, path: Value) -> u32 {
+    vm.array_len(path) - 1
+}
+
 /// 経路の i 番目（状態に積んだ生配列から）
 fn path_at(vm: &Vm, path: Value, i: u32) -> Target {
     let v = vm.array_get(path, i);
@@ -1509,7 +1520,7 @@ fn path_at(vm: &Vm, path: Value, i: u32) -> Target {
 }
 
 fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Value {
-    match target {
+    let a = match target {
         Target::Node(n) => {
             let mut nodes: Vec<NodeId> = Vec::new();
             let mut cur = Some(n);
@@ -1536,7 +1547,7 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
                 }
             }
             let window = last_doc && !is_load;
-            let a = vm.alloc_array(nodes.len() + window as usize);
+            let a = vm.alloc_array(nodes.len() + window as usize + 1);
             for (i, n) in nodes.iter().enumerate() {
                 vm.array_set(a, i as u32, Value::smi(n.index() as i32));
             }
@@ -1546,7 +1557,7 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
             a
         }
         Target::Window => {
-            let a = vm.alloc_array(1);
+            let a = vm.alloc_array(2);
             vm.array_set(a, 0, Value::smi(-1));
             a
         }
@@ -1562,13 +1573,16 @@ fn build_path(vm: &mut Vm, target: Target, is_load: bool, composed: bool) -> Val
                     _ => break,
                 }
             }
-            let a = vm.alloc_array(chain.len());
+            let a = vm.alloc_array(chain.len() + 1);
             for (i, c) in chain.iter().enumerate() {
                 vm.array_set(a, i as u32, *c);
             }
             a
         }
-    }
+    };
+    let (last, realm) = (path_len(vm, a), vm.current_realm());
+    vm.array_set(a, last, Value::smi(realm as i32));
+    a
 }
 
 /// N.setCheckpointHook(f): マイクロタスクを回し終えたあとに（仕掛けたときだけ）呼ぶ関数
@@ -1643,7 +1657,7 @@ pub fn dispatch(vm: &mut Vm, ev: Value, target: Target, host: bool, legacy_targe
         retarget: if shadowed { if let Target::Node(n) = target { Some(n) } else { None } } else { None },
     };
     page(vm).events.depth += 1;
-    let n = vm.array_len(path);
+    let n = path_len(vm, path);
     // click の activation behavior を持つ一番内側の要素（対象か、泡立つなら祖先）
     let mut act: Option<NodeId> = None;
     if ctx.tyname == "click" && is_a(((f >> IFACE_SHIFT) & 0xff) as usize, MOUSE) {

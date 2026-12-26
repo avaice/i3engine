@@ -28,6 +28,10 @@ impl web::Embedder for Host {
     fn frame_post(&mut self, to: u32, packet: frames::Packet) {
         self.1.borrow_mut().push((to, packet));
     }
+    fn random(&mut self) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
     fn session_load(&mut self, origin: &str) -> Vec<(String, String)> {
         self.0.borrow_mut().push(format!("load {origin}"));
         vec![("saved".into(), "0".into())]
@@ -554,5 +558,104 @@ fn collected_while_running() {
     outer.run("fill()");
     outer.vm.gc();
     outer.vm.gc();
+    assert_eq!(outer.vm.realm_count(), 1);
+}
+
+// 経路のノードの番号は、送った先の文書のものとして読む
+#[test]
+fn paths_of_events_from_the_parent() {
+    let (_turn, log) = start();
+    let (mut outer, inner) = pair(&log);
+    outer.run(r##"
+        const f = document.querySelector("#f"), d = f.contentDocument, a = d.querySelector("#a");
+        for (let i = 0; i < 1000; i++) d.body.append(d.createElement("b"));
+        const last = d.body.lastChild, ids = (path) => path.map((n) => n === f.contentWindow ? "window" : n === window ? "outer" : n.nodeName).join();
+        last.addEventListener("ping", (e) => console.log(ids(e.composedPath()), e.composedPath()[0] === last, e.composedPath() instanceof Array));
+        last.dispatchEvent(new Event("ping", { bubbles: true }));
+        f.contentWindow.addEventListener("ping", (e) => console.log(ids(e.composedPath())));
+        f.contentWindow.dispatchEvent(new Event("ping"));
+        // 途中で外の文書へも送る
+        a.addEventListener("click", (e) => { console.log(e.offsetX, e.offsetY, e.pageX); document.body.dispatchEvent(new f.contentWindow.Event("ping")); console.log(ids(e.composedPath())); });
+        document.body.addEventListener("ping", (e) => console.log(ids(e.composedPath())));
+        a.dispatchEvent(new MouseEvent("click", { clientX: 3, clientY: 4 }));
+    "##);
+    drop(inner);
+    outer.run("last.dispatchEvent(new Event('ping', { bubbles: true }))");
+    let path = "B,BODY,HTML,#document,window";
+    check(&log, &format!("{path} true true\nwindow\n3 4 3\nBODY,HTML,#document,outer\nP,BODY,HTML,#document,window\n{path} true true\n{path}"));
+}
+
+// 仕様の組み込み関数は、this が別の文書のものでも、関数自身の Realm で動く
+#[test]
+fn builtins_keep_their_realm() {
+    let (_turn, log) = start();
+    let (mut outer, _inner) = pair(&log);
+    outer.run(r##"
+        const w = document.querySelector("#f").contentWindow, list = w.document.querySelectorAll("p");
+        const out = [].slice.call(list);
+        console.log(out instanceof Array, out.length, out[0] === list[0], Array.prototype.map.call(list, (p) => p.id) instanceof Array, w.Array.prototype.slice.call(list) instanceof w.Array);
+        try { Map.prototype.get.call(list, 1); } catch (e) { console.log(e instanceof TypeError); }
+        console.log(Object.prototype.toString.call(list), Object.prototype.hasOwnProperty.call(list, 1), document.querySelector.call(w.document, "#a") === list[0]);
+    "##);
+    check(&log, "true 2 true true true\ntrue\n[object NodeList] true true");
+}
+
+// マイクロタスクの例外と reject は、マイクロタスクを回し始めた文書ではなく、その関数や Promise の文書に知らせる
+#[test]
+fn errors_of_microtasks() {
+    let (_turn, log) = start();
+    let (mut outer, mut inner) = pair(&log);
+    let listen = |name: &str| format!("addEventListener('error', (e) => {{ console.log('{name} error', e.error); e.preventDefault(); }}); addEventListener('unhandledrejection', (e) => {{ console.log('{name} reject', e.reason); e.preventDefault(); }});");
+    outer.run(&listen("outer"));
+    inner.run(&listen("inner"));
+    inner.run("async function late(v) { await 0; throw v; } function queued(v) { queueMicrotask(() => { throw v; }); } function chained(v) { Promise.resolve().then(() => { throw v; }).then(() => {}); } function plain(v) { Promise.resolve().then(() => { throw v; }); } async function* gen(v) { await 0; throw v; } const thrower = (v) => { throw v; };");
+    outer.run("var w = document.querySelector('#f').contentWindow; w.late(1);");
+    outer.run("w.queued(2);");
+    outer.run("w.chained(3);");
+    outer.run("w.plain(4);");
+    outer.run("Promise.resolve(5).then(w.eval('thrower'));");
+    outer.run("w.gen(6).next();");
+    inner.run("parent.queueMicrotask(() => { throw 7; }); parent.Promise.reject(8);");
+    outer.run("(async () => { await 0; throw 9; })();");
+    check(&log, "inner reject 1\ninner error 2\ninner reject 3\ninner reject 4\nouter reject 5\ninner reject 6\ninner error 7\nouter reject 8\nouter reject 9");
+}
+
+// 捨てたあとに初めて使っても、crypto の値は決まったものにならない
+#[test]
+fn random_after_closing() {
+    let (_turn, log) = start();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (mut outer, inner) = pair(&log);
+        outer.run("var c = document.querySelector('#f').contentWindow.crypto;");
+        drop(inner);
+        outer.run("console.log(c.randomUUID())");
+        ids.push(log.take());
+    }
+    assert_eq!(ids[0].len(), 36);
+    assert_ne!(ids[0], ids[1]);
+}
+
+// 外の文書を捨てたあとの Opener は、別の Vm に開く
+#[test]
+fn opener_of_a_closed_document() {
+    let (_turn, log) = start();
+    let (outer, inner) = pair(&log);
+    let middle = log.inside(&outer, OUTER, "https://example.com/in", Context::default(), &[SITE]);
+    let opener = middle.vm.opener(frames::list(&middle.vm)[0]);
+    drop(middle);
+    let late = Window::open_inside(&opener, || Some(new_vm()), engine::parse(INNER.as_bytes()), Box::new(log.host()), "https://example.com/in", Context::default()).ok().unwrap();
+    assert!(inner.vm.shares_vm(&outer.vm) && !late.shares_vm(&outer.vm));
+}
+
+// 捨てた文書は、JS がほとんど動かなくても、大きさに応じて早めに解放する
+#[test]
+fn big_documents_are_freed_early() {
+    let (_turn, log) = start();
+    let (mut outer, mut inner) = pair(&log);
+    inner.run("for (let i = 0; i < 4; i++) { const c = document.body.appendChild(document.createElement('canvas')); c.width = c.height = 1000; c.getContext('2d').fillRect(0, 0, 9, 9); }");
+    drop(inner);
+    outer.run("document.querySelector('#f').remove(); 0");
+    outer.run("({})");
     assert_eq!(outer.vm.realm_count(), 1);
 }

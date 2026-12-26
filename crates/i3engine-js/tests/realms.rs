@@ -78,7 +78,7 @@ fn retired_realms() {
     let realm = open(&mut vm, "inner");
     vm.eval_script_in(realm, "var n = 1; function count() { return ++n; } var plain = { a: 1 }; const lexical = 5; let bare = () => lexical; var map = Object.setPrototypeOf(new WeakMap(), null);", "t").unwrap();
     vm.eval_script("var count = inner.count, plain = Object.setPrototypeOf(inner.plain, null), bare = inner.eval('bare'), map = inner.map, key = {}; WeakMap.prototype.set.call(map, key, { v: 7 }); delete globalThis.inner; 0", "t").unwrap();
-    vm.retire_realm(realm, Box::new(Kept(dropped.clone())));
+    vm.retire_realm(realm, Box::new(Kept(dropped.clone())), 0);
     gcs(&mut vm);
     assert_eq!((dropped.get(), vm.realm_count()), (0, 2));
     assert_eq!(text(&mut vm, "count(); [count(), bare(), plain.a].join()"), "3,5,1");
@@ -104,7 +104,7 @@ fn retired_with_pending_jobs() {
         vm.eval_script("inner.log = log; inner.waiting = waiting;", "t").unwrap();
         vm.eval_script_in(realm, &format!("Promise.resolve().then(() => log.push({i})); new Promise((done) => {{ if ({i} % 8 === 0) waiting.push(done); }}).then(() => log.push('late {i}')); (async () => {{ await 0; await new Promise(() => {{}}); }})(); class A {{ #x = {i}; get x() {{ return this.#x; }} }} new ShadowRealm().evaluate('globalThis.y = {i}');"), "t").unwrap();
         vm.eval_script("delete globalThis.inner; 0", "t").unwrap();
-        vm.retire_realm(realm, Box::new(Kept(dropped.clone())));
+        vm.retire_realm(realm, Box::new(Kept(dropped.clone())), 0);
         if i % 3 == 0 {
             vm.gc();
         }
