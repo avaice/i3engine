@@ -44,6 +44,8 @@ fn text(vm: &mut Vm, src: &str) -> String {
 
 fn gcs(vm: &mut Vm) {
     for _ in 0..3 {
+        // JS は動いていないので、Rust のスタックは走査しない。前に使った値が残っていて、生き残ることがある
+        vm.stack_base = 0;
         vm.gc();
         vm.run_jobs();
     }
@@ -85,13 +87,8 @@ fn retired_realms() {
 
     // 別の Realm が同じ番号を使っても混ざらない
     vm.eval_script("count = bare = null; for (let i = 0; i < 1000; i++) ({ i }); 0", "t").unwrap();
-    // スタックに残ったものを消す（JS のレジスタと、GC が保守的に走査する Rust のスタック）
-    text(&mut vm, "(function f(n) { return n ? f(n - 1) : 0; })(50)");
-    text(&mut vm, "(function f(n) { return n ? [n - 1].map(f)[0] : 0; })(50)");
+    text(&mut vm, "(function f(n) { return n ? f(n - 1) : 0; })(50)"); // スタックに残ったものを消す
     gcs(&mut vm);
-    if dropped.get() == 0 {
-        diagnose(&mut vm, &dropped);
-    }
     assert_eq!((dropped.get(), vm.realm_count()), (1, 1));
     let next = open(&mut vm, "inner");
     assert_eq!(next, realm);
@@ -136,26 +133,4 @@ fn shadow_realm_of_a_retired_realm() {
         assert_eq!(text(&mut vm, "var shadow = Reflect.construct(Shadow, []); shadow.evaluate('globalThis.z = [1, 2].map((v) => v * 2).join()'); shadow.evaluate('z')"), "2,4");
         assert_eq!(text(&mut vm, "[1].map(() => { class S extends Shadow { x = 1; } return new S(); })[0].evaluate('typeof Array + typeof z')"), "functionundefined");
     }
-}
-
-/// 調査用（あとで消す）: 生き残った Realm を指していそうな、スタックの語を出す
-#[inline(never)]
-fn diagnose(vm: &mut Vm, dropped: &Rc<Cell<u32>>) {
-    use i3engine_js::value::Value;
-    use std::io::Write;
-    let mut err = std::io::stderr();
-    let here = 0usize;
-    let from = &here as *const usize as usize & !3;
-    let words: Vec<(usize, u32)> = (from..vm.stack_base).step_by(4).map(|p| (vm.stack_base - p, unsafe { (p as *const u32).read_volatile() })).collect();
-    for (at, w) in words {
-        if vm.heap.is_cell(Value(w)) {
-            let _ = writeln!(err, "stack -{at}: {w:#x} kind {:?} flags {:#x} head {:#x}", vm.heap.kind(Value(w)), vm.heap.flags(Value(w)), vm.heap.r32(Value(w).off()));
-        }
-    }
-    let _ = writeln!(err, "base {:#x} heap {:#x}", vm.stack_base, vm.heap.used());
-    let base = vm.stack_base;
-    vm.stack_base = 0;
-    vm.gc();
-    vm.stack_base = base;
-    let _ = writeln!(err, "without stack: dropped {} realms {}", dropped.get(), vm.realm_count());
 }
