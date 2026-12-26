@@ -1018,10 +1018,11 @@ fn send(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) {
     if matches!(to, crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
         return;
     }
-    if to == crate::host::Destination::Here || to == crate::host::Destination::Outer && !p.frames.inner() {
+    let here = to == crate::host::Destination::Here || to == crate::host::Destination::Outer && !p.frames.inner();
+    let replace = here && !events::loaded(vm); // 文書を読み終わる前
+    if here {
         crate::refresh::leave(vm);
     }
-    let replace = !events::loaded(vm); // 文書を読み終わる前
     p.embedder.submit_form(&p.doc, form, submitter, replace);
 }
 

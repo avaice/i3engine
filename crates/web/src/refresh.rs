@@ -50,16 +50,16 @@ fn parse(input: &str) -> Option<(f64, Option<&str>)> {
     Some((time, Some(url)))
 }
 
-/// input のとおりに移ることにする。前に決まっていれば何もしない。based なら、行き先に <base> が効く
-fn declare(vm: &mut Vm, input: &str, based: bool) {
+/// input のとおりに移ることにする。前に決まっていれば何もしない。own は文書の URL、based なら行き先に <base> が効く
+fn declare(vm: &mut Vm, input: &str, own: Option<&Url>, based: bool) {
     if page(vm).refresh.set {
         return;
     }
     let Some((seconds, to)) = parse(input) else { return };
     let url = match to {
         Some(to) if based => crate::reflect::with_base(vm, |base| Url::parse(to, base)),
-        Some(to) => Url::parse(to, Url::parse(&page(vm).url, None).as_ref()),
-        None => Url::parse(&page(vm).url, None),
+        Some(to) => Url::parse(to, own),
+        None => own.cloned(),
     };
     let Some(url) = url.filter(|url| url.scheme != "javascript") else { return };
     let blocked = page(vm).security.sandbox.blocks(Sandbox::SCRIPTS);
@@ -81,11 +81,14 @@ pub(crate) fn loaded(vm: &mut Vm) {
     }
 }
 
-/// 読み終わる前に、ほかの文書への移動が始まった。文書の読み込みはそこで終わるので、もう移らない
+/// ほかの文書への移動が始まった。待っているものはやめる。読み終わる前なら、文書の読み込みもそこで終わるので、後の meta も効かない
 pub(crate) fn leave(vm: &mut Vm) {
-    if !crate::events::loaded(vm) {
-        page(vm).refresh = State { set: true, ..State::default() };
-    }
+    let set = page(vm).refresh.set || !crate::events::loaded(vm);
+    page(vm).refresh = State { set, ..State::default() };
+}
+
+fn own(vm: &Vm) -> Option<Url> {
+    Url::parse(&page(vm).url, None)
 }
 
 fn content(doc: &engine::Document, n: NodeId) -> Option<String> {
@@ -102,8 +105,9 @@ pub(crate) fn start(vm: &mut Vm) {
         based |= doc.is_html(n, names::BASE) && doc.attr(n, names::HREF).is_some();
         list.extend(content(doc, n).map(|content| (content, based)));
     }
+    let own = if list.is_empty() { None } else { own(vm) }; // 長いことがあるので、1 回だけ読む
     for (content, based) in list {
-        declare(vm, &content, based);
+        declare(vm, &content, own.as_ref(), based);
     }
 }
 
@@ -118,8 +122,9 @@ pub(crate) fn inserted(vm: &mut Vm, nodes: &[NodeId]) {
     if list.is_empty() || !core::iter::successors(nodes.first().copied(), |&n| doc.parent(n)).any(|n| n == doc.root()) {
         return;
     }
+    let own = own(vm);
     for content in list {
-        declare(vm, &content, true);
+        declare(vm, &content, own.as_ref(), true);
     }
 }
 
@@ -144,7 +149,13 @@ pub(crate) fn run(vm: &mut Vm) {
 impl crate::Page {
     /// 応答の Refresh ヘッダーの値（set_url と set_security の後、読み込み前に呼ぶ）
     pub fn set_refresh(vm: &mut Vm, header: &str) {
-        declare(vm, header, false);
+        let own = own(vm);
+        declare(vm, header, own.as_ref(), false);
+    }
+
+    /// 利用者がほかの文書へ移り始めたか、読み込みを中止した。待っている refresh をやめる
+    pub fn cancel_refresh(vm: &mut Vm) {
+        leave(vm);
     }
 }
 

@@ -97,4 +97,23 @@ fn refresh() {
         assert_eq!(form(script, ""), ["submit true"], "{script}");
     }
     assert_eq!(form("", "f.submit()"), ["submit false"]);
+    assert_eq!(form("f.target = '_top'; f.submit()", ""), ["submit true"]);
+    assert_eq!(form("f.target = '_blank'; f.submit()", ""), ["submit false"]);
+
+    // 待っている間に別の移動が始まったら、やめる
+    assert_eq!(open(None, "<meta http-equiv=refresh content='2;x'><form id=f></form><script></script>", Context::default(), "f.submit()", 2.0), ["submit false"]);
+    let host = Host::default();
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let many = "<meta http-equiv=refresh content='0;javascript:'>".repeat(100_000);
+    let _page = web::Page::new(&mut vm, engine::parse_scripting((many + META).as_bytes()), Box::new(host.clone()));
+    web::Page::set_url(&mut vm, &format!("https://a.test/{}", "a".repeat(1 << 20)));
+    // 無効なものが多くても、長い URL を何度も読まない
+    let start = std::time::Instant::now();
+    web::Page::start(&mut vm);
+    assert!(start.elapsed().as_secs() < 10);
+    assert!(web::Page::next_deadline(&vm).is_some_and(|due| due <= 2000.0));
+    web::Page::cancel_refresh(&mut vm);
+    host.now.set(2000.0);
+    web::Page::run_timers(&mut vm);
+    assert!(host.out.take().is_empty());
 }
