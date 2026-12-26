@@ -419,6 +419,7 @@ fn same(a: &DisplayList, b: &DisplayList) -> Result<(), String> {
         Item::RRect { rect, color, shape, .. } => format!("{} {} RRect {rect:?} {color:x} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
         Item::RBorder { rect, shape, .. } => format!("{} {} RBorder {rect:?} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
         Item::PushRound { rect, shape } => format!("{} {} PushRound {rect:?} {:?}", e.top, e.bottom, l.shapes[shape as usize]),
+        Item::PushOpacity { rect, alpha, transform } => format!("{} {} PushOpacity {rect:?} {alpha} {:?}", e.top, e.bottom, l.transforms.get(transform as usize)),
         _ => format!("{e:?}"),
     };
     for (i, (x, y)) in a.entries.iter().zip(&b.entries).enumerate() {
@@ -443,6 +444,7 @@ fn run(seed: u64, steps: usize) -> (u32, u32, u64, u64) {
 // extra は、乱数で作った指定に足す CSS
 fn run_with(seed: u64, steps: usize, extra: &str) -> (u32, u32, u64, u64) {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut points = Rng(r.0);
     for _ in 0..4 {
         r.next();
     }
@@ -483,6 +485,10 @@ fn run_with(seed: u64, steps: usize, extra: &str) -> (u32, u32, u64, u64) {
         for n in elements(&d) {
             assert_eq!(lay.rect(n), fresh.rect(n), "seed {seed} step {step} rect {n:?}\nlog: {log:#?}");
         }
+        for _ in 0..8 {
+            let (x, y) = (points.below(420) as i32 - 10, points.below(got.height.max(300) as usize + 20) as i32 - 10);
+            assert_eq!(lay.elements_at(&d, &styles, x, y), fresh.elements_at(&d, &styles, x, y), "seed {seed} step {step} at {x}, {y}\nhtml: {html}\ncss: {css}\nlog: {log:#?}");
+        }
     }
     (inc, full, reused, laid)
 }
@@ -500,6 +506,15 @@ fn incremental_matches_full_on_random_mutations() {
         laid += d;
     }
     eprintln!("差分 {inc} 回、全体 {full} 回。写した箱 {reused}、並べた箱 {laid}");
+}
+
+// 変換した箱と追従する箱があっても、位置の問い合わせが変わらない
+#[test]
+fn moved_boxes_match_full_layout() {
+    let extra = ".c1 { transform: translate(30px, 20px) scale(2) } .c2 { position: sticky; top: 5px } .c3 { translate: -20px 40px } .c4 { position: fixed; top: 9px }";
+    for seed in 0..if cfg!(debug_assertions) { 30 } else { 300 } {
+        run_with(seed, 20, extra);
+    }
 }
 
 // 画像が後から読める。どれも同じ字で並べる

@@ -13,7 +13,7 @@ use core::cell::OnceCell;
 use engine::css::{Axes, Float, Overflow, Position, Pseudo, Style, Styles, Update};
 use engine::{Changes, Document, NodeId, NodeKind, names};
 
-use crate::scroll::{Mover, Spec};
+use crate::scroll::{Follower, Followers, Mover, Shifts, Spec, inner};
 use crate::turn::Turn;
 use crate::*;
 
@@ -130,6 +130,8 @@ fn cover(a: Rect, b: Rect) -> Rect {
 /// 空の範囲
 pub(crate) const NO_OVER: [i32; 4] = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
 
+const EVERYWHERE: [i32; 4] = [i32::MIN, i32::MIN, i32::MAX, i32::MAX];
+
 pub(crate) fn around(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
@@ -179,6 +181,8 @@ pub(crate) struct Store {
     clips: Vec<(u32, u32, Rect)>,
     /// 行内の要素の箱の (要素, link_rects の番号)。要素の順。聞かれたときに作る
     inlines: OnceCell<Vec<(u32, u32)>>,
+    /// `Layouter::hulls` の答え
+    hulls: OnceCell<Vec<[i32; 4]>>,
 }
 
 impl Store {
@@ -1249,23 +1253,58 @@ impl Layouter {
         Some(rects.into_iter().filter(|r| r.w > 0 && r.h > 0).reduce(cover).unwrap_or(first))
     }
 
-    /// 点 (x, y) にある行内の要素の番号
-    pub(crate) fn inlines_at(&self, doc: &Document, x: i32, y: i32) -> Vec<u32> {
-        let Some(store) = &self.store else { return Vec::new() };
-        let mut by: Vec<(i32, i32)> = self.movers.iter().map(|m| m.at).chain([(0, 0)]).collect();
-        by.sort_unstable();
-        by.dedup();
-        let inside = |r: &Rect, d: &(i32, i32)| x >= r.x + d.0 && y >= r.y + d.1 && x < r.x + r.w + d.0 && y < r.y + r.h + d.1;
-        let mut out = Vec::new();
-        for (n, r) in store.link_rects.iter().filter(|e| e.0 & INLINE != 0 && e.0 & crate::FRAG == 0) {
-            for d in by.iter().filter(|d| inside(r, d)) {
-                let n = n & !INLINE;
-                if self.moved_by(doc, NodeId::from_index(n as usize)) == *d {
-                    out.push(n);
+    /// 行内の要素の箱が、点 (x, y) にあるか
+    pub(crate) fn on_line(&self, doc: &Document, node: NodeId, x: i32, y: i32) -> bool {
+        let mut rects = self.lines_of(node).peekable();
+        if rects.peek().is_none() {
+            return false;
+        }
+        let (dx, dy) = self.moved_by(doc, node);
+        rects.any(|r| x >= r.x + dx && y >= r.y + dy && x < r.x + r.w + dx && y < r.y + r.h + dy)
+    }
+
+    // 行内の要素の箱。追従して動く前の場所
+    fn lines_of(&self, node: NodeId) -> impl Iterator<Item = Rect> {
+        let n = node.index() as u32;
+        self.store.iter().flat_map(move |store| {
+            let list = store.inlines();
+            list[list.partition_point(|e| e.0 < n)..].iter().take_while(move |e| e.0 == n).map(|e| store.link_rects[e.1 as usize].1)
+        })
+    }
+
+    /// 要素とその子孫の箱を全部囲む範囲（x0, y0, x1, y1。要素の番号で引く）。並べ直すまで変わらない。
+    /// 変換される箱や、スクロールに追従する箱を含むものは、どこにでもあることにする
+    pub(crate) fn hulls(&self, doc: &Document, styles: &Styles) -> &[[i32; 4]] {
+        let Some(store) = &self.store else { return &[] };
+        store.hulls.get_or_init(|| {
+            let mut out = alloc::vec![EVERYWHERE; self.slots.len()];
+            let mut boxes: Vec<(NodeId, usize, [i32; 4])> = Vec::new(); // (要素, 親の番号, 範囲)
+            let mut stack: Vec<(NodeId, usize, bool)> = doc.flat_children(doc.root()).map(|n| (n, usize::MAX, false)).collect();
+            while let Some((node, parent, follows)) = stack.pop() {
+                let Some(st) = styles.used(node).filter(|_| doc.kind(node) == engine::NodeKind::Element) else { continue };
+                let follows = follows || self.mover_index(node.index() as u32).is_some();
+                let hull = if follows || crate::place::may_enter(st) {
+                    EVERYWHERE
+                } else {
+                    let own = self.place_of(node).map(|p| p.0);
+                    let all = own.into_iter().chain(self.frag_rects(node)).chain(self.lines_of(node));
+                    all.fold(NO_OVER, |hull, r| around(hull, [r.x, r.y, r.x.saturating_add(r.w), r.y.saturating_add(r.h)]))
+                };
+                boxes.push((node, parent, hull));
+                let at = boxes.len() - 1;
+                stack.extend(doc.flat_children(node).map(|kid| (kid, at, follows)));
+            }
+            for i in (0..boxes.len()).rev() {
+                let (node, parent, hull) = boxes[i];
+                if let Some(slot) = out.get_mut(node.index()) {
+                    *slot = hull;
+                }
+                if let Some(up) = boxes.get_mut(parent) {
+                    up.2 = around(up.2, hull);
                 }
             }
-        }
-        out
+            out
+        })
     }
 
     fn mover_index(&self, node: u32) -> Option<usize> {
@@ -1393,49 +1432,32 @@ impl Layouter {
 
     // 追従する箱を、今のスクロール位置に合わせる
     fn place(&mut self) -> Shifts {
-        let mut shifts = Shifts::default();
-        let Some((vw, vh, _)) = self.viewport else { return shifts };
-        let mut old: Vec<(i32, i32)> = Vec::new();
-        for i in 0..self.movers.len() {
-            let spec = self.movers[i].spec;
-            old.push(self.movers[i].at);
-            let corners = |n: u32| {
-                let (r, m) = self.place_of(NodeId::from_index(n as usize))?;
-                let at = m.filter(|&m| m < i).map_or((0, 0), |m| self.movers[m].at);
-                Some([r.x + at.0, r.y + at.1, r.x + r.w + at.0, r.y + r.h + at.1])
-            };
-            let inner = |r: [i32; 4], e: [i32; 4]| [r[0] + e[3], r[1] + e[0], r[2] - e[1], r[3] - e[2]];
-            let at = if spec.fixed {
-                self.scroll
-            } else {
-                let base = self.mover_index(spec.parent).filter(|&m| m < i).map_or((0, 0), |m| self.movers[m].at);
-                let (x, y) = self.scroll;
-                let page = [x, y, x + vw, y + vh];
-                let view = match spec.view {
-                    Some((n, e)) => corners(n).map(|r| inner(r, e)),
-                    None => Some(page),
-                };
-                let rect = self.place_of(NodeId::from_index(spec.node as usize)).map(|(r, _)| [r.x + base.0, r.y + base.1, r.x + r.w + base.0, r.y + r.h + base.1]);
-                match (rect, corners(spec.cb.0), view) {
-                    (Some(rect), Some(cb), Some(view)) => {
-                        let d = self.movers[i].stick(rect, inner(cb, spec.cb.1), view);
-                        (base.0 + d.0, base.1 + d.1)
-                    }
-                    _ => base,
-                }
-            };
-            self.movers[i].at = at;
+        let mut followers = self.followers();
+        let shifts = followers.set_scroll(self.scroll);
+        for (mover, follower) in self.movers.iter_mut().zip(&followers.list) {
+            mover.at = follower.at;
         }
-        let by = |m: u32| {
-            let (a, b) = (self.movers[m as usize].at, old[m as usize]);
-            (a.0 - b.0, a.1 - b.1)
-        };
-        shifts.entries.extend(self.moving.iter().map(|&(a, b, m)| (a, b, by(m).0, by(m).1)).filter(|s| (s.2, s.3) != (0, 0)));
-        shifts.links.extend(self.moving_links.iter().map(|&(i, m)| (i, by(m).0, by(m).1)).filter(|s| (s.1, s.2) != (0, 0)));
         if let Some(store) = self.store.as_mut() {
             store.list.shift(&shifts);
         }
         shifts
+    }
+
+    /// ページのスクロールに追従する箱を、並べ直しても変わらない写しにする
+    pub fn followers(&self) -> Followers {
+        let Some((width, height, _)) = self.viewport.filter(|_| !self.movers.is_empty()) else { return Followers::default() };
+        let corners = |n: u32| self.place_of(NodeId::from_index(n as usize)).map(|(r, mover)| ([r.x, r.y, r.x + r.w, r.y + r.h], mover));
+        let list = self.movers.iter().map(|m| Follower {
+            fixed: m.spec.fixed,
+            inset: m.spec.inset,
+            margin: m.spec.margin,
+            parent: self.mover_index(m.spec.parent),
+            rect: corners(m.spec.node).map(|(r, _)| r),
+            holder: corners(m.spec.cb.0).map(|(r, mover)| (inner(r, m.spec.cb.1), mover)),
+            view: m.spec.view.map(|(n, edges)| corners(n).map(|(r, mover)| (inner(r, edges), mover))),
+            at: m.at,
+        });
+        Followers { list: list.collect(), moving: self.moving.clone(), links: self.moving_links.clone(), size: (width, height) }
     }
 
     // 並べた位置（ページのスクロールに追従する前）と、この要素を含む、追従する箱の番号
@@ -1663,6 +1685,7 @@ impl Layouter {
             link_nodes: extra.link_nodes,
             clips: extra.clips,
             inlines: OnceCell::new(),
+            hulls: OnceCell::new(),
         });
         self.counters = counters;
         self.store_gen = self.pass;

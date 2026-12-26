@@ -1481,8 +1481,13 @@ fn scrolling_boxes() {
     assert!(l.scroll_node(m, (0, 1000)));
     let dl = l.layout(&doc, &styles, view, &mut Fixed);
     assert_eq!(rect(dl, BLUE), r(5, 120, 10, 10));
+    // 写しで動かしても、同じになる
+    let (mut copy, mut followers) = (dl.clone(), l.followers());
     // ページのスクロールに追従する
     assert!(!l.set_scroll((0, 500)).is_empty());
+    copy.shift(&followers.set_scroll((0, 200)));
+    copy.shift(&followers.set_scroll((0, 500)));
+    assert_eq!(format!("{:?}", copy.entries), format!("{:?}", l.list().unwrap().entries));
     let dl = l.list().unwrap();
     assert_eq!(rect(dl, RED), r(0, 500, 800, 20));
     assert_eq!(rect(dl, GREEN), r(0, 1070, 100, 30));

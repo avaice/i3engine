@@ -96,6 +96,12 @@ impl Space {
     }
 }
 
+/// 中身が、外とは別の座標になりうる箱か
+pub(crate) fn may_enter(st: Style<'_>) -> bool {
+    let b = st.border;
+    [b.translate, b.rotate, b.scale, b.transform] != [0; 4] || b.transform_style == engine::css::TransformStyle::Preserve3d || b.backface_visibility == engine::css::BackfaceVisibility::Hidden
+}
+
 impl Resolver<'_> {
     /// node の変換を up に重ねる。変換がなければ None
     pub(crate) fn enter(&self, up: &Space, node: NodeId, st: Style<'_>) -> Option<Space> {

@@ -70,8 +70,9 @@ impl Layouter {
     fn hits(&self, doc: &Document, styles: &Styles, x: i32, y: i32) -> Vec<(Vec<Key>, NodeId)> {
         let Some(resolver) = self.resolver(doc, styles) else { return Vec::new() };
         let ratio = resolver.viewport.scale.max(1) as f64 / 64.0;
-        // 変換の積み重ねと、その中での点の位置、そこにある行内の要素
-        let mut spaces = alloc::vec![(Space::ROOT, (x, y), self.inlines_at(doc, x, y))];
+        let hulls = self.hulls(doc, styles);
+        // 変換の積み重ねと、その中での点の位置
+        let mut spaces = alloc::vec![(Space::ROOT, (x, y))];
         let mut steps: Vec<Step> = Vec::new();
         let mut out: Vec<(Vec<Key>, NodeId)> = Vec::new();
         let mut order = 0u32;
@@ -80,6 +81,11 @@ impl Layouter {
         let mut stack: Vec<Walk> = kids.drain(..).rev().map(|node| Walk { node, ..start }).collect();
         while let Some(w) = stack.pop() {
             if doc.kind(w.node) != NodeKind::Element {
+                continue;
+            }
+            // この要素にも子孫にも、点に掛かる箱がない
+            let (px, py) = spaces[w.space].1;
+            if hulls.get(w.node.index()).is_some_and(|h| px < h[0] || py < h[1] || px >= h[2] || py >= h[3]) {
                 continue;
             }
             let Some(st) = styles.used(w.node) else { continue };
@@ -132,13 +138,13 @@ impl Layouter {
                 let (px, py) = at.unwrap_or_default();
                 let at = (floor(px * ratio), floor(py * ratio));
                 next.space = spaces.len();
-                spaces.push((space, at, self.inlines_at(doc, at.0, at.1)));
+                spaces.push((space, at));
             }
-            let (_, point, inlines) = &spaces[next.space];
+            let (_, point) = &spaces[next.space];
             let inside = |r: Rect| !outside(r, *point);
             let clip = rect.and_then(|r| self.clip_rect(styles, st, r)).map_or(clip, |c| and(clip, c));
             let frags = if rect.is_some() { self.frag_rects(w.node) } else { Vec::new() };
-            let hit = inlines.contains(&(w.node.index() as u32)) || if frags.is_empty() { rect.is_some_and(inside) } else { frags.iter().any(|&f| inside(f)) };
+            let hit = self.on_line(doc, w.node, point.0, point.1) || if frags.is_empty() { rect.is_some_and(inside) } else { frags.iter().any(|&f| inside(f)) };
             if hit && inside(clip) && st.text.visibility == Visibility::Visible && st.text.pointer_events != PointerEvents::None {
                 let mut at = path(&steps, next.flow);
                 at.push((0, own, order));

@@ -108,10 +108,36 @@ pub(crate) struct Mover {
     pub at: (i32, i32),
 }
 
-impl Mover {
-    /// sticky の箱を動かす量。rect・cb（中身の箱）・view は x0, y0, x1, y1
-    pub fn stick(&self, rect: [i32; 4], cb: [i32; 4], view: [i32; 4]) -> (i32, i32) {
-        let (ins, m) = (self.spec.inset, self.spec.margin);
+/// 枠を edges（上・右・下・左）だけ縮める
+pub(crate) fn inner(r: [i32; 4], edges: [i32; 4]) -> [i32; 4] {
+    [r[0] + edges[3], r[1] + edges[0], r[2] - edges[1], r[3] - edges[2]]
+}
+
+fn moved(r: [i32; 4], by: (i32, i32)) -> [i32; 4] {
+    [r[0] + by.0, r[1] + by.1, r[2] + by.0, r[3] + by.1]
+}
+
+/// Followers の箱 1 つ。長方形は x0, y0, x1, y1 で、追従して動く前の場所
+#[derive(Clone)]
+pub(crate) struct Follower {
+    pub fixed: bool,
+    pub inset: [i32; 4],
+    pub margin: [i32; 4],
+    /// この箱を含む箱の番号
+    pub parent: Option<usize>,
+    pub rect: Option<[i32; 4]>,
+    /// 包含ブロックの中身の箱と、それを含む箱の番号
+    pub holder: Option<([i32; 4], Option<usize>)>,
+    /// 中でスクロールする祖先の中身の箱（いちばん外が None ならページ）
+    pub view: Option<Option<([i32; 4], Option<usize>)>>,
+    /// 今ずらしている量
+    pub at: (i32, i32),
+}
+
+impl Follower {
+    /// sticky の箱を動かす量
+    fn stick(&self, rect: [i32; 4], cb: [i32; 4], view: [i32; 4]) -> (i32, i32) {
+        let (ins, m) = (self.inset, self.margin);
         let axis = |lo: usize, hi: usize, a: usize, b: usize| {
             if ins[lo] != UNSET {
                 let d = view[a] + ins[lo] - rect[a];
@@ -128,6 +154,52 @@ impl Mover {
             0
         };
         (axis(3, 1, 0, 2), axis(0, 2, 1, 3))
+    }
+}
+
+/// ページのスクロールに追従する箱（fixed と sticky）の写し。もとの Layouter を並べ直した後でも、
+/// 写したときの表示リストを動かせる
+#[derive(Clone, Default)]
+pub struct Followers {
+    pub(crate) list: Vec<Follower>, // 祖先が先
+    /// 動かす entries の (始まり, 終わり, 箱の番号) と、links の (番号, 箱の番号)
+    pub(crate) moving: Vec<(u32, u32, u32)>,
+    pub(crate) links: Vec<(u32, u32)>,
+    pub(crate) size: (i32, i32),
+}
+
+impl Followers {
+    /// ページのスクロール位置（画素）に合わせる。表示リストの動いた範囲を返す
+    pub fn set_scroll(&mut self, (x, y): (i32, i32)) -> Shifts {
+        let page = [x, y, x + self.size.0, y + self.size.1];
+        let mut by: Vec<(i32, i32)> = Vec::with_capacity(self.list.len());
+        for i in 0..self.list.len() {
+            let f = &self.list[i];
+            let base = |m: Option<usize>| m.filter(|&m| m < i).map_or((0, 0), |m| self.list[m].at);
+            let at = if f.fixed {
+                (x, y)
+            } else {
+                let from = base(f.parent);
+                let view = match f.view {
+                    Some(view) => view.map(|(r, m)| moved(r, base(m))),
+                    None => Some(page),
+                };
+                match (f.rect, f.holder, view) {
+                    (Some(rect), Some((cb, m)), Some(view)) => {
+                        let d = f.stick(moved(rect, from), moved(cb, base(m)), view);
+                        (from.0 + d.0, from.1 + d.1)
+                    }
+                    _ => from,
+                }
+            };
+            by.push((at.0 - f.at.0, at.1 - f.at.1));
+            self.list[i].at = at;
+        }
+        let by = |m: u32| by[m as usize];
+        Shifts {
+            entries: self.moving.iter().map(|&(a, b, m)| (a, b, by(m).0, by(m).1)).filter(|s| (s.2, s.3) != (0, 0)).collect(),
+            links: self.links.iter().map(|&(i, m)| (i, by(m).0, by(m).1)).filter(|s| (s.1, s.2) != (0, 0)).collect(),
+        }
     }
 }
 
