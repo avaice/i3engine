@@ -49,7 +49,7 @@ fn origin(vm: &Vm) -> String {
 }
 
 fn area(vm: &Vm, o: Value) -> Option<usize> {
-    if vm.heap_is_object(o) && vm.obj_kind(o) == i3engine_js::shape::ObjKind::Host && vm.fixed(o, 0) == Value::smi(TAG_STORAGE) {
+    if vm.heap_is_object(o) && vm.obj_kind(o) == i3engine_js::shape::ObjKind::Host && vm.fixed(o, 0) == vm.host_value(TAG_STORAGE) {
         Some(vm.fixed(o, 1).as_smi() as usize)
     } else {
         None
@@ -298,7 +298,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let g = vm.global;
     for (i, name) in ["localStorage", "sessionStorage"].iter().enumerate() {
         let o = vm.new_object(shape);
-        vm.set_fixed(o, 0, Value::smi(TAG_STORAGE));
+        vm.set_fixed(o, 0, vm.host_value(TAG_STORAGE));
         vm.set_fixed(o, 1, Value::smi(i as i32));
         vm.put_str(g, name, o, WRITABLE | CONFIGURABLE | ENUMERABLE);
     }

@@ -72,6 +72,10 @@ defG('MessageChannel', MessageChannel);
 
 // window.postMessage(message, targetOrigin, transfer) / (message, { targetOrigin, transfer })
 defG('postMessage', function postMessage(message, targetOrigin = undefined, transfer = undefined) {
+  // 出どころが同じ別のフレームから呼ばれたら、そのフレームから出す
+  const by = N.caller();
+  const source = by === undefined ? window : N.postFrom(by, arguments);
+  if (source === true) return;
   if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
   let target = '/', tl = [];
   if (typeof targetOrigin === 'object' && targetOrigin !== null) {
@@ -93,7 +97,7 @@ defG('postMessage', function postMessage(message, targetOrigin = undefined, tran
   }
   const data = cloneT(message, tl, "postMessage' on 'Window");
   const ports = tl.filter((x) => x instanceof MessagePort);
-  task(() => window.dispatchEvent(msgEvent(data, myOrigin, window, ports)));
+  task(() => window.dispatchEvent(msgEvent(data, myOrigin, source, ports)));
 });
 
 // ---- BroadcastChannel（同じページの中だけ） ----

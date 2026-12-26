@@ -136,14 +136,15 @@ pub(crate) fn init(vm: &mut Vm) {
         let et = proto(vm, iface::EVENT_TARGET);
         let shape = vm.exotic_shape(et, 1);
         let np = vm.new_object(shape);
-        vm.set_fixed(np, 0, Value::smi(TAG_WINPROPS));
+        vm.set_fixed(np, 0, vm.host_value(TAG_WINPROPS));
         vm.mark_prototype(np);
         vm.persistent.push(np);
         let _ = vm.set_prototype_of(wp, np);
     }
     let _ = vm.set_prototype_of(g, wp);
     for name in ["window", "self", "frames", "parent", "top"] {
-        vm.put_str(g, name, g, WRITABLE | CONFIGURABLE | ENUMERABLE);
+        let window = vm.intr.global_this;
+        vm.put_str(g, name, window, WRITABLE | CONFIGURABLE | ENUMERABLE);
     }
     let root = page(vm).doc.root();
     let d = wrap(vm, root);
@@ -305,8 +306,8 @@ impl crate::Page {
 pub fn call_callback(vm: &mut Vm, f: Value, args: &[Value]) {
     vm.note_stack();
     let r = if vm.is_callable(f) {
-        let g = vm.global;
-        vm.call(f, g, args).map(|_| ())
+        let window = vm.intr.global_this;
+        vm.call(f, window, args).map(|_| ())
     } else {
         let code = vm.to_rust(f);
         if !vm.eval_allowed {

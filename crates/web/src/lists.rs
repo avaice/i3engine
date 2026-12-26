@@ -100,7 +100,7 @@ fn new_all(vm: &mut Vm, root: NodeId) -> Value {
 fn list_with_shape(vm: &mut Vm, root: NodeId, kind: Kind, items: Vec<NodeId>, shape: Value) -> Value {
     let w = wrap(vm, root);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_LIST));
+    vm.set_fixed(o, 0, vm.host_value(TAG_LIST));
     vm.set_fixed(o, 2, w);
     // ここから先は JS のヒープを確保しない（表に入れた直後の GC で消されないように）
     let p = page(vm);
@@ -144,7 +144,7 @@ pub(crate) fn children(vm: &mut Vm, n: NodeId) -> Value {
 }
 
 fn slot_of(vm: &Vm, o: Value) -> Option<usize> {
-    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == Value::smi(TAG_LIST) {
+    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == vm.host_value(TAG_LIST) {
         Some(vm.fixed(o, 1).as_smi() as usize)
     } else {
         None
@@ -522,14 +522,14 @@ pub(crate) fn new_tokens(vm: &mut Vm, el: NodeId, kind: u8) -> Value {
     let w = wrap(vm, el);
     let shape = vm.exotic_shape(pr, 3);
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_TOKENS));
+    vm.set_fixed(o, 0, vm.host_value(TAG_TOKENS));
     vm.set_fixed(o, 1, w);
     vm.set_fixed(o, 2, Value::smi(kind as i32));
     o
 }
 
 fn tokens_of(vm: &Vm, o: Value) -> Option<(NodeId, Atom)> {
-    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == Value::smi(TAG_TOKENS) {
+    if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == vm.host_value(TAG_TOKENS) {
         let k = vm.fixed(o, 2).as_smi() as usize;
         let attr = if k == 5 { page(vm).doc.atom("blocking") } else { TOKEN_ATTRS[k] };
         Some((node_of(vm, vm.fixed(o, 1))?, attr))

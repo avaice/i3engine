@@ -15,8 +15,9 @@
 
 // ---- location ----
 const curURL = () => N.getUrl();
-function absURL(v, who, prop) {
-  const h = N.urlParse(String(v), N.urlParse(curURL()));
+// by は N.caller() の値。呼んだ側の文書の URL を基準にする
+function absURL(v, who, prop, by) {
+  const h = N.urlParse(String(v), N.urlParse(by === undefined ? curURL() : N.callerURL(by)));
   if (h === undefined) throw dom((prop ? `Failed to set the '${prop}' property on '${who}'` : `Failed to execute '${who}' on 'Location'`) + `: '${v}' is not a valid URL.`, 'SyntaxError');
   return h;
 }
@@ -60,7 +61,7 @@ N.histStep = (delta) => {
   return true;
 };
 // link はリンクから。location での移動は、読み終わる前で利用者の操作もなければ、今の項目と置き換える
-function navigateTo(h, replace, link = false) {
+function navigateTo(h, replace, link = false, by = undefined) {
   if (h.startsWith('javascript:')) return;
   const cur = curURL();
   if (h === cur || !link && !N.loaded() && !(N.userActivation() & 2)) replace = true;
@@ -72,14 +73,14 @@ function navigateTo(h, replace, link = false) {
     if (h !== cur) setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: cur, newURL: h })), 0);
     return;
   }
-  N.navigate(h, !!replace);
+  if (by === undefined || !N.navFrom(by, h)) N.navigate(h, !!replace);
 }
 N.followLink = (h) => navigateTo(h, false, true);
 N.refresh = (h) => navigateTo(h, true);
 class Location {
   constructor(t) { if (t !== tok) illegal(); }
-  assign(url) { navigateTo(absURL(url, 'assign'), false); }
-  replace(url) { navigateTo(absURL(url, 'replace'), true); }
+  assign(url) { const by = N.caller(); navigateTo(absURL(url, 'assign', undefined, by), false, false, by); }
+  replace(url) { const by = N.caller(); navigateTo(absURL(url, 'replace', undefined, by), true, false, by); }
   reload() { N.reload(); }
   toString() { return curURL(); }
   get ancestorOrigins() { return [...frameOrigins]; }
@@ -90,6 +91,7 @@ for (const [name, i] of [['href', -1], ['origin', 9], ['protocol', 0], ['host', 
     get() { if (i < 0) return curURL(); const p = N.urlParts(curURL()); return p ? p[i] : ''; },
     set(v) {
       if (i === 9) return;
+      const by = N.caller();
       const cur = curURL();
       if (i === 8) {
         // Location の hash は空でも「#」を残し、同じなら何もしない
@@ -98,7 +100,7 @@ for (const [name, i] of [['href', -1], ['origin', 9], ['protocol', 0], ['host', 
         if (nu !== cur) navigateTo(nu, false);
         return;
       }
-      navigateTo(i < 0 ? absURL(v, 'Location', 'href') : N.urlSet(cur, i, String(v)), false);
+      navigateTo(i < 0 ? absURL(v, 'Location', 'href', by) : N.urlSet(cur, i, String(v)), false, false, by);
     },
   });
 }
@@ -108,10 +110,10 @@ defG('Location', Location);
   const loc = new Location(tok);
   Object.defineProperty(gl, 'location', {
     get() { return loc; },
-    set(v) { navigateTo(absURL(v, 'Window', 'location'), false); },
+    set(v) { const by = N.caller(); navigateTo(absURL(v, 'Window', 'location', by), false, false, by); },
     enumerable: true, configurable: true,
   });
-  Object.defineProperty(document, 'location', { get() { return loc; }, set(v) { navigateTo(absURL(v, 'Document', 'location'), false); }, enumerable: true, configurable: true });
+  Object.defineProperty(document, 'location', { get() { return loc; }, set(v) { const by = N.caller(); navigateTo(absURL(v, 'Document', 'location', by), false, false, by); }, enumerable: true, configurable: true });
 }
 
 // ---- history ----

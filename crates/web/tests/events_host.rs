@@ -45,7 +45,7 @@ function everywhere() { e.attachShadow({ mode: "open" }).addEventListener("wheel
         let doc = &web::page(vm).doc;
         let name = doc.atoms().get("id").unwrap();
         let node = doc.descendants(doc.root()).find(|&n| doc.attr(n, name) == Some(id)).unwrap();
-        events::may_hold_wheel(vm, node)
+        events::may_hold_wheel(web::page(vm), node)
     };
     // window と document に付けたものは、指定しなければ passive になる
     assert_eq!(["a", "a1", "b", "b1", "c1", "d1", "e"].map(|id| holds(&vm, id)), [true, true, false, false, true, true, false]);

@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod agent;
 mod attrs;
 mod ariaref;
 mod attrsteps;

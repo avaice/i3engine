@@ -35,49 +35,53 @@ fn find(vm: &Vm, o: Value) -> Option<Handlers> {
     if !vm.heap_is_object(o) || vm.obj_kind(o) != ObjKind::Host {
         return None;
     }
-    let t = vm.fixed(o, 0);
-    if !t.is_smi() {
-        return None;
-    }
-    let t = t.as_smi();
+    let t = vm.host_tag(o)?;
     page(vm).exotics.iter().find(|e| e.0 == t).map(|e| e.1)
 }
 
-fn get(vm: &mut Vm, o: Value, k: Value) -> R<Option<Value>> {
-    match find(vm, o) {
-        Some(h) => (h.get)(vm, o, k),
-        None => Ok(None),
-    }
-}
-fn set(vm: &mut Vm, o: Value, k: Value, v: Value) -> R<bool> {
-    match find(vm, o) {
-        Some(h) => (h.set)(vm, o, k, v),
-        None => Ok(false),
-    }
-}
-fn delete(vm: &mut Vm, o: Value, k: Value) -> R<Option<bool>> {
-    match find(vm, o) {
-        Some(h) => (h.delete)(vm, o, k),
-        None => Ok(None),
-    }
-}
-fn keys(vm: &mut Vm, o: Value, out: &mut Vec<Value>) -> R<()> {
-    match find(vm, o) {
-        Some(h) => (h.keys)(vm, o, out),
-        None => Ok(()),
+/// o の中身を持つ Realm で f をする
+fn inside<T>(vm: &mut Vm, o: Value, f: impl FnOnce(&mut Vm) -> T) -> T {
+    match vm.host_realm(o) {
+        Some(realm) if realm != vm.current_realm() => vm.with_realm(realm, f),
+        _ => f(vm),
     }
 }
 
+fn get(vm: &mut Vm, o: Value, k: Value) -> R<Option<Value>> {
+    inside(vm, o, |vm| match find(vm, o) {
+        Some(h) => (h.get)(vm, o, k),
+        None => Ok(None),
+    })
+}
+fn set(vm: &mut Vm, o: Value, k: Value, v: Value) -> R<bool> {
+    inside(vm, o, |vm| match find(vm, o) {
+        Some(h) => (h.set)(vm, o, k, v),
+        None => Ok(false),
+    })
+}
+fn delete(vm: &mut Vm, o: Value, k: Value) -> R<Option<bool>> {
+    inside(vm, o, |vm| match find(vm, o) {
+        Some(h) => (h.delete)(vm, o, k),
+        None => Ok(None),
+    })
+}
+fn keys(vm: &mut Vm, o: Value, out: &mut Vec<Value>) -> R<()> {
+    inside(vm, o, |vm| match find(vm, o) {
+        Some(h) => (h.keys)(vm, o, out),
+        None => Ok(()),
+    })
+}
+
 fn caps(vm: &mut Vm, o: Value) -> u16 {
-    match find(vm, o) {
+    inside(vm, o, |vm| match find(vm, o) {
         Some(h) => (h.caps)(vm, o),
         None => 0,
-    }
+    })
 }
 
 /// 呼び出せるのは document.all だけ
 fn call(vm: &mut Vm, o: Value, _: Value, args: &[Value]) -> R<Value> {
-    crate::lists::all_call(vm, o, args)
+    inside(vm, o, |vm| crate::lists::all_call(vm, o, args))
 }
 
 pub(crate) fn install(vm: &mut Vm) {

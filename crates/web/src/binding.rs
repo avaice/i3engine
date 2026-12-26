@@ -581,7 +581,7 @@ fn new_wrapper(vm: &mut Vm, n: NodeId, proto: Value) -> Value {
     // Document と form は名前つきプロパティ（legacy platform object）を持つので exotic にする
     let shape = if page(vm).doc.kind(n) == NodeKind::Document || page(vm).doc.is_html(n, engine::names::FORM) { vm.exotic_shape(proto, 4) } else { vm.root_shape(ObjKind::Host, proto, 4) };
     let o = vm.new_object(shape);
-    vm.set_fixed(o, 0, Value::smi(TAG_NODE));
+    vm.set_fixed(o, 0, vm.host_value(TAG_NODE));
     vm.set_fixed(o, 1, Value::smi(i as i32));
     let p = page(vm);
     if p.wrappers.len() <= i {
@@ -601,7 +601,7 @@ pub fn wrap_opt(vm: &mut Vm, n: Option<NodeId>) -> Value {
 
 /// 値がノードのラッパーなら、そのノード
 pub fn node_of(vm: &Vm, v: Value) -> Option<NodeId> {
-    if !vm.heap_is_object(v) || vm.obj_kind(v) != ObjKind::Host || vm.fixed(v, 0) != Value::smi(TAG_NODE) {
+    if !vm.heap_is_object(v) || vm.obj_kind(v) != ObjKind::Host || vm.fixed(v, 0) != vm.host_value(TAG_NODE) {
         return None;
     }
     Some(NodeId::from_index(vm.fixed(v, 1).as_smi() as usize))
