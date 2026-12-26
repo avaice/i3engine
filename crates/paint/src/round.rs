@@ -87,6 +87,12 @@ impl Round {
         (pick(self.r[0], self.r[3]), pick(self.r[1], self.r[2]))
     }
 
+    /// 角の行を除いた範囲
+    pub fn middle(&self) -> Bounds {
+        let (top, bottom) = self.corner_rows();
+        Bounds { y0: self.b.y0 + top, y1: self.b.y1 - bottom, ..self.b }
+    }
+
     // 角の行がある範囲（上から数える行数, 下から数える行数）
     fn corner_rows(&self) -> (i32, i32) {
         let n = |a: i32, b: i32| (a.max(b) + UNIT - 1) / UNIT;

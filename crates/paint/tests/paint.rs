@@ -715,3 +715,53 @@ fn combined_text_fits_in_one_em() {
         assert!(ink > 50, "{ink}");
     }
 }
+
+// 後で塗りつぶされる所を省いて描いても、省かないときと同じになる。何も描かない Backdrop が先頭にあれば省かない
+#[test]
+fn skipping_covered_places_does_not_change_pixels() {
+    use layout::{LineKind, Shape};
+    let mut seed = 5u64;
+    let mut random = |max: i32| random(&mut seed, max);
+    for round in 0..400 {
+        let mut list = DisplayList { background: 0xFFFF_FFFF, ..DisplayList::default() };
+        list.images.extend(["solid", "half", "frame"].map(String::from));
+        for radius in [0, 160, 1200] {
+            list.shapes.push(Shape { radii: [radius; 8], width: [0; 4], color: [0; 4], style: [LineKind::Solid; 4], gap: [0; 2] });
+        }
+        let mut open = 0;
+        for _ in 0..3 + random(12) {
+            let (w, h) = if random(3) == 0 { (random(200), random(200)) } else { (400 + random(400), 300 + random(400)) };
+            let rect = Rect { x: random(120) - 60, y: random(120) - 60, w, h };
+            let color = [0xFF00_0000, 0x8000_0000][random(4) as usize / 3] | random(0xFF_FFFF) as u32;
+            let shape = random(3) as u32;
+            let item = match random(9) {
+                0 | 1 => Item::Rect { rect, color },
+                2 => Item::RRect { rect, color, shape, thumb: false },
+                3 | 4 => Item::Image { rect, image: random(3) as u32, pixelated: true },
+                5 => Item::PushRound { rect, shape },
+                6 => Item::PushClip { rect },
+                7 => Item::PushOpacity { rect, alpha: [255, 128][random(2) as usize], transform: u32::MAX },
+                _ if open > 0 => Item::PopClip,
+                _ => continue,
+            };
+            open += match item {
+                Item::PushRound { .. } | Item::PushClip { .. } | Item::PushOpacity { .. } => 1,
+                Item::PopClip => -1,
+                _ => 0,
+            };
+            list.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item });
+        }
+        list.entries.extend((0..open).map(|_| Entry { top: 0, bottom: 0, item: Item::PopClip }));
+        let mut plain = list.clone();
+        let nothing = Rect { x: 0, y: -10_000, w: 0, h: 20_000 };
+        plain.entries.insert(0, Entry { top: nothing.y, bottom: 10_000, item: Item::Backdrop { rect: nothing, shape: 0, filter: (0, 0) } });
+        let draw = |list: DisplayList| {
+            let mut painter = painter(list);
+            painter.add_image("solid", solid(8, 8, 0xFF20_4060));
+            painter.add_image("half", solid(8, 8, 0x8020_4060));
+            painter.add_frame("frame", vec![0x40_8020; 64], (8, 8), (8, 8));
+            whole(&mut painter, ALL, (0, 0), None)
+        };
+        assert!(draw(list) == draw(plain), "{round}");
+    }
+}

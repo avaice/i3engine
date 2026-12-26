@@ -95,6 +95,7 @@ impl Pass<'_> {
                 space: None,
                 twin: None,
                 apart: true,
+                hidden: None,
             };
             let mut skip = 0usize;
             for i in range.clone() {
