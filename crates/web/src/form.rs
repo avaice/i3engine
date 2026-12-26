@@ -1014,10 +1014,19 @@ fn send(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) {
     let p = page(vm);
     let by = submitter.filter(|&s| p.doc.attr(s, names::FORMTARGET).is_some());
     let (el, attr) = by.map_or((form, names::TARGET), |s| (s, names::FORMTARGET));
-    if matches!(crate::host::destination(&p.doc, el, attr), crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
+    let to = crate::host::destination(&p.doc, el, attr);
+    if matches!(to, crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
         return;
     }
-    p.embedder.submit_form(&p.doc, form, submitter);
+    let here = to == crate::host::Destination::Here || to == crate::host::Destination::Outer && !p.frames.inner();
+    let replace = here && !events::loaded(vm); // 文書を読み終わる前
+    let action = submitter.and_then(|s| p.doc.attr(s, names::FORMACTION)).or_else(|| p.doc.attr(form, names::ACTION)).unwrap_or("");
+    // 送り先がなければ文書の URL なので、移る
+    if here && (action.is_empty() || crate::reflect::with_base(vm, |base| crate::url::Url::parse(action, base)).is_some_and(|url| crate::refresh::leaves(&url))) {
+        crate::refresh::leave(vm);
+    }
+    let p = page(vm);
+    p.embedder.submit_form(&p.doc, form, submitter, replace);
 }
 
 /// submit イベントを出し、キャンセルされなければ送る

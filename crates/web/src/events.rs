@@ -2606,6 +2606,7 @@ pub fn fire_load(vm: &mut Vm) {
     let _ = dispatch(vm, ev, Target::Window, true, true);
     vm.roots.pop();
     page(vm).events.loaded = true;
+    crate::refresh::loaded(vm);
 }
 
 /// load イベントを出し終えたか

@@ -75,6 +75,7 @@ function navigateTo(h, replace, link = false) {
   N.navigate(h, !!replace);
 }
 N.followLink = (h) => navigateTo(h, false, true);
+N.refresh = (h) => navigateTo(h, true);
 class Location {
   constructor(t) { if (t !== tok) illegal(); }
   assign(url) { navigateTo(absURL(url, 'assign'), false); }
@@ -153,6 +154,8 @@ class History {
   go(delta = 0) {
     delta = Math.trunc(Number(delta)) || 0;
     if (delta === 0) { N.reload(); return; }
+    const hs = histInit(), to = hs.idx + delta;
+    if (!hs.entries[to] && to >= -hs.before && to < hs.entries.length + hs.after) N.leave(); // 別の文書へ
     setTimeout(() => { if (!N.histStep(delta)) N.histGo(delta); }, 0);
   }
   back() { this.go(-1); }

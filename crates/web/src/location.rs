@@ -175,11 +175,15 @@ fn set_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn navigate(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let u = rs(vm, arg(args, 0))?;
     let replace = vm.to_boolean(arg(args, 1));
+    if Url::parse(&u, None).is_some_and(|url| crate::refresh::leaves(&url)) {
+        crate::refresh::leave(vm);
+    }
     page(vm).embedder.navigate(&u, replace);
     Ok(Value::UNDEFINED)
 }
 
 fn reload(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    crate::refresh::leave(vm);
     page(vm).embedder.reload();
     Ok(Value::UNDEFINED)
 }
@@ -199,6 +203,12 @@ fn hist_update(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let state = rs(vm, arg(args, 2))?;
     let manual = vm.to_boolean(arg(args, 4));
     page(vm).embedder.history_change(step, &HistoryEntry { url: u, state, manual });
+    Ok(Value::UNDEFINED)
+}
+
+/// leave(): 別の文書への移動を、これから頼む
+fn leave(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    crate::refresh::leave(vm);
     Ok(Value::UNDEFINED)
 }
 
@@ -305,6 +315,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "fragment", 1, fragment);
     builtins::method(vm, n, "loaded", 0, loaded);
     builtins::method(vm, n, "histGo", 1, hist_go);
+    builtins::method(vm, n, "leave", 0, leave);
     builtins::method(vm, n, "env", 0, env);
     builtins::method(vm, n, "resizeWindow", 2, resize_window);
     builtins::method(vm, n, "ua", 0, user_agent);
