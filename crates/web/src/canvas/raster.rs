@@ -13,13 +13,17 @@ pub fn apply(m: &Mat, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
+/// a × b（b を先に掛ける）
+pub fn concat(a: &Mat, b: &Mat) -> Mat {
+    [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+}
+
 pub fn invert(m: &Mat) -> Option<Mat> {
     let det = m[0] * m[3] - m[1] * m[2];
     if det == 0.0 || !det.is_finite() {
         return None;
     }
-    let id = 1.0 / det;
-    let (a, b, c, d) = (m[3] * id, -m[1] * id, -m[2] * id, m[0] * id);
+    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
     Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
 }
 
@@ -112,9 +116,22 @@ pub struct Mask {
     pub a: Vec<u8>,
 }
 
+// 負でない数の切り捨てと切り上げ
+fn down(x: f64) -> usize {
+    x as usize
+}
+
+fn up(x: f64) -> usize {
+    let n = x as usize;
+    n + usize::from((n as f64) < x)
+}
+
+// 画素ごとの、左隣からの濃さの差
 struct Acc {
     a: Vec<f32>,
     stride: usize,
+    /// 行ごとの、書いた列の範囲（両端を含む）
+    rows: Vec<(usize, usize)>,
     w: f64,
     h: f64,
 }
@@ -178,21 +195,36 @@ impl Acc {
     fn seg(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, dir: f32) {
         let dxdy = (x1 - x0) / (y1 - y0);
         let mut x = x0;
-        let ystart = floor(y0) as usize;
-        let yend = (ceil(y1) as usize).min(self.h as usize);
+        let ystart = down(y0);
+        let yend = up(y1).min(self.h as usize);
+        // 線分が行の一部だけを通るのは、最初と最後の行だけ
+        let height = |y: usize| if y > ystart && y + 1 < yend { 1.0 } else { ((y + 1) as f64).min(y1) - (y as f64).max(y0) };
+        if dxdy == 0.0 {
+            let xi = down(x);
+            let part = (x - xi as f64) as f32;
+            for y in ystart..yend {
+                let d = height(y) as f32 * dir;
+                let row = &mut self.rows[y];
+                *row = (row.0.min(xi), row.1.max(xi + 1));
+                let cells = &mut self.a[y * self.stride + xi..][..2];
+                cells[0] += d - d * part;
+                cells[1] += d * part;
+            }
+            return;
+        }
         for y in ystart..yend {
             let ls = y * self.stride;
-            let dy = ((y + 1) as f64).min(y1) - (y as f64).max(y0);
+            let dy = height(y);
             if dy <= 0.0 {
                 continue;
             }
             let xn = (x + dxdy * dy).clamp(0.0, self.w);
             let d = dy as f32 * dir;
             let (xa, xb) = if x < xn { (x, xn) } else { (xn, x) };
-            let xaf = floor(xa);
-            let xai = xaf as usize;
-            let xbc = ceil(xb);
-            let xbi = xbc as usize;
+            let (xai, xbi) = (down(xa), up(xb));
+            let (xaf, xbc) = (xai as f64, xbi as f64);
+            let row = &mut self.rows[y];
+            *row = (row.0.min(xai), row.1.max(xbi).max(xai + 1));
             if xbi <= xai + 1 {
                 let xmf = (0.5 * (x + xn) - xaf) as f32;
                 self.a[ls + xai] += d - d * xmf;
@@ -251,7 +283,7 @@ pub fn rasterize(subs: &[Sub], evenodd: bool, bounds: (i32, i32, i32, i32)) -> O
     }
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let stride = w + 2;
-    let mut acc = Acc { a: alloc::vec![0.0; stride * h + 2], stride, w: w as f64, h: h as f64 };
+    let mut acc = Acc { a: alloc::vec![0.0; stride * h + 2], stride, rows: alloc::vec![(usize::MAX, 0); h], w: w as f64, h: h as f64 };
     let (ox, oy) = (x0 as f64, y0 as f64);
     for s in subs {
         let n = s.pts.len();
@@ -264,19 +296,41 @@ pub fn rasterize(subs: &[Sub], evenodd: bool, bounds: (i32, i32, i32, i32)) -> O
             acc.line((p.0 - ox, p.1 - oy), (q.0 - ox, q.1 - oy));
         }
     }
+    let cover = |sum: f32| {
+        let t = sum.abs();
+        let v = if evenodd {
+            let m = t - 2.0 * down(f64::from(t) / 2.0) as f32;
+            if m > 1.0 { 2.0 - m } else { m }
+        } else {
+            t.min(1.0)
+        };
+        (v * 255.0 + 0.5) as u8
+    };
     let mut a = alloc::vec![0u8; w * h];
-    for y in 0..h {
-        let mut sum = 0.0f32;
-        for x in 0..w {
-            sum += acc.a[y * stride + x];
-            let t = if sum < 0.0 { -sum } else { sum };
-            let v = if evenodd {
-                let m = t - 2.0 * floor(f64::from(t) / 2.0) as f32;
-                if m > 1.0 { 2.0 - m } else { m }
-            } else {
-                t.min(1.0)
-            };
-            a[y * w + x] = (v * 255.0 + 0.5) as u8;
+    for (y, &(from, to)) in acc.rows.iter().enumerate().filter(|(_, row)| row.0 <= row.1) {
+        let (cells, out) = (&acc.a[y * stride..][..w], &mut a[y * w..][..w]);
+        let (mut sum, mut v) = (0.0f32, 0u8);
+        let mut x = from;
+        while x <= to && x < w {
+            // 差のない所は、濃さが変わらない
+            if let Some(chunk) = cells[x..].first_chunk::<8>() {
+                if chunk.iter().fold(0, |bits, c| bits | c.to_bits()) << 1 == 0 {
+                    out[x..x + 8].fill(v);
+                    x += 8;
+                    continue;
+                }
+            }
+            for x in x..(x + 8).min(w) {
+                if cells[x] != 0.0 {
+                    sum += cells[x];
+                    v = cover(sum);
+                }
+                out[x] = v;
+            }
+            x += 8;
+        }
+        if x < w {
+            out[x..].fill(v);
         }
     }
     Some(Mask { x0, y0, w, h, a })

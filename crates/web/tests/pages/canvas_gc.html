@@ -4,10 +4,27 @@ const junk = () => { const j = []; for (let i = 0; i < 2000000; i++) j.push({ i 
 const only = (() => { const c = document.createElement('canvas'); c.width = 5; return c.getContext('2d'); })();
 const cache = new WeakMap(), key = {};
 (() => { const c = document.createElement('canvas'); c.getContext('2d').lineWidth = 7; cache.set(key, c); })();
+// スタイルのオブジェクトは、save() した状態だけが持っていても残る
+const held = (() => {
+  const x = document.createElement('canvas').getContext('2d'), g = x.createLinearGradient(0, 0, 1, 0);
+  g.mark = 1;
+  g.addColorStop(0, 'red');
+  x.fillStyle = g;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 1;
+  tile.getContext('2d').fillRect(0, 0, 1, 1);
+  x.strokeStyle = x.createPattern(tile, 'repeat');
+  x.save();
+  x.fillStyle = x.strokeStyle = 'blue';
+  return x;
+})();
+const path = new Path2D('M0 0h9v9h-9z');
+// 経路は JS のヒープの外にあっても回収される
+const paths = () => { for (let i = 0; i < 300; i++) { const p = new Path2D(); for (let j = 0; j < 1000; j++) p.rect(j, j, 9, 9); } };
 let bad = 0;
 const steps = [
   () => { for (let i = 0; i < 100; i++) { const c = document.createElement('canvas'); c.width = 37; const x = c.getContext('2d'); x.fillRect(0, 0, 37, 150); } },
-  junk,
+  () => { junk(); paths(); },
   () => {
     for (let i = 0; i < 100; i++) {
       const c = document.createElement('canvas'), x = c.getContext('2d');
@@ -21,6 +38,32 @@ const next = () => {
   if (k < 9) return setTimeout(next);
   only.fillRect(0, 0, 1, 1);
   console.log(bad, only.canvas.width, only.getImageData(0, 0, 1, 1).data[3], cache.get(key).getContext('2d').lineWidth);
+  held.restore();
+  held.fill(path);
+  held.translate(20, 0);
+  held.stroke(path);
+  const alpha = (x, y) => held.getImageData(x, y, 1, 1).data.join();
+  console.log(held.fillStyle.mark, alpha(5, 5), alpha(20, 5), alpha(25, 5));
+  setTimeout(shift);
+};
+// drawImage の引数の変換中に前の canvas が回収されて番号がずれても、同じ canvas に描く
+const shift = () => {
+  const last = document.createElement('canvas').getContext('2d');
+  let calls = 0;
+  const width = { valueOf() { calls++; junk(); return 1; } };
+  last.drawImage({ nodeType: 1, localName: 'canvas', width, height: 1, getContext: () => only }, 0, 0, 1, 1);
+  console.log(calls > 0, last.getImageData(0, 0, 1, 1).data[3]);
+  // 複製の途中で、使わなくなった Path2D が回収されても、元と同じ経路になる
+  let wrong = 0;
+  for (let i = 0; i < 60; i++) {
+    for (let j = 0; j < 200; j++) new Path2D('M0 0');
+    const from = new Path2D();
+    for (let j = 0; j < 4000; j++) from.rect(i, 0, 1, 1);
+    for (let j = 0; j < 200; j++) new Path2D('M0 0');
+    const copy = new Path2D(from);
+    if (!last.isPointInPath(copy, i + 0.5, 0.5) || last.isPointInPath(copy, i + 1.5, 0.5)) wrong++;
+  }
+  console.log(wrong);
 };
 setTimeout(next);
 </script>
