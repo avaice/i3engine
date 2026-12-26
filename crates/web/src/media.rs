@@ -44,9 +44,17 @@ struct Slot {
     source: Option<u32>,
 }
 
+impl Slot {
+    fn playing(&self) -> bool {
+        self.source.is_some() && !self.player.paused()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     players: Vec<Slot>,
+    /// 音声の機器を使っている要素（最初の再生中の要素。なければ、最後に使った要素）
+    speaker: Option<NodeId>,
     sources: Vec<Option<Rc<RefCell<MediaSource>>>>,
     /// JS の sourceEvents(番号, [名前, SourceBuffer の番号, ...])
     source_events: Option<Value>,
@@ -189,17 +197,21 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
 pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>, mut put: impl FnMut(Output)) {
     vm.note_stack();
     crate::dom::housekeeping(vm);
-    let mut audio = audio_queued;
     let mut ticked = Vec::new();
-    for s in page(vm).media.players.iter_mut().filter(|s| s.source.is_some()) {
-        // 音声の機器は、最初の再生中の要素が使う
-        let a = if s.player.paused() { None } else { audio.take() };
-        let t = s.player.tick(now_ms, a);
-        if !t.pcm.is_empty() || t.frame.is_some() || t.stop_audio {
-            put(Output { node: s.node, pcm: t.pcm, frame: t.frame, stop_audio: t.stop_audio });
+    let media = &mut page(vm).media;
+    let (last, speaker) = (media.speaker, media.players.iter().find(|s| s.playing()).map(|s| s.node));
+    let passed = speaker.is_some() && last.is_some() && speaker != last;
+    for s in media.players.iter_mut().filter(|s| s.source.is_some()) {
+        let speaks = speaker == Some(s.node);
+        let t = s.player.tick(now_ms, audio_queued.filter(|_| speaks).map(|queued| if passed { 0 } else { queued }));
+        // 列の音を捨てるのは、いま使う要素だけ（前の要素の残りも捨てる）。いなければ、最後に使った要素
+        let stop_audio = if speaks { t.stop_audio || passed } else { t.stop_audio && speaker.is_none() && last == Some(s.node) };
+        if !t.pcm.is_empty() || t.frame.is_some() || stop_audio {
+            put(Output { node: s.node, pcm: t.pcm, frame: t.frame, stop_audio });
         }
         ticked.push((s.node, s.source, t.events));
     }
+    media.speaker = speaker.or(last);
     for (node, source, events) in ticked {
         let p = page(vm);
         let waiting = p.media.players.iter().any(|s| s.node == node && s.can_autoplay && s.player.paused());
@@ -222,10 +234,13 @@ pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>, mut put: impl
 /// スクリプトが続けて動いている間に、再生中の音とフレームだけを進める。JS を動かさず、JS のヒープにも触らないので、
 /// インタプリタの途中から呼べる。イベントは次の `tick` が出す
 pub fn advance(vm: &Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output> {
-    let mut audio = audio_queued;
     let mut out = Vec::new();
-    for s in page(vm).media.players.iter_mut().filter(|s| s.source.is_some() && !s.player.paused()) {
-        let t = s.player.advance(now_ms, audio.take());
+    let media = &mut page(vm).media;
+    for (i, s) in media.players.iter_mut().filter(|s| s.playing()).enumerate() {
+        if i == 0 && media.speaker != Some(s.node) {
+            continue; // 音の機器を使う要素が替わった。次の tick が切り替える
+        }
+        let t = s.player.advance(now_ms, audio_queued.filter(|_| i == 0));
         if !t.pcm.is_empty() || t.frame.is_some() {
             out.push(Output { node: s.node, pcm: t.pcm, frame: t.frame, stop_audio: false });
         }

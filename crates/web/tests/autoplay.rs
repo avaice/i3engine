@@ -178,6 +178,36 @@ fn autoplay() {
     }
     assert!(both);
 
+    // 前にある x を再生すると、音の機器が y から x に替わる。y の残りの音だけを捨てて、x の音は捨てない
+    for pause in ["", "x.onplay = () => y.pause()"] {
+        let mut r = Run::new(Allowed, "<video id=x src=a.mp4></video><video id=y src=a.mp4></video>", "x.load(); y.load()");
+        r.wait(3000);
+        let ids = ["x", "y"].map(|id| r.page.doc.element_by_id(r.page.doc.root(), id).unwrap());
+        let tick = |r: &mut Run, queued: usize| {
+            *r.now.borrow_mut() += 10.0;
+            let (now, mut out) = (*r.now.borrow() as u64, Vec::new());
+            media::tick(&mut r.vm, now, Some(queued), |o| out.push((o.node, o.pcm.len() / 2, o.stop_audio)));
+            out.retain(|o| o.1 > 0 || o.2);
+            out
+        };
+        r.js(&format!("{pause}; y.play()"));
+        let out = tick(&mut r, 0);
+        assert!(matches!(out[..], [(node, 1.., false)] if node == ids[1]), "{out:?}");
+        let queued = out[0].1;
+        tick(&mut r, queued - 480);
+        r.js("x.play()");
+        assert!(media::advance(&r.vm, *r.now.borrow() as u64, Some(queued)).iter().all(|o| o.pcm.is_empty()));
+        let out = tick(&mut r, queued - 480);
+        assert!(matches!(out[..], [(node, 4800.., true)] if node == ids[0]), "{out:?}");
+        for _ in 0..5 {
+            let out = tick(&mut r, out[0].1 - 480);
+            assert!(out.iter().all(|&(node, _, stop)| node == ids[0] && !stop), "{out:?}");
+        }
+        r.js("x.pause()");
+        let out = tick(&mut r, 4800);
+        assert!(out.iter().any(|o| o.2), "{out:?}");
+    }
+
     let query = "for (const d of [{ name: 'clipboard-write' }, { name: 'x' }, {}]) navigator.permissions.query(d).then((s) => console.log(s.name, s.state), (e) => console.log(e.name))";
     assert_eq!(Run::new(Allowed, "", query).take(), "clipboard-write granted TypeError TypeError");
     assert_eq!(Run::new(AfterActivation, "", query).take(), "clipboard-write prompt TypeError TypeError");
