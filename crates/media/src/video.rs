@@ -6,7 +6,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 /// 仕事を別のスレッドで動かす関数。頼んだ順に動かす
@@ -38,9 +38,11 @@ struct Work {
 }
 
 impl Work {
-    fn run(&mut self) {
+    /// skip が立ったら、残りは復号しない
+    fn run(&mut self, skip: &AtomicBool) {
         for step in core::mem::take(&mut self.steps) {
             match step {
+                Step::Sample(..) | Step::Flush if skip.load(Ordering::Relaxed) => continue,
                 Step::Open(avcc) => {
                     self.dec = h264::Decoder::from_avcc(&avcc).ok();
                     self.out.push(if self.dec.is_some() { Out::Opened } else { Out::Fatal });
@@ -68,10 +70,28 @@ impl Work {
     }
 }
 
-/// 別のスレッドに渡した Work の戻る所
-struct Return(AtomicPtr<Work>);
+/// 別のスレッドに渡した Work。始まるまでは todo に、終わったら done にある
+#[derive(Default)]
+struct Away {
+    todo: Slot,
+    done: Slot,
+    /// 結果が要らなくなった
+    skip: AtomicBool,
+}
 
-impl Return {
+impl Away {
+    fn run(&self) {
+        if let Some(mut work) = self.todo.take() {
+            work.run(&self.skip);
+            self.done.put(work);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slot(AtomicPtr<Work>);
+
+impl Slot {
     fn put(&self, work: Box<Work>) {
         self.0.store(Box::into_raw(work), Ordering::Release);
     }
@@ -83,7 +103,7 @@ impl Return {
     }
 }
 
-impl Drop for Return {
+impl Drop for Slot {
     fn drop(&mut self) {
         self.take();
     }
@@ -100,7 +120,7 @@ pub(crate) struct Decoded {
 pub(crate) struct VideoPipe {
     /// 復号器と、まだしていない頼み。別のスレッドで復号している間は None
     work: Option<Box<Work>>,
-    away: Option<Arc<Return>>,
+    away: Option<Arc<Away>>,
     background: Option<Background>,
     /// away の結果は、シークの前のもの
     stale: bool,
@@ -169,7 +189,7 @@ impl VideoPipe {
         let Some(work) = &mut self.work else { return };
         work.steps.push(step);
         if self.background.is_none() {
-            work.run();
+            work.run(&AtomicBool::new(false));
             self.collect();
         }
     }
@@ -177,19 +197,17 @@ impl VideoPipe {
     /// 頼みを別のスレッドに渡す
     fn send(&mut self) {
         let Some(background) = self.background else { return };
-        let Some(mut work) = self.work.take_if(|work| !work.steps.is_empty()) else { return };
-        let back = Arc::new(Return(AtomicPtr::new(core::ptr::null_mut())));
-        self.away = Some(back.clone());
-        background(Box::new(move || {
-            work.run();
-            back.put(work);
-        }));
+        let Some(work) = self.work.take_if(|work| !work.steps.is_empty()) else { return };
+        let away = Arc::new(Away::default());
+        away.todo.put(work);
+        self.away = Some(away.clone());
+        background(Box::new(move || away.run()));
     }
 
     /// 別のスレッドから戻っていれば、結果を受け取る。まだなら false
     fn receive(&mut self) -> bool {
-        let Some(back) = &self.away else { return true };
-        let Some(work) = back.take() else { return false };
+        let Some(away) = &self.away else { return true };
+        let Some(work) = away.done.take() else { return false };
         self.away = None;
         self.work = Some(work);
         self.collect();
@@ -201,7 +219,10 @@ impl VideoPipe {
 
     /// t の直前のキーフレームから出し直す
     pub fn seek(&mut self, t: i64, tb: &TrackBuffer) {
-        self.stale = self.away.is_some();
+        if let Some(away) = &self.away {
+            away.skip.store(true, Ordering::Relaxed);
+            self.stale = true;
+        }
         self.ask(Step::Reset);
         self.queue.clear();
         self.fed.clear();
@@ -442,5 +463,46 @@ impl VideoPipe {
         }
         // データの終わりまで出し切った
         self.flushed && self.away.is_none() && self.shown.is_some()
+    }
+}
+
+impl Drop for VideoPipe {
+    fn drop(&mut self) {
+        if let Some(away) = &self.away {
+            away.skip.store(true, Ordering::Relaxed);
+            away.todo.take(); // まだ始まっていなければ、データをすぐに放す
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static HELD: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+    /// 捨てた動画の、まだ始まっていない仕事は、標本のデータを持ち続けない
+    #[test]
+    fn drop_frees_waiting_samples() {
+        let mut pipe = VideoPipe::new(Some(|job| HELD.lock().unwrap().push(job)));
+        let data: Arc<[u8]> = Arc::from([0u8; 4]);
+        pipe.ask(Step::Sample(data.clone(), 0));
+        pipe.send();
+        assert_eq!(Arc::strong_count(&data), 2);
+        drop(pipe);
+        assert_eq!(Arc::strong_count(&data), 1);
+        for job in HELD.lock().unwrap().drain(..) {
+            job();
+        }
+    }
+
+    /// 結果が要らなくなったら、残りの標本を復号しない
+    #[test]
+    fn skip_leaves_samples() {
+        let sample = || Step::Sample(Arc::from([0u8; 4]), 0);
+        let mut work = Work { dec: None, steps: Vec::from([Step::Open(Vec::new()), sample(), sample()]), out: Vec::new() };
+        work.run(&AtomicBool::new(true));
+        assert!(matches!(work.out[..], [Out::Fatal]) && work.steps.is_empty());
     }
 }
