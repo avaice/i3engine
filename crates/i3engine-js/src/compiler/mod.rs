@@ -1185,7 +1185,7 @@ pub fn pattern_names(p: &Pattern, f: &mut impl FnMut(&str, u32)) {
 // ---- 入口 ----
 
 /// スクリプトをコンパイルして、最上位のコード（Code のセル）を返す
-pub fn compile_script(vm: &mut Vm, src: &alloc::rc::Rc<bytecode::Source>) -> Result<Value, (String, u32)> {
+pub fn compile_script(vm: &mut Vm, src: &alloc::sync::Arc<bytecode::Source>) -> Result<Value, (String, u32)> {
     let text = src.text.as_str();
     let program = jsparse::parse(text, jsparse::Options { module: false, lazy: true })
         .map_err(|e| (e.message, e.span.start))?;

@@ -23,7 +23,7 @@ pub const TAG_DATASET: i32 = 42;
 pub const TAG_ATTRMAP: i32 = 43;
 pub const TAG_ATTR: i32 = 44;
 const CACHE_DATASET: u8 = 10;
-const CACHE_ATTRS: u8 = 12;
+pub(crate) const CACHE_ATTRS: u8 = 12;
 
 fn el_of(vm: &Vm, o: Value, tag: i32) -> Option<NodeId> {
     if vm.heap_is_object(o) && vm.obj_kind(o) == ObjKind::Host && vm.fixed(o, 0) == Value::smi(tag) {
@@ -246,7 +246,7 @@ fn attr_node(vm: &mut Vm, el: NodeId, name: &str) -> R<Value> {
     vm.roots.push(map);
     let mut table = vm.fixed(map, 2);
     if !vm.heap_is_object(table) {
-        table = vm.new_plain();
+        table = vm.new_plain_with(Value::NULL, 0);
         vm.set_fixed(map, 2, table);
     }
     let key = vm.key_from_str(name);
@@ -376,6 +376,34 @@ fn attr_owner_document(vm: &mut Vm, this: Value, _: &[Value]) -> R<Value> {
         }
     };
     Ok(wrap(vm, r))
+}
+
+/// 要素の Attr の表があるか
+pub(crate) fn has_nodes(vm: &mut Vm, el: NodeId) -> bool {
+    page(vm).node_cache.contains_key(&(el.index() as u32, CACHE_ATTRS))
+}
+
+/// 要素から属性 name（名前空間と局所名は uri と local、値は value だった）が消えた。その Attr を外して、表からも消す
+pub(crate) fn removed(vm: &mut Vm, el: NodeId, name: &str, uri: Option<&str>, local: &str, value: &str) {
+    let map = attr_map(vm, el);
+    let table = vm.fixed(map, 2);
+    if !vm.heap_is_object(table) {
+        return;
+    }
+    vm.roots.push(table);
+    let key = vm.key_from_str(name);
+    vm.roots.push(key);
+    if let Ok(a) = vm.get(table, key, table)
+        && let Ok(a) = this_attr(vm, a)
+        && let (u, l) = attr_key(vm, a)
+        && (u.as_deref(), l.as_str()) == (uri, local) // 同じ名前で、名前空間の違う属性がありうる
+    {
+        if node_of(vm, vm.fixed(a, 1)) == Some(el) {
+            detach(vm, a, value);
+        }
+        let _ = vm.set(table, key, Value::UNDEFINED, table);
+    }
+    vm.roots.truncate(vm.roots.len() - 2);
 }
 
 /// 外れた Attr にする（今の値を写して持つ）
@@ -556,7 +584,7 @@ fn set_node(vm: &mut Vm, el: NodeId, a: Value) -> R<Value> {
     vm.roots.push(map);
     let mut table = vm.fixed(map, 2);
     if !vm.heap_is_object(table) {
-        table = vm.new_plain();
+        table = vm.new_plain_with(Value::NULL, 0);
         vm.set_fixed(map, 2, table);
     }
     let key = vm.key_from_str(&name);
@@ -692,8 +720,8 @@ fn create_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 }
 
 pub(crate) fn init(vm: &mut Vm) {
-    exotic::register(TAG_DATASET, Handlers { get: dataset_get, set: dataset_set, delete: dataset_delete, keys: dataset_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
-    exotic::register(TAG_ATTRMAP, Handlers { get: map_get, set: no_set, delete: no_delete, keys: map_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES });
+    exotic::register(vm, TAG_DATASET, Handlers { get: dataset_get, set: dataset_set, delete: dataset_delete, keys: dataset_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
+    exotic::register(vm, TAG_ATTRMAP, Handlers { get: map_get, set: no_set, delete: no_delete, keys: map_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES });
     for i in [iface::HTML_ELEMENT, iface::SVG_ELEMENT] {
         let o = proto(vm, i);
         accessor(vm, o, "dataset", Some(dataset), None);

@@ -25,7 +25,7 @@ impl Vm {
     /// 組み込み関数を呼ぶ前に、その Realm へ移る（natives の番号を返す）
     #[inline]
     pub(crate) fn native_enter(&mut self, f: Value) -> usize {
-        jsparse::pulse::spend(&mut self.pulse, 16);
+        self.spend(16);
         let v = self.fixed(f, 0).as_smi() as u32;
         if self.multi_realm {
             self.switch_realm(v >> NATIVE_INDEX_BITS);

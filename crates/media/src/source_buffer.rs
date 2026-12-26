@@ -4,6 +4,7 @@ use crate::mime::Limits;
 use crate::time::{INF, TimeRanges, ticks_to_us};
 use crate::track::{Codec, Config, Frame, TrackBuffer};
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use mp4::{Demuxer, Event, Moov, Mp4File, Sample, TrackKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,7 +40,7 @@ pub(crate) struct TrackState {
     last_dur: i64,
     need_rap: bool,
     /// append window の前で落とした最後の音声フレーム（次のフレームの復号の下準備に使う）
-    preroll: Option<Rc<[u8]>>,
+    preroll: Option<Arc<[u8]>>,
 }
 
 impl TrackState {
@@ -358,7 +359,7 @@ impl SourceBuffer {
             if is_audio && pts < ws && end > ws && end <= we {
                 trim = ws - pts;
             } else {
-                st.preroll = if is_audio && end <= ws { Some(Rc::from(s.data)) } else { None };
+                st.preroll = if is_audio && end <= ws { Some(Arc::from(s.data)) } else { None };
                 st.need_rap = true;
                 st.buf.close();
                 return;
@@ -377,7 +378,7 @@ impl SourceBuffer {
             Codec::Avc { info, .. } => !key && is_disposable(&s.data, info.len_size),
             Codec::Aac { .. } => false,
         };
-        let f = Frame { data: Rc::from(s.data), pts, dur, key, disposable, trim, preroll };
+        let f = Frame { data: Arc::from(s.data), pts, dur, key, disposable, trim, preroll };
         let cfg = st.cfg.clone();
         if !st.buf.push(f, &cfg) {
             st.need_rap = true;

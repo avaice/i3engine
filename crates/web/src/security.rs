@@ -4,7 +4,7 @@
 //! `check` を、応答が来たら `cors_ok` を呼ぶ。スクリプトの実行と eval はここで止める。
 
 use alloc::format;
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -32,7 +32,7 @@ pub enum Storage {
 /// 文書を開くときにアプリが決める（`Page::set_security`）
 #[derive(Clone, Default)]
 pub struct Context {
-    pub csp: Rc<Policies>,
+    pub csp: Arc<Policies>,
     pub sandbox: Sandbox,
     /// アプリの文書。file: どうしを同じ出どころとして扱う
     pub app: bool,
@@ -54,7 +54,7 @@ pub struct Client {
     pub url: String,
     /// 出どころ（不透明なら "null"）
     pub origin: String,
-    pub csp: Rc<Policies>,
+    pub csp: Arc<Policies>,
     pub app: bool,
     pub secure: bool,
     pub third_party: bool,
@@ -762,7 +762,7 @@ fn js_worker(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
 pub(crate) fn worker_policy(vm: &mut Vm, text: &str) {
     let mut csp = Policies::default();
     csp.add(text, &page(vm).url, false);
-    let context = Context { csp: Rc::new(csp), ..page(vm).security.clone() };
+    let context = Context { csp: Arc::new(csp), ..page(vm).security.clone() };
     crate::Page::set_security(vm, context);
 }
 

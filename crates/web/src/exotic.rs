@@ -11,6 +11,8 @@ use i3engine_js::vm::HostHooks;
 pub use i3engine_js::vm::{HOST_OVERRIDE_BUILTINS, HOST_PROTO_NAMES, HOST_INDEXED_GETTER, HOST_NAMED_DELETER, HOST_NAMED_GETTER, HOST_NAMED_SETTER, HOST_UNENUMERABLE_NAMES};
 use i3engine_js::{R, Value, Vm};
 
+use crate::page;
+
 #[derive(Clone, Copy)]
 pub struct Handlers {
     pub get: fn(&mut Vm, Value, Value) -> R<Option<Value>>,
@@ -21,14 +23,12 @@ pub struct Handlers {
 }
 
 /// (tag, ハンドラ)。数個なので線形探索
-static mut TABLE: Vec<(i32, Handlers)> = Vec::new();
+pub(crate) type Table = Vec<(i32, Handlers)>;
 
-pub fn register(tag: i32, h: Handlers) {
-    #[allow(static_mut_refs)]
-    unsafe {
-        TABLE.retain(|e| e.0 != tag);
-        TABLE.push((tag, h));
-    }
+pub fn register(vm: &Vm, tag: i32, h: Handlers) {
+    let table = &mut page(vm).exotics;
+    table.retain(|e| e.0 != tag);
+    table.push((tag, h));
 }
 
 fn find(vm: &Vm, o: Value) -> Option<Handlers> {
@@ -40,10 +40,7 @@ fn find(vm: &Vm, o: Value) -> Option<Handlers> {
         return None;
     }
     let t = t.as_smi();
-    #[allow(static_mut_refs)]
-    unsafe {
-        TABLE.iter().find(|e| e.0 == t).map(|e| e.1)
-    }
+    page(vm).exotics.iter().find(|e| e.0 == t).map(|e| e.1)
 }
 
 fn get(vm: &mut Vm, o: Value, k: Value) -> R<Option<Value>> {

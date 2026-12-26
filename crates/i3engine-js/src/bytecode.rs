@@ -346,12 +346,12 @@ pub struct Source {
     pub text: String,
     pub name: String,
     /// 各行の先頭の位置（行・桁を初めて求めるときに作る）
-    lines: core::cell::OnceCell<Vec<u32>>,
+    lines: crate::once::Once<Vec<u32>>,
 }
 
 impl Source {
     pub fn new(text: String, name: String) -> Source {
-        Source { text, name, lines: core::cell::OnceCell::new() }
+        Source { text, name, lines: crate::once::Once::new() }
     }
 
     /// 位置から行と桁（どちらも 1 始まり）
@@ -480,7 +480,7 @@ pub struct Code {
     /// クラスの constructor なら、フィールドの初期化関数（Code のセル）
     pub fields: Value,
     /// 直接 eval の呼び出し位置ごとの、見えている名前など
-    pub evals: Vec<alloc::rc::Rc<crate::compiler::EvalSite>>,
+    pub evals: Vec<alloc::sync::Arc<crate::compiler::EvalSite>>,
 }
 
 impl Code {

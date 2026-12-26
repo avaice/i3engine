@@ -7,7 +7,7 @@ pub const WORK: i32 = 4096;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 
-/// 呼ぶ関数を決める（None なら呼ばない）。プロセスに 1 つ
+/// 呼ぶ関数を決める（None なら呼ばない）。プロセスに 1 つで、どのスレッドの Vm からも呼ばれる
 pub fn set(hook: Option<fn()>) {
     HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Relaxed);
 }
@@ -21,9 +21,10 @@ pub fn spend(left: &mut i32, work: i32) {
     }
 }
 
+/// 量を戻し、関数を呼ぶ
 #[cold]
 #[inline(never)]
-fn beat(left: &mut i32) {
+pub fn beat(left: &mut i32) {
     *left = WORK;
     let hook = HOOK.load(Ordering::Relaxed);
     if hook != 0 {

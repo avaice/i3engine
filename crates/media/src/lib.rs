@@ -31,3 +31,4 @@ pub use player::{
 pub use resample::{OUT_RATE, Resampler, resample};
 pub use source_buffer::{AppendMode, ParseError, SourceBuffer, SourceBufferId};
 pub use time::{SEC, TimeRanges, secs_to_us, us_to_secs};
+pub use video::{Background, Job};

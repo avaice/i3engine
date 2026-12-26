@@ -276,7 +276,7 @@ fn illegal(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 }
 
 pub(crate) fn init(vm: &mut Vm) {
-    exotic::register(TAG_STORAGE, Handlers { get: h_get, set: h_set, delete: h_delete, keys: h_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
+    exotic::register(vm, TAG_STORAGE, Handlers { get: h_get, set: h_set, delete: h_delete, keys: h_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
     let hold = vm.new_array(0);
     vm.persistent.push(hold);
     page(vm).storage.keys_hold = Some(hold);

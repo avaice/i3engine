@@ -2255,7 +2255,7 @@ dom/nodes/Text-wholeText.html OK 1/1
 dom/nodes/adoption.window.js OK 4/6
 dom/nodes/append-on-Document.html OK 5/5
 dom/nodes/attach-shadow-realm-after-adoption.html ERROR 0/0
-dom/nodes/attr-identity-preserved-across-gc.html OK 1/3
+dom/nodes/attr-identity-preserved-across-gc.html OK 2/3
 dom/nodes/attr-realm-preserved-across-adoption.html OK 0/1
 dom/nodes/attributes-namednodemap-cross-document.window.js OK 1/2
 dom/nodes/attributes-namednodemap.html OK 8/8

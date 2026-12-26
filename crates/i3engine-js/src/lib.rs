@@ -17,6 +17,7 @@ pub mod heap;
 pub mod interp;
 pub mod module;
 pub mod object;
+pub mod once;
 pub mod realm;
 pub mod shared;
 pub mod shape;
@@ -91,7 +92,7 @@ impl Vm {
 
     /// compile と同じ。本文をそのまま持つので、大きなスクリプトの写しを作らない
     pub fn compile_owned(&mut self, text: String, name: &str) -> Result<Value, String> {
-        let src = alloc::rc::Rc::new(bytecode::Source::new(text, String::from(name)));
+        let src = alloc::sync::Arc::new(bytecode::Source::new(text, String::from(name)));
         let gc = core::mem::replace(&mut self.gc_enabled, false);
         let r = compiler::compile_script(self, &src);
         self.gc_enabled = gc;

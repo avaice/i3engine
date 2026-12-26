@@ -608,14 +608,14 @@ pub fn run_page_heap(html: &[u8], dir: PathBuf, page_name: &str, out: Out, limit
     // PAGE_URL=<url> で文書の URL を変えられる（既定は http://test/<ファイル名>）
     let url = std::env::var("PAGE_URL").unwrap_or_else(|_| format!("http://test/{}", page_name));
     web::Page::set_url(&mut vm, &url);
-    let csp = Rc::new(web::security::Policies::read(&[], &web::page(&vm).doc, &url));
+    let csp = std::sync::Arc::new(web::security::Policies::read(&[], &web::page(&vm).doc, &url));
     web::Page::set_security(&mut vm, web::security::Context { csp, ..Default::default() });
     web::Page::start(&mut vm);
     // LIVE_HOSTS があれば実時間で動かす（時計も Date も本物）
     let live = std::env::var("LIVE_HOSTS").is_ok();
     let start = std::time::Instant::now();
     if live {
-        unsafe { i3engine_js::builtins::date::NOW = wall_now };
+        i3engine_js::builtins::date::set_now(wall_now);
     }
     // 動画: 画面の更新（16ms ごと）のつもりで進める。音声の機器は、書かれた分を実時間で消費する模擬
     let (mut frames, mut samples, mut queued, mut last, mut shown) = (0u64, 0u64, 0usize, 0.0f64, 0.0f64);

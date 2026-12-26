@@ -294,7 +294,7 @@ impl Compiler<'_, '_> {
 }
 
 /// モジュールをコンパイルする。最上位のコード（ジェネレータ関数の Code のセル）と表を返す。id はモジュールの番号
-pub fn compile_module(vm: &mut Vm, src: &alloc::rc::Rc<bytecode::Source>, id: u32) -> Result<(Value, ModuleInfo), (String, u32)> {
+pub fn compile_module(vm: &mut Vm, src: &alloc::sync::Arc<bytecode::Source>, id: u32) -> Result<(Value, ModuleInfo), (String, u32)> {
     let text = src.text.as_str();
     let program = jsparse::parse(text, jsparse::Options { module: true, lazy: true }).map_err(|e| (e.message, e.span.start))?;
     let source = vm.sources.len() as u32;
