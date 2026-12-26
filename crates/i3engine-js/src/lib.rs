@@ -26,6 +26,7 @@ pub mod value;
 mod with;
 pub mod vm;
 
+pub use jsparse::pulse;
 pub use object::R;
 pub use value::Value;
 pub use vm::Vm;

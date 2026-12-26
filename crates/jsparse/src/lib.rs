@@ -16,6 +16,7 @@ mod expr;
 mod func;
 mod lexer;
 mod parser;
+pub mod pulse;
 mod scope;
 mod stmt;
 mod stream;

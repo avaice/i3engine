@@ -516,6 +516,7 @@ impl Vm {
         if self.aborting {
             return Err(Value::HOLE);
         }
+        jsparse::pulse::spend(&mut self.pulse, 1);
         if self.frames.len() >= MAX_FRAMES || boundary && self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
@@ -1675,7 +1676,13 @@ impl Vm {
                     let key = tri!(self.to_key(*reg!(r)));
                     acc = Value::bool(tri!(self.has_property(acc, key)));
                 }
-                Op::Jump => pc = rd32(bc, pc) as usize,
+                Op::Jump => {
+                    let to = rd32(bc, pc) as usize;
+                    if to < pc {
+                        jsparse::pulse::spend(&mut self.pulse, 1);
+                    }
+                    pc = to;
+                }
                 Op::JumpIfTrue | Op::JumpIfFalse => {
                     let t = rd32(bc, pc);
                     pc += 4;

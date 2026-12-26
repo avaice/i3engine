@@ -197,6 +197,8 @@ pub(crate) struct Parser<'a> {
     pub erased: Vec<(u32, u32)>,
     /// 型注釈がつくかもしれない項（括弧の中の項）の位置
     pub ts_item: u32,
+    /// 次に pulse を呼ぶまでの仕事の量
+    pulse: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -238,6 +240,7 @@ impl<'a> Parser<'a> {
             ts: false,
             erased: Vec::new(),
             ts_item: u32::MAX,
+            pulse: crate::pulse::WORK,
         }
     }
 
@@ -533,6 +536,7 @@ impl<'a> Parser<'a> {
     /// 文の並びに 1 つ足す。残さない関数の中では捨てる
     #[inline]
     pub fn push_stmt(&mut self, stmts: &mut Vec<Stmt<'a>>, s: Stmt<'a>) {
+        crate::pulse::spend(&mut self.pulse, 8);
         if self.big_from != u32::MAX && self.prev_end.wrapping_sub(self.big_from) > BIG_BODY {
             self.discard = true;
         }
