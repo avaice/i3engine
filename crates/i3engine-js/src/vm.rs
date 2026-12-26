@@ -58,6 +58,8 @@ values_struct!(Atoms {
 const SHAPE_CACHE: usize = 64;
 /// prop_cache の数（2 の累乗）
 pub(crate) const PROP_CACHE: usize = 512;
+/// lookup_cache の数（2 の累乗）
+pub(crate) const LOOKUP_CACHE: usize = 1024;
 /// for_in_cache の数（2 の累乗）
 pub(crate) const FOR_IN_CACHE: usize = 128;
 /// レジスタのスタックの大きさ（値の数）。作り直さない
@@ -232,6 +234,8 @@ pub struct Vm {
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
     pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
+    /// 形とキーから引く、自身のプロパティの (形, キー, (スロット番号, 属性)) の表。GC で空にする
+    pub(crate) lookup_cache: Vec<(u32, u32, Option<(u32, u32)>)>,
     /// 形から引く、for-in のキーの一覧の表。GC で空にする
     pub(crate) for_in_cache: Vec<crate::interp::ForInKeys>,
     /// 試験用: この回数の確保ごとに GC する（0 はしない）
@@ -347,6 +351,7 @@ impl Vm {
             pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
+            lookup_cache: alloc::vec![Default::default(); LOOKUP_CACHE],
             for_in_cache: alloc::vec![Default::default(); FOR_IN_CACHE],
             gc_stress: 0,
             stream_min: jsparse::BIG_BODY,
@@ -787,6 +792,7 @@ impl Vm {
         }
         self.shape_cache = [(0, 0, 0); SHAPE_CACHE];
         self.prop_cache.fill(Default::default());
+        self.lookup_cache.fill(Default::default());
         self.for_in_cache.fill(Default::default());
         let heap = &self.heap;
         self.root_shapes.retain(|_, s| heap.is_marked(*s));
