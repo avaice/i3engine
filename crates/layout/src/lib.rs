@@ -37,7 +37,7 @@ pub use incr::{Layouter, Stats};
 pub use place::{Placement, holds_fixed};
 pub use resolved::{computed_style, font_dims, layout_styled};
 pub use replaced::live_image;
-pub use scroll::{Scroller, Shifts};
+pub use scroll::{Followers, Scroller, Shifts};
 pub use svg_inline::{is_drawing, svg_markup};
 
 use alloc::boxed::Box;

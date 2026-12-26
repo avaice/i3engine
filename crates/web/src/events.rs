@@ -7,6 +7,7 @@
 //! - on* ハンドラは「HANDLER のリスナー」として同じ配列に入れる（位置は最初に設定したときに決まる）。
 //!   内容属性（onclick="..."）は、最初に触れたときと発火のたびに調べて、リスナーと同期する。
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -48,11 +49,14 @@ pub(crate) struct State {
     reporting: bool,
     dcl_fired: bool,
     loaded: bool,
+    /// passive でない wheel のリスナーを付けたことのある要素の番号と、window・文書・シャドウルートに付けたことがあるか
+    wheel_nodes: BTreeSet<u32>,
+    wheel_all: bool,
 }
 
 impl State {
     pub(crate) fn new() -> State {
-        State { sym: Value::UNDEFINED, parent_sym: Value::UNDEFINED, cp_hook: Value::UNDEFINED, cp_armed: false, reported: 0, empty: Value::UNDEFINED, ifaces: Vec::new(), ready_state: 0, depth: 0, reporting: false, dcl_fired: false, loaded: false }
+        State { sym: Value::UNDEFINED, parent_sym: Value::UNDEFINED, cp_hook: Value::UNDEFINED, cp_armed: false, reported: 0, empty: Value::UNDEFINED, ifaces: Vec::new(), ready_state: 0, depth: 0, reporting: false, dcl_fired: false, loaded: false, wheel_nodes: BTreeSet::new(), wheel_all: false }
     }
 }
 
@@ -1335,6 +1339,9 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     if find_listener(vm, l, ty, cb, flags & L_CAPTURE != 0).is_some() {
         return Ok(Value::UNDEFINED);
     }
+    if flags & L_PASSIVE == 0 {
+        note_wheel(vm, t, ty);
+    }
     let e = new_entry(vm, cb, ty, flags, Value::UNDEFINED);
     vm.roots.push(e);
     vm.array_push(l, e);
@@ -1385,6 +1392,33 @@ fn abort_remove(vm: &mut Vm, _this: Value, _: &[Value]) -> R<Value> {
     let e = vm.array_get(d, 1);
     remove_entry(vm, t, e);
     Ok(Value::UNDEFINED)
+}
+
+fn is_wheel(name: &str) -> bool {
+    matches!(name, "wheel" | "mousewheel")
+}
+
+// 対象 t に、passive でない ty のリスナーを付ける
+fn note_wheel(vm: &mut Vm, t: Value, ty: Value) {
+    if !is_wheel(&vm.to_rust(ty)) {
+        return;
+    }
+    match classify(vm, t) {
+        // 文書とシャドウルートは、表示上の祖先をたどっても出てこない
+        Target::Node(n) if page(vm).doc.kind(n) != NodeKind::Element => page(vm).events.wheel_all = true,
+        Target::Window => page(vm).events.wheel_all = true,
+        Target::Node(n) => drop(page(vm).events.wheel_nodes.insert(n.index() as u32)),
+        Target::Obj(_) => {}
+    }
+}
+
+/// node の上で回したホイールを、ページが preventDefault で止めるかもしれないか（外したリスナーも数える）。
+/// JS を動かさないので、スクリプトの実行中にも呼べる
+pub fn may_hold_wheel(vm: &Vm, node: NodeId) -> bool {
+    let p = page(vm);
+    let attrs = ["onwheel", "onmousewheel"].map(|name| p.doc.atoms().get(name));
+    let holds = |n: NodeId| p.events.wheel_nodes.contains(&(n.index() as u32)) || attrs.iter().flatten().any(|&a| p.doc.attr(n, a).is_some());
+    p.events.wheel_all || core::iter::successors(Some(node), |&n| p.doc.flat_parent(n)).any(holds)
 }
 
 /// window・document・body での wheel/touch は既定で passive
@@ -2000,6 +2034,9 @@ fn handler_set(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     let (obj, tg) = handler_target(vm, this, &tyname)?;
     let v = arg(args, 0);
     let cb = if vm.is_callable(v) { v } else { Value::NULL };
+    if cb != Value::NULL {
+        note_wheel(vm, obj, ty);
+    }
     let reflected = BODY_REFLECTED.contains(&tyname.as_str());
     let src = attr_source(vm, tg, reflected);
     let atom = attr_atom(vm, &tyname);

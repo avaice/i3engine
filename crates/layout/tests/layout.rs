@@ -1481,8 +1481,13 @@ fn scrolling_boxes() {
     assert!(l.scroll_node(m, (0, 1000)));
     let dl = l.layout(&doc, &styles, view, &mut Fixed);
     assert_eq!(rect(dl, BLUE), r(5, 120, 10, 10));
+    // 写しで動かしても、同じになる
+    let (mut copy, mut followers) = (dl.clone(), l.followers());
     // ページのスクロールに追従する
     assert!(!l.set_scroll((0, 500)).is_empty());
+    copy.shift(&followers.set_scroll((0, 200)));
+    copy.shift(&followers.set_scroll((0, 500)));
+    assert_eq!(format!("{:?}", copy.entries), format!("{:?}", l.list().unwrap().entries));
     let dl = l.list().unwrap();
     assert_eq!(rect(dl, RED), r(0, 500, 800, 20));
     assert_eq!(rect(dl, GREEN), r(0, 1070, 100, 30));
@@ -2319,4 +2324,24 @@ fn grid_template_names_between_areas() {
         assert_eq!(place(bad).w, 100, "{bad}");
     }
     assert_eq!(place("[q] 7px [x] calc(5px - 1em) [end] 9px / minmax(calc(1px - 1em), 40px)").w, 40);
+}
+
+// 変換した祖先から外れるトップレイヤーの箱と、親からはみ出した箱にも当たる
+#[test]
+fn hits_outside_ancestors() {
+    let html = "<div id=t><section><dialog open></dialog></section></div><p><b></b></p>";
+    let css = "body { margin: 0 } #t { transform: translate(300px, 300px); width: 50px; height: 50px }
+        dialog { position: absolute; left: 10px; top: 10px; width: 100px; height: 100px; margin: 0; padding: 0; border: 0 }
+        p { position: absolute; left: 0; top: 200px; width: 10px; height: 10px; margin: 0 } b { position: absolute; left: 150px; top: 0; width: 20px; height: 20px }";
+    let mut doc = engine::parse(html.as_bytes());
+    let find = |doc: &engine::Document, name| doc.descendants(doc.root()).find(|&n| doc.is_html(n, name)).unwrap();
+    let (dialog, b) = (find(&doc, engine::names::DIALOG), find(&doc, engine::names::B));
+    doc.set_top_layer(&[dialog]);
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(css, Origin::Author, None);
+    let styles = sheets.compute(&doc, &Env { width: 800, height: 600, ..Env::default() }, &States::default());
+    let mut l = Layouter::new();
+    l.layout(&doc, &styles, Viewport { width: 800, height: 600, scale: 64 }, &mut Fixed);
+    assert_eq!(l.element_at(&doc, &styles, 50, 50), Some(dialog));
+    assert_eq!(l.element_at(&doc, &styles, 160, 210), Some(b));
 }

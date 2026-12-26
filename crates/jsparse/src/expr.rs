@@ -912,6 +912,7 @@ impl<'a> Parser<'a> {
         self.bump()?;
         let mut elems = Vec::new();
         while self.tok.t != T::RBracket {
+            crate::pulse::spend(&mut self.pulse, 1);
             if self.tok.t == T::Comma {
                 self.bump()?;
                 elems.push(None);
@@ -941,6 +942,7 @@ impl<'a> Parser<'a> {
         let mut props = Vec::new();
         let mut protos = 0;
         while self.tok.t != T::RBrace {
+            crate::pulse::spend(&mut self.pulse, 1);
             let p = self.parse_property()?;
             match &p {
                 Property::Init { key: PropKey::Name(n) | PropKey::Str(Str::Utf8(n)), shorthand: false, .. } if n == "__proto__" => {

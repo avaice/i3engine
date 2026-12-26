@@ -174,6 +174,8 @@ pub struct Vm {
     pub regexp_scratch: regexp::Scratch,
     pub legacy: crate::builtins::regexp_legacy::State,
     pub depth: u32,
+    /// 次に pulse を呼ぶまでの仕事の量
+    pub(crate) pulse: i32,
     /// root_shape の速い表 (proto, kind << 8 | inline, 形)
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
@@ -271,6 +273,7 @@ impl Vm {
             regexp_scratch: regexp::Scratch::new(),
             legacy: Default::default(),
             depth: 0,
+            pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
             gc_stress: 0,

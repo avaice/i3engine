@@ -106,7 +106,8 @@ impl Compiler<'_, '_> {
                 self.loop_body(body, Vec::new(), brk, cont)?;
                 self.bind(cont);
                 self.expr(test)?;
-                self.jump(Op::JumpIfTrue, top);
+                self.jump(Op::JumpIfFalse, brk);
+                self.jump(Op::Jump, top); // 後ろへ戻るのは Jump だけ（pulse が数える）
                 self.bind(brk);
                 Ok(())
             }
@@ -139,7 +140,8 @@ impl Compiler<'_, '_> {
                         self.loop_body(body, labels, brk, cont)?;
                         self.bind(cont);
                         self.expr(test)?;
-                        self.jump(Op::JumpIfTrue, top);
+                        self.jump(Op::JumpIfFalse, brk);
+                        self.jump(Op::Jump, top); // 後ろへ戻るのは Jump だけ（pulse が数える）
                         self.bind(brk);
                         Ok(())
                     }
