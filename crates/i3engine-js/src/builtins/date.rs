@@ -7,17 +7,26 @@ use crate::shape::{CONFIGURABLE, ObjKind};
 use crate::value::Value;
 use crate::vm::Vm;
 use alloc::string::String;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
-/// 現在時刻（ミリ秒）を返す関数。ホストが差し替える（既定は 0）
-pub static mut NOW: fn() -> f64 = default_now;
+static NOW: AtomicUsize = AtomicUsize::new(0);
 
-fn default_now() -> f64 {
-    0.0
+/// 現在時刻（ミリ秒）を返す関数を決める（既定は 0）。どのスレッドの Vm からも呼ばれる
+pub fn set_now(now: fn() -> f64) {
+    NOW.store(now as usize, Ordering::Relaxed);
+}
+
+pub(crate) fn host_now() -> f64 {
+    match NOW.load(Ordering::Relaxed) {
+        0 => 0.0,
+        // SAFETY: set_now が入れた fn() -> f64 だけが入っている
+        now => unsafe { core::mem::transmute::<usize, fn() -> f64>(now)() },
+    }
 }
 
 pub fn now() -> f64 {
     // Date はミリ秒の整数
-    libm::floor(unsafe { (NOW)() })
+    libm::floor(host_now())
 }
 
 const MS_DAY: f64 = 86_400_000.0;

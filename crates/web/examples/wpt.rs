@@ -851,11 +851,11 @@ impl Host {
 
 thread_local! {
     /// 組み込みの JS のコンパイル結果（子プロセスの中のページで使い回す）
-    static CODE_CACHE: Rc<web::CodeCache> = Rc::new(web::CodeCache::default());
+    static CODE_CACHE: std::sync::Arc<web::CodeCache> = std::sync::Arc::new(web::CodeCache::default());
 }
 
 impl web::Embedder for Host {
-    fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
+    fn code_cache(&mut self) -> Option<std::sync::Arc<web::CodeCache>> {
         Some(CODE_CACHE.with(|c| c.clone()))
     }
     fn console(&mut self, level: u8, message: &str) {

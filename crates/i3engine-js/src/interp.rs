@@ -11,6 +11,7 @@ use crate::shape::{self, ObjKind};
 use crate::value::Value;
 use crate::vm::Vm;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 pub struct Frame {
@@ -180,6 +181,23 @@ impl Vm {
     pub fn abort(&mut self) -> Value {
         self.aborting = true;
         Value::HOLE
+    }
+
+    /// 仕事の量を数え、埋め込む側へ戻る（pulse）。続けずに打ち切るなら true
+    #[inline(always)]
+    pub(crate) fn spend(&mut self, work: i32) -> bool {
+        self.pulse -= work;
+        self.pulse < 0 && self.beat()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn beat(&mut self) -> bool {
+        jsparse::pulse::beat(&mut self.pulse);
+        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            self.abort();
+        }
+        self.aborting
     }
 
     /// 例外が abort によるものか。HOLE は JS に見せない値なので、呼び出しの引数や例外のプロパティにしない
@@ -519,7 +537,9 @@ impl Vm {
         if self.frames.len() >= MAX_FRAMES || boundary && self.stack_used() > MAX_NATIVE_STACK {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
-        jsparse::pulse::spend(&mut self.pulse, 1);
+        if self.spend(1) {
+            return Err(Value::HOLE);
+        }
         let c = self.code_mut(code);
         c.age = 0;
         // 2 度目の呼び出しで IC の表を作る
@@ -1678,8 +1698,8 @@ impl Vm {
                 }
                 Op::Jump => {
                     let to = rd32(bc, pc) as usize;
-                    if to < pc {
-                        jsparse::pulse::spend(&mut self.pulse, 1);
+                    if to < pc && self.spend(1) {
+                        throw!(Value::HOLE);
                     }
                     pc = to;
                 }

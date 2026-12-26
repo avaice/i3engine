@@ -169,7 +169,7 @@ pub struct Vm {
     pub rejections: Vec<(Value, Value, bool)>,
     /// 受け手のない例外を先に受け取る（true を返せば Host::uncaught に回さない）。呼んでいる間は外れる
     pub error_hook: Option<fn(&mut Vm, Value) -> bool>,
-    pub sources: Vec<alloc::rc::Rc<crate::bytecode::Source>>,
+    pub sources: Vec<alloc::sync::Arc<crate::bytecode::Source>>,
     pub regexps: Vec<Option<Box<regexp::Regex>>>,
     pub regexp_scratch: regexp::Scratch,
     pub legacy: crate::builtins::regexp_legacy::State,
@@ -190,6 +190,8 @@ pub struct Vm {
     /// 実行中の組み込み関数（data を読むため）と new.target
     pub native_callee: Value,
     pub native_new_target: Value,
+    /// true になったら、動いているスクリプトを打ち切る。別のスレッドから止めるため
+    pub stop: Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>,
     /// abort で打ち切っている途中。一番外の呼び出しまで戻り、次の呼び出しを始めるまで続く
     pub(crate) aborting: bool,
     /// Rust から始めた呼び出しとジョブの深さ
@@ -282,6 +284,7 @@ impl Vm {
             gc_count: 0,
             native_callee: Value::UNDEFINED,
             native_new_target: Value::UNDEFINED,
+            stop: None,
             aborting: false,
             entered: 0,
             native_ids: BTreeMap::new(),
@@ -808,7 +811,7 @@ impl Vm {
         // どのコードも指さなくなったスクリプトの本文を手放す（関数のないデータだけのスクリプトなど）
         for (s, used) in self.sources.iter_mut().zip(used) {
             if !used && !s.text.is_empty() {
-                *s = alloc::rc::Rc::new(crate::bytecode::Source::new(alloc::string::String::new(), s.name.clone()));
+                *s = alloc::sync::Arc::new(crate::bytecode::Source::new(alloc::string::String::new(), s.name.clone()));
             }
         }
         self.heap.sweep();

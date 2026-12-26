@@ -79,8 +79,8 @@ pub trait Embedder {
     fn console(&mut self, level: u8, message: &str);
     /// 今の時刻（ミリ秒。増える一方）
     fn now(&mut self) -> f64;
-    /// 組み込みの JS のコンパイル結果の置き場。同じスレッドのページに同じものを返すと、2 つめのページから解析を省く
-    fn code_cache(&mut self) -> Option<alloc::rc::Rc<CodeCache>> {
+    /// 組み込みの JS のコンパイル結果の置き場。ページに同じものを返すと、2 つめのページから解析を省く
+    fn code_cache(&mut self) -> Option<alloc::sync::Arc<CodeCache>> {
         None
     }
 
@@ -380,6 +380,8 @@ pub struct Page {
     pub(crate) img: img::State,
     /// <meta http-equiv=refresh>（refresh.rs）
     pub(crate) refresh: refresh::State,
+    /// Host オブジェクトのプロパティの読み書き（exotic.rs）
+    pub(crate) exotics: exotic::Table,
 }
 
 /// ネイティブ関数から Page を取り出す。呼び出しをまたいで持ち続けないこと（JS の中から別のネイティブが使う）
@@ -442,6 +444,7 @@ impl Page {
             dialog: Default::default(),
             img: Default::default(),
             refresh: Default::default(),
+            exotics: Default::default(),
         });
         let ptr = &mut *page as *mut Page;
         vm.user = ptr as *mut ();

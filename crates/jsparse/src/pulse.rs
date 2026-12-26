@@ -21,9 +21,10 @@ pub fn spend(left: &mut i32, work: i32) {
     }
 }
 
+/// 量を戻し、関数を呼ぶ
 #[cold]
 #[inline(never)]
-fn beat(left: &mut i32) {
+pub fn beat(left: &mut i32) {
     *left = WORK;
     let hook = HOOK.load(Ordering::Relaxed);
     if hook != 0 {

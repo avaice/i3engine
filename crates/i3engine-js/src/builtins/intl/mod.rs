@@ -21,6 +21,7 @@ use crate::value::Value;
 use crate::vm::Vm;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 pub const K_COLLATOR: u8 = 1;
 pub const K_DATETIME: u8 = 2;
@@ -52,7 +53,7 @@ pub fn is_gb(l: Loc) -> bool {
     l == 2
 }
 
-static mut DEFAULT_LOC: Loc = 1;
+static DEFAULT_LOC: AtomicU8 = AtomicU8::new(1);
 
 /// 既定のロケールをホスト（navigator.language）から決める。対応しない言語は en-US
 pub fn set_default_locale(tag: &str) {
@@ -60,11 +61,11 @@ pub fn set_default_locale(tag: &str) {
         id.canonicalize();
         locale::lookup(&id).map_or(1, |(l, _)| l)
     });
-    unsafe { DEFAULT_LOC = loc.unwrap_or(1) };
+    DEFAULT_LOC.store(loc.unwrap_or(1), Ordering::Relaxed);
 }
 
 pub fn default_loc() -> Loc {
-    unsafe { DEFAULT_LOC }
+    DEFAULT_LOC.load(Ordering::Relaxed)
 }
 
 // ---- 初期化 ----

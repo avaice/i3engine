@@ -2,6 +2,8 @@
 
 use super::tzdata::{FOOTERS, NAMES, NAME_OFF, NAME_ZONE, ZONES, ZONE_OFF, ZONE_PRIMARY};
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub type Zone = u16;
 
@@ -389,25 +391,52 @@ pub fn local_to_epoch(z: Zone, local: i64) -> Vec<i64> {
 // ---- ホストが決める既定のタイムゾーン（Date の Local。既定は UTC） ----
 
 /// 既定の識別子の番号（None は UTC）
-static mut DEFAULT: Option<usize> = None;
-/// 既定のゾーンの今のオフセットの区間（[始まり, 終わり) の秒とオフセット）。始まり > 終わりは空
-static mut CACHE: (i64, i64, i32) = (1, 0, 0);
+static DEFAULT: AtomicUsize = AtomicUsize::new(UTC);
+const UTC: usize = usize::MAX;
+
+/// 前に調べた、既定のゾーンのオフセットの区間（[始まり, 終わり) の秒）
+#[derive(Clone, Copy)]
+struct Span {
+    index: usize,
+    lo: i64,
+    hi: i64,
+    offset: i32,
+}
+
+/// ほかのスレッドが使っている間は、待たずに計算し直す
+struct Cache {
+    busy: AtomicBool,
+    span: UnsafeCell<Span>,
+}
+
+// SAFETY: span に触るのは、busy を立てたスレッドだけ
+unsafe impl Sync for Cache {}
+
+static CACHE: Cache = Cache { busy: AtomicBool::new(false), span: UnsafeCell::new(Span { index: UTC, lo: 0, hi: 0, offset: 0 }) };
+
+impl Cache {
+    fn with<T>(&self, f: impl FnOnce(&mut Span) -> T) -> Option<T> {
+        if self.busy.swap(true, Ordering::Acquire) {
+            return None;
+        }
+        let r = f(unsafe { &mut *self.span.get() });
+        self.busy.store(false, Ordering::Release);
+        Some(r)
+    }
+}
 
 /// 既定のタイムゾーンを識別子（大文字小文字は問わない）で決める。知らない識別子なら false
 pub fn set_default(name: &str) -> bool {
     let Some(i) = lookup(name) else { return false };
     let z = zone_of(i);
     let p = primary(z);
-    unsafe {
-        DEFAULT = if p == "UTC" { None } else { lookup(p) };
-        CACHE = (1, 0, 0);
-    }
+    DEFAULT.store(if p == "UTC" { UTC } else { lookup(p).unwrap_or(UTC) }, Ordering::Relaxed);
     true
 }
 
 /// 既定の識別子の番号（UTC は None）
 pub fn default_index() -> Option<usize> {
-    unsafe { DEFAULT }
+    Some(DEFAULT.load(Ordering::Relaxed)).filter(|&i| i != UTC)
 }
 
 /// 既定のタイムゾーンの識別子（primary）
@@ -428,15 +457,15 @@ pub fn rule(z: Zone) -> &'static str {
 /// 既定のタイムゾーンの UTC の秒 t でのオフセット（秒）
 pub fn default_offset(t: i64) -> i32 {
     let Some(i) = default_index() else { return 0 };
-    let (lo, hi, o) = unsafe { CACHE };
-    if lo <= t && t < hi {
+    let known = CACHE.with(|s| (s.index == i && s.lo <= t && t < s.hi).then_some(s.offset));
+    if let Some(Some(o)) = known {
         return o;
     }
     let z = zone_of(i);
     let o = offset_at(z, t);
     let lo = prev_transition(z, t.saturating_add(1)).unwrap_or(i64::MIN);
     let hi = next_transition(z, t).unwrap_or(i64::MAX);
-    unsafe { CACHE = (lo, hi, o) };
+    CACHE.with(|s| *s = Span { index: i, lo, hi, offset: o });
     o
 }
 

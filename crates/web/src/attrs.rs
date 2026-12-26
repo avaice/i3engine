@@ -692,8 +692,8 @@ fn create_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
 }
 
 pub(crate) fn init(vm: &mut Vm) {
-    exotic::register(TAG_DATASET, Handlers { get: dataset_get, set: dataset_set, delete: dataset_delete, keys: dataset_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
-    exotic::register(TAG_ATTRMAP, Handlers { get: map_get, set: no_set, delete: no_delete, keys: map_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES });
+    exotic::register(vm, TAG_DATASET, Handlers { get: dataset_get, set: dataset_set, delete: dataset_delete, keys: dataset_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_NAMED_SETTER | HOST_NAMED_DELETER });
+    exotic::register(vm, TAG_ATTRMAP, Handlers { get: map_get, set: no_set, delete: no_delete, keys: map_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES });
     for i in [iface::HTML_ELEMENT, iface::SVG_ELEMENT] {
         let o = proto(vm, i);
         accessor(vm, o, "dataset", Some(dataset), None);
