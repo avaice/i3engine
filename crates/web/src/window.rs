@@ -234,7 +234,7 @@ impl crate::Page {
     /// 次にタイマーが来る時刻（なければ None）。requestAnimationFrame が待っていれば「今」
     pub fn next_deadline(vm: &Vm) -> Option<f64> {
         let p = page(vm);
-        let t = p.timers.iter().map(|t| t.due).fold(f64::INFINITY, f64::min);
+        let t = p.timers.iter().map(|t| t.due).fold(crate::refresh::deadline(vm), f64::min);
         if !p.frame_callbacks.is_empty() {
             let now = p.embedder.now();
             return Some(t.min(now));
@@ -247,6 +247,7 @@ impl crate::Page {
     pub fn run_timers(vm: &mut Vm) {
         const LIMIT_MS: f64 = 50.0;
         let start = page(vm).embedder.now();
+        crate::refresh::run(vm);
         loop {
             crate::dom::housekeeping(vm);
             let now = page(vm).embedder.now();

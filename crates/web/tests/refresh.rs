@@ -1,0 +1,82 @@
+//! 時間がたったら移動する文書（<meta http-equiv=refresh> と Refresh ヘッダー）と、読み込み中のフォームの送信
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use web::security::{Context, Sandbox};
+
+#[derive(Clone, Default)]
+struct Host {
+    out: Rc<RefCell<Vec<String>>>,
+    now: Rc<Cell<f64>>,
+}
+
+impl web::Embedder for Host {
+    fn console(&mut self, _level: u8, m: &str) {
+        self.out.borrow_mut().push(m.to_string());
+    }
+    fn now(&mut self) -> f64 {
+        self.now.get()
+    }
+    fn navigate(&mut self, url: &str, replace: bool) {
+        self.out.borrow_mut().push(format!("{url} {replace}"));
+    }
+    fn submit_form(&mut self, _doc: &engine::Document, _form: engine::NodeId, _submitter: Option<engine::NodeId>, replace: bool) {
+        self.out.borrow_mut().push(format!("submit {replace}"));
+    }
+}
+
+/// html を開き、seconds 秒の後までに頼まれたこと。after は load の後で動かす
+fn open(header: Option<&str>, html: &str, context: Context, after: &str, seconds: f64) -> Vec<String> {
+    let host = Host::default();
+    let mut vm = i3engine_js::Vm::new(64 << 20);
+    let _page = web::Page::new(&mut vm, engine::parse_scripting(html.as_bytes()), Box::new(host.clone()));
+    web::Page::set_url(&mut vm, "https://a.test/dir/");
+    web::Page::set_security(&mut vm, context);
+    if let Some(header) = header {
+        web::Page::set_refresh(&mut vm, header);
+    }
+    host.now.set(1000.0);
+    web::Page::start(&mut vm);
+    if !after.is_empty() {
+        web::Page::run_script(&mut vm, after, "after");
+    }
+    host.now.set(1000.0 + seconds * 1000.0 - 1.0);
+    web::Page::run_timers(&mut vm);
+    let early: Vec<String> = host.out.borrow().iter().filter(|line| !line.starts_with("submit")).cloned().collect();
+    assert!(early.is_empty(), "{html} {early:?}");
+    host.now.set(1000.0 + seconds * 1000.0);
+    web::Page::run_timers(&mut vm);
+    let out = host.out.take();
+    web::Page::run_timers(&mut vm);
+    assert!(host.out.take().is_empty(), "{html}"); // 1 回だけ
+    out
+}
+
+// Vm は 1 つのプロセスに 1 つずつしか動かせないので、テストは 1 つにまとめる
+#[test]
+fn refresh() {
+    let plain = |html: &str, seconds: f64| open(None, html, Context::default(), "", seconds);
+    let go = |url: &str| vec![format!("{url} true")];
+    const META: &str = "<meta http-equiv=Refresh content='2; url=next'>";
+    assert_eq!(plain(META, 2.0), go("https://a.test/dir/next"));
+    assert_eq!(plain("<meta http-equiv=refresh content=0><p>", 0.0), go("https://a.test/dir/"));
+    assert_eq!(plain("<base href=/b/><meta http-equiv=refresh content='1;x'><meta http-equiv=refresh content='0;y'>", 1.0), go("https://a.test/b/x"));
+    for html in ["<meta http-equiv=refresh content='0;url=javascript:alert(1)'>", "<meta http-equiv=refresh>", "<noscript><meta http-equiv=refresh content='0;x'></noscript>"] {
+        assert!(plain(html, 1.0).is_empty(), "{html}");
+    }
+    // ヘッダーが先
+    assert_eq!(open(Some("1; url=/header"), META, Context::default(), "", 1.0), go("https://a.test/header"));
+    // スクリプトを止めた文書でも移る。sandbox の中では移らない
+    assert_eq!(open(None, META, Context { noscript: true, ..Context::default() }, "", 2.0), go("https://a.test/dir/next"));
+    assert!(open(None, META, Context { sandbox: Sandbox::parse(""), ..Context::default() }, "", 2.0).is_empty());
+    // 後から足す。外しても移る。Shadow DOM の中では効かない
+    let add = |to: &str| format!("const box = document.createElement('div'); document.body.append(box); const to = {to}; to.innerHTML = \"<p><meta http-equiv=refresh content='3;z'>\"; to.innerHTML = ''");
+    assert_eq!(open(None, "<body>", Context::default(), &add("box"), 3.0), go("https://a.test/dir/z"));
+    assert!(open(None, "<body>", Context::default(), &add("box.attachShadow({ mode: 'open' })"), 3.0).is_empty());
+
+    // load イベントが終わるまでに送ったフォームは、履歴を置き換える
+    let form = |script: &str, after: &str| open(None, &format!("<form id=f><button id=b></button></form><script>{script}</script>"), Context::default(), after, 0.0);
+    for script in ["f.submit()", "f.requestSubmit()", "b.click()", "onload = () => f.submit()"] {
+        assert_eq!(form(script, ""), ["submit true"], "{script}");
+    }
+    assert_eq!(form("", "f.submit()"), ["submit false"]);
+}

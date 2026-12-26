@@ -52,6 +52,7 @@ pub mod security;
 mod jscache;
 mod prompts;
 mod prelude;
+mod refresh;
 pub mod shadow;
 pub mod storage;
 pub mod url;
@@ -288,8 +289,9 @@ pub trait Embedder {
     }
 
     // ---- フォーム・フォーカス ----
-    /// フォームを送る（form.submit()、submit イベントがキャンセルされなかった requestSubmit() など）
-    fn submit_form(&mut self, _doc: &Document, _form: NodeId, _submitter: Option<NodeId>) {}
+    /// フォームを送る（form.submit()、submit イベントがキャンセルされなかった requestSubmit() など）。
+    /// replace なら、この文書の場所に出すとき、今の履歴の項目を置き換える
+    fn submit_form(&mut self, _doc: &Document, _form: NodeId, _submitter: Option<NodeId>, _replace: bool) {}
     /// JS が focus() / blur() でフォーカスを動かした（None は body に戻った）
     fn focus_changed(&mut self, _doc: &Document, _node: Option<NodeId>) {}
 
@@ -376,6 +378,8 @@ pub struct Page {
     pub(crate) dialog: dialog::State,
     /// <img> の読み込み（img.rs）
     pub(crate) img: img::State,
+    /// <meta http-equiv=refresh>（refresh.rs）
+    pub(crate) refresh: refresh::State,
 }
 
 /// ネイティブ関数から Page を取り出す。呼び出しをまたいで持ち続けないこと（JS の中から別のネイティブが使う）
@@ -437,6 +441,7 @@ impl Page {
             input: Default::default(),
             dialog: Default::default(),
             img: Default::default(),
+            refresh: Default::default(),
         });
         let ptr = &mut *page as *mut Page;
         vm.user = ptr as *mut ();

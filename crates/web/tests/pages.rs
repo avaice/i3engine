@@ -82,7 +82,7 @@ impl web::Embedder for Capture {
         hits.reverse();
         hits
     }
-    fn submit_form(&mut self, doc: &engine::Document, form: engine::NodeId, submitter: Option<engine::NodeId>) {
+    fn submit_form(&mut self, doc: &engine::Document, form: engine::NodeId, submitter: Option<engine::NodeId>, _replace: bool) {
         let id = |n: engine::NodeId| doc.attr(n, engine::names::ID).unwrap_or("").to_string();
         self.console(0, &format!("[submit_form] {} {}", id(form), submitter.map(id).unwrap_or_default()));
     }

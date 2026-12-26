@@ -1017,7 +1017,8 @@ fn send(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) {
     if matches!(crate::host::destination(&p.doc, el, attr), crate::host::Destination::Frame(_)) && !p.embedder.has_frames() {
         return;
     }
-    p.embedder.submit_form(&p.doc, form, submitter);
+    let replace = !events::loaded(vm); // 文書を読み終わる前
+    p.embedder.submit_form(&p.doc, form, submitter, replace);
 }
 
 /// submit イベントを出し、キャンセルされなければ送る

@@ -142,6 +142,7 @@ pub fn insert(vm: &mut Vm, parent: NodeId, node: NodeId, before: Option<NodeId>,
     crate::img::inserted(vm, &added);
     crate::link::inserted(vm, parent, &added);
     crate::form::inserted(vm);
+    crate::refresh::inserted(vm, &added);
     if page(vm).scripts.has_pending() {
         crate::script::poke(vm);
     }

@@ -693,6 +693,8 @@ pub fn start(vm: &mut Vm) {
     page(vm).scripts.phase = 1;
     // スクリプトを並べ終えるまでは進めない（link の知らせが先に DOMContentLoaded を出さないように）
     page(vm).scripts.pumping = true;
+    let root = page(vm).doc.root();
+    crate::refresh::inserted(vm, &[root]);
     crate::link::start(vm);
     crate::img::start(vm);
     crate::media::start_files(vm);

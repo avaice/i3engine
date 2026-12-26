@@ -75,6 +75,7 @@ function navigateTo(h, replace, link = false) {
   N.navigate(h, !!replace);
 }
 N.followLink = (h) => navigateTo(h, false, true);
+N.refresh = (h) => navigateTo(h, true);
 class Location {
   constructor(t) { if (t !== tok) illegal(); }
   assign(url) { navigateTo(absURL(url, 'assign'), false); }

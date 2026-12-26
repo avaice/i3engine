@@ -1,0 +1,161 @@
+//! 指定の時間がたったら移動する（<meta http-equiv=refresh> と Refresh ヘッダー）
+use alloc::string::String;
+use engine::{NodeId, names};
+use i3engine_js::Vm;
+
+use crate::page;
+use crate::security::Sandbox;
+use crate::url::Url;
+
+#[derive(Default)]
+pub(crate) struct State {
+    /// 移ると決まった（最初の 1 つだけが効く）
+    set: bool,
+    /// まだ移っていない行き先と、待つ時間（ms）
+    to: Option<(String, f64)>,
+    /// 移る時刻。load イベントが終わるまでは決まらない
+    due: Option<f64>,
+}
+
+fn skip(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_ascii_whitespace())
+}
+
+/// content 属性か Refresh ヘッダーの値から、待つ秒数と行き先
+fn parse(input: &str) -> Option<(f64, Option<&str>)> {
+    let input = skip(input);
+    let digits = input.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 && !input.starts_with('.') {
+        return None;
+    }
+    let time = if digits == 0 { 0.0 } else { input[..digits].parse().ok()? };
+    let rest = input.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !rest.is_empty() && !rest.starts_with(|c: char| c == ';' || c == ',' || c.is_ascii_whitespace()) {
+        return None;
+    }
+    let rest = skip(rest);
+    let whole = skip(rest.strip_prefix([';', ',']).unwrap_or(rest));
+    if whole.is_empty() {
+        return Some((time, None));
+    }
+    let value = match whole.get(..3).filter(|head| head.eq_ignore_ascii_case("url")) {
+        Some(_) => skip(&whole[3..]).strip_prefix('=').map_or(whole, skip),
+        None => whole,
+    };
+    let url = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or(""),
+        _ => value,
+    };
+    Some((time, Some(url)))
+}
+
+/// input のとおりに移ることにする。前に決まっていれば何もしない
+pub(crate) fn declare(vm: &mut Vm, input: &str) {
+    if page(vm).refresh.set {
+        return;
+    }
+    let Some((seconds, to)) = parse(input) else { return };
+    let url = match to {
+        Some(to) => crate::reflect::with_base(vm, |base| Url::parse(to, base)),
+        None => Url::parse(&page(vm).url, None),
+    };
+    let Some(url) = url.filter(|url| url.scheme != "javascript") else { return };
+    let blocked = page(vm).security.sandbox.blocks(Sandbox::SCRIPTS);
+    let p = page(vm);
+    p.refresh.set = true;
+    if !blocked {
+        p.refresh.to = Some((url.href(), seconds * 1000.0));
+        if crate::events::loaded(vm) {
+            loaded(vm);
+        }
+    }
+}
+
+/// load イベントが終わった。ここから待つ
+pub(crate) fn loaded(vm: &mut Vm) {
+    let p = page(vm);
+    if let Some((_, wait)) = p.refresh.to {
+        p.refresh.due = Some(p.embedder.now() + wait);
+    }
+}
+
+/// 文書に meta が入った（nodes とその子孫）
+pub(crate) fn inserted(vm: &mut Vm, nodes: &[NodeId]) {
+    if page(vm).refresh.set {
+        return;
+    }
+    let doc = &page(vm).doc;
+    let root = doc.root();
+    let content = |n: NodeId| {
+        let refresh = doc.is_html(n, names::META) && doc.attr(n, names::HTTP_EQUIV).is_some_and(|v| v.eq_ignore_ascii_case("refresh"));
+        doc.attr(n, names::CONTENT).filter(|content| refresh && !content.is_empty()).map(String::from)
+    };
+    let list: alloc::vec::Vec<String> = nodes.iter().flat_map(|&n| core::iter::once(n).chain(doc.descendants(n))).filter_map(content).collect();
+    // Shadow DOM の中のものは効かない
+    if list.is_empty() || !core::iter::successors(nodes.first().copied(), |&n| doc.parent(n)).any(|n| n == root) {
+        return;
+    }
+    for content in list {
+        declare(vm, &content);
+    }
+}
+
+pub(crate) fn deadline(vm: &Vm) -> f64 {
+    page(vm).refresh.due.unwrap_or(f64::INFINITY)
+}
+
+/// 時刻が来ていれば移る。今の履歴の項目は置き換える
+pub(crate) fn run(vm: &mut Vm) {
+    let p = page(vm);
+    if !p.refresh.due.is_some_and(|due| due <= p.embedder.now()) {
+        return;
+    }
+    p.refresh.due = None;
+    let Some((url, _)) = p.refresh.to.take() else { return };
+    let url = vm.new_str(&url);
+    vm.roots.push(url);
+    crate::location::call_prelude(vm, "refresh", &[url]);
+    vm.roots.pop();
+}
+
+impl crate::Page {
+    /// 応答の Refresh ヘッダーの値（set_url と set_security の後、読み込み前に呼ぶ）
+    pub fn set_refresh(vm: &mut Vm, header: &str) {
+        declare(vm, header);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // WPT の attr-meta-http-equiv-refresh/parsing.html から
+    #[test]
+    fn parse() {
+        for input in ["", "1url=foo", "1x;url=foo", "; foo", ",foo", "foo", "+1; url=foo", "-1", "-0.1; url=foo", "1e0; url=foo", "10e-1; url=foo"] {
+            assert_eq!(super::parse(input), None, "{input}");
+        }
+        for input in ["1", "1 ", "1\t", "1;", "1,", " 1.9 ; "] {
+            assert_eq!(super::parse(input), Some((1.0, None)), "{input}");
+        }
+        for (input, url) in [
+            ("1; url=foo", "foo"),
+            ("1\u{c}url=foo", "foo"),
+            ("1 x;url=foo", "x;url=foo"),
+            ("1;;url=foo", ";url=foo"),
+            ("  1  ,  URL  =  foo", "foo"),
+            ("  1  ;  foo", "foo"),
+            ("1; url=\"foo\"bar", "foo"),
+            ("1; url='foo'bar", "foo"),
+            ("1; url=\"foo'bar", "foo'bar"),
+            ("1; url foo", "url foo"),
+            ("1; urlfoo", "urlfoo"),
+            ("1; urfoo", "urfoo"),
+            ("1; \"foo\"bar", "foo"),
+            ("1.9..5.; url=foo", "foo"),
+            ("1; url=", ""),
+            ("1; あ", "あ"),
+        ] {
+            assert_eq!(super::parse(input), Some((1.0, Some(url))), "{input}");
+        }
+        assert_eq!(super::parse(".9; url=foo"), Some((0.0, Some("foo"))));
+    }
+}
