@@ -123,19 +123,19 @@ impl Regex {
     /// start から照合する (sticky なら start でだけ)。成功なら caps[i] = Some((開始, 終了))。
     /// lastIndex の更新は呼び出し側で行う
     pub fn exec(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch) -> bool {
-        self.exec_until(input, start, caps, sc, None)
+        self.exec_until(input, start, caps, sc, None) == Some(true)
     }
 
-    /// exec と同じ。stop が立つと、途中でやめて false を返す
-    pub fn exec_until(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
+    /// exec と同じ。stop が立つと、途中でやめて None を返す
+    pub fn exec_until(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch, stop: Option<&AtomicBool>) -> Option<bool> {
         let n = input.len();
         if start > n || n >= (u32::MAX - 2) as usize {
-            return false;
+            return Some(false);
         }
         let p = &self.prog;
         if let Some(c) = p.required {
             if !input[start..].contains(&c) {
-                return false;
+                return Some(false);
             }
         }
         sc.prepare(p.nslots, p.nregs);
@@ -149,7 +149,7 @@ impl Regex {
             self.search(input, s, sc, stop)
         };
         if !found {
-            return false;
+            return if sc.stopped { None } else { Some(false) };
         }
         for (i, c) in caps.iter_mut().enumerate() {
             *c = if i < self.ncaps && sc.caps[2 * i] != NONE && sc.caps[2 * i + 1] != NONE {
@@ -158,7 +158,7 @@ impl Regex {
                 None
             };
         }
-        true
+        Some(true)
     }
 
     fn search(&self, input: &[u16], mut s: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {

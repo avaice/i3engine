@@ -6,7 +6,9 @@ use std::time::Duration;
 
 struct Quiet;
 impl web::Embedder for Quiet {
-    fn console(&mut self, _level: u8, _message: &str) {}
+    fn console(&mut self, _level: u8, message: &str) {
+        assert_ne!(message, "next", "打ち切った続きが動いた");
+    }
     fn now(&mut self) -> f64 {
         0.0
     }
@@ -37,6 +39,6 @@ fn stops_rejections() {
 
 #[test]
 fn stops_regexps() {
-    stops("/^(a+)+$/.test('a'.repeat(60) + 'b')");
-    stops("while (true) 'a'.repeat(5000).replace(/a*b/g, '')");
+    stops("/^(a+)+$/.test('a'.repeat(60) + 'b'); console.log('next')");
+    stops("/(a+)+$/.test('a'.repeat(1e6) + 'b'); console.log('next')");
 }

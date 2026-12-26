@@ -415,12 +415,13 @@ fn wide(vm: &mut Vm, s: Value) -> Value {
     w
 }
 
-// Vm::stop が立つと、途中でやめて false を返す。スクリプトは次に spend で打ち切られる
-fn exec_raw(vm: &mut Vm, id: usize, w: Value, start: usize, caps: &mut [Option<(usize, usize)>]) -> bool {
+// Vm::stop が立つと、途中でやめてスクリプトを打ち切る
+fn exec_raw(vm: &mut Vm, id: usize, w: Value, start: usize, caps: &mut [Option<(usize, usize)>]) -> R<bool> {
     let len = vm.str_len(w);
     let input = vm.heap.u16s(w.off() + 12, len);
     let re = vm.regexps[id].as_ref().unwrap();
-    re.exec_until(input, start, caps, &mut vm.regexp_scratch, vm.stop.as_deref())
+    let found = re.exec_until(input, start, caps, &mut vm.regexp_scratch, vm.stop.as_deref());
+    found.ok_or_else(|| vm.abort())
 }
 
 /// RegExpBuiltinExec の照合の部分（lastIndex を仕様どおりに読み書きする）
@@ -440,7 +441,7 @@ fn regexp_match(vm: &mut Vm, rx: Value, s: Value) -> R<Option<Caps>> {
     let w = wide(vm, s);
     let n = vm.regexps[id].as_ref().unwrap().capture_count();
     let mut caps: Caps = alloc::vec![None; n];
-    if exec_raw(vm, id, w, start as usize, &mut caps) {
+    if exec_raw(vm, id, w, start as usize, &mut caps)? {
         super::regexp_legacy::record(vm, rx, s, &caps);
         if sticky_or_global {
             let e = caps[0].unwrap().1;
@@ -1262,7 +1263,7 @@ fn split_fast(vm: &mut Vm, rx: Value, s: Value, limit: Value) -> R<Value> {
     let mut caps: Caps = alloc::vec![None; ncap];
     if size == 0 {
         // 空の文字列: 一致すれば []、しなければ [S]
-        let sticky_id_ok = exec_raw(vm, id, w, 0, &mut caps) && caps[0].map(|c| c.0) == Some(0);
+        let sticky_id_ok = exec_raw(vm, id, w, 0, &mut caps)? && caps[0].map(|c| c.0) == Some(0);
         if !sticky_id_ok {
             vm.array_push(out, s);
         }
@@ -1274,7 +1275,7 @@ fn split_fast(vm: &mut Vm, rx: Value, s: Value, limit: Value) -> R<Value> {
         for c in caps.iter_mut() {
             *c = None;
         }
-        if !exec_raw(vm, id, w, q, &mut caps) {
+        if !exec_raw(vm, id, w, q, &mut caps)? {
             break;
         }
         let (ms, me) = caps[0].unwrap();
