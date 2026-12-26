@@ -1148,7 +1148,8 @@ pub fn cv_path(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     } else if let Some(path) = page(vm).canvas.objects.path(from) {
         let bytes = path_bytes(path);
         hold(vm, bytes)?;
-        path.clone()
+        // hold の GC で中身の置き場所が動くことがあるので、取り直す
+        OfPath::path(vm, from)?.0.clone()
     } else {
         let text = str_arg(vm, args, 1)?;
         let path = match parse_path(vm, &text) {

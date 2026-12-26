@@ -53,6 +53,17 @@ const shift = () => {
   const width = { valueOf() { calls++; junk(); return 1; } };
   last.drawImage({ nodeType: 1, localName: 'canvas', width, height: 1, getContext: () => only }, 0, 0, 1, 1);
   console.log(calls > 0, last.getImageData(0, 0, 1, 1).data[3]);
+  // 複製の途中で、使わなくなった Path2D が回収されても、元と同じ経路になる
+  let wrong = 0;
+  for (let i = 0; i < 60; i++) {
+    for (let j = 0; j < 200; j++) new Path2D('M0 0');
+    const from = new Path2D();
+    for (let j = 0; j < 4000; j++) from.rect(i, 0, 1, 1);
+    for (let j = 0; j < 200; j++) new Path2D('M0 0');
+    const copy = new Path2D(from);
+    if (!last.isPointInPath(copy, i + 0.5, 0.5) || last.isPointInPath(copy, i + 1.5, 0.5)) wrong++;
+  }
+  console.log(wrong);
 };
 setTimeout(next);
 </script>
