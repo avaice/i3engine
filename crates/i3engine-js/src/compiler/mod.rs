@@ -1499,8 +1499,8 @@ impl Compiler<'_, '_> {
         if f.has_eval && !self.is_arrow {
             cap.insert("%this".to_string());
         }
-        // mapped な arguments: 仮引数は環境に置く
-        let mapped_args = f.uses_arguments && !f.strict && f.simple_params && f.kind != FunctionKind::Arrow;
+        // mapped な arguments: 仮引数は環境に置く（仮引数がなければ、つなぐものがない）
+        let mapped_args = f.uses_arguments && !f.strict && f.simple_params && !f.params.is_empty() && f.kind != FunctionKind::Arrow;
         self.ev.mapped.clear();
         if mapped_args {
             for p in f.params.iter() {

@@ -236,6 +236,8 @@ pub struct Vm {
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
     pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
+    /// 書き込みの、形とキーで引く表。GC で空にする
+    pub(crate) set_cache: Vec<(u32, crate::bytecode::Ic)>,
     /// キーのハッシュごとの番号。そのキーのアクセサか書き込めないプロパティをどこかに作るたびに進めて、
     /// 代入でプロパティを足す IC を無効にする（プロトタイプの setter を飛ばさないように）。
     /// 末尾は、プロトタイプを見ずに足すもの（オブジェクトリテラル）用で、進まない
@@ -357,6 +359,7 @@ impl Vm {
             pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
+            set_cache: alloc::vec![Default::default(); PROP_CACHE],
             guards: alloc::vec![0; GUARDS + 1],
             lookup_cache: alloc::vec![Default::default(); LOOKUP_CACHE],
             for_in_cache: alloc::vec![Default::default(); FOR_IN_CACHE],
@@ -841,6 +844,7 @@ impl Vm {
         }
         self.shape_cache = [(0, 0, 0); SHAPE_CACHE];
         self.prop_cache.fill(Default::default());
+        self.set_cache.fill(Default::default());
         self.lookup_cache.fill(Default::default());
         self.for_in_cache.fill(Default::default());
         let heap = &self.heap;
