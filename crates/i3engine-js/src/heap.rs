@@ -139,11 +139,18 @@ const LARGE_MIN: usize = 2048;
 
 impl Heap {
     pub fn new(limit: usize) -> Heap {
+        Self::try_new(limit).expect("js heap")
+    }
+
+    /// 番地を確保できなければ None
+    pub fn try_new(limit: usize) -> Option<Heap> {
         let limit = align8(limit.max(1 << 20)).min(u32::MAX as usize & !7);
         let layout = core::alloc::Layout::from_size_align(limit, 4096).unwrap();
         // 中身は確保したときに 0 にする（alloc_zeroed は OS が 0 のページを渡すので触れるまで実メモリを使わない）
         let base = unsafe { alloc::alloc::alloc_zeroed(layout) };
-        assert!(!base.is_null(), "js heap");
+        if base.is_null() {
+            return None;
+        }
         let bits = limit / 8 / 64 + 1;
         let mut heap = Heap {
             base,
@@ -175,7 +182,7 @@ impl Heap {
             heap.w32(off, header(Kind::Oddball, 0));
             heap.w32(off + 4, tag);
         }
-        heap
+        Some(heap)
     }
 
     // ---- 読み書き ----

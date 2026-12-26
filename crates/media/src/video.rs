@@ -500,9 +500,15 @@ mod tests {
     /// 結果が要らなくなったら、残りの標本を復号しない
     #[test]
     fn skip_leaves_samples() {
-        let sample = || Step::Sample(Arc::from([0u8; 4]), 0);
-        let mut work = Work { dec: None, steps: Vec::from([Step::Open(Vec::new()), sample(), sample()]), out: Vec::new() };
-        work.run(&AtomicBool::new(true));
-        assert!(matches!(work.out[..], [Out::Fatal]) && work.steps.is_empty());
+        let run = |skip| {
+            let sample = || Step::Sample(Arc::from([0, 0, 0, 9]), 0); // 長さが足りないので、復号するとエラーになる
+            let open = Step::Open(Vec::from([1, 66, 0, 30, 0xff, 0xe0, 0]));
+            let mut work = Work { dec: None, steps: Vec::from([open, sample(), sample()]), out: Vec::new() };
+            work.run(&AtomicBool::new(skip));
+            assert!(work.steps.is_empty());
+            work.out
+        };
+        assert!(matches!(run(false)[..], [Out::Opened, Out::Error, Out::Error]));
+        assert!(matches!(run(true)[..], [Out::Opened]));
     }
 }

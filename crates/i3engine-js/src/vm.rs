@@ -236,8 +236,17 @@ impl Vm {
     }
 
     pub fn new(heap_limit: usize) -> Box<Vm> {
+        Self::with_heap(Heap::new(heap_limit))
+    }
+
+    /// ヒープの番地を確保できなければ None
+    pub fn try_new(heap_limit: usize) -> Option<Box<Vm>> {
+        Heap::try_new(heap_limit).map(Self::with_heap)
+    }
+
+    fn with_heap(heap: Heap) -> Box<Vm> {
         let mut vm = Box::new(Vm {
-            heap: Heap::new(heap_limit),
+            heap,
             strings: StringTable::new(),
             single_chars: [Value(0); 256],
             codes: Vec::new(),
