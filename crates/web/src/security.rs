@@ -3,6 +3,7 @@
 //! 通信はアプリがするので、要求元の様子を `Client` で渡し、アプリは送る前とリダイレクトのたびに
 //! `check` を、応答が来たら `cors_ok` を呼ぶ。スクリプトの実行と eval はここで止める。
 
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -509,6 +510,14 @@ impl Policies {
         self.all(&["form-action"], |policy, list| policy.matches(list, url, redirected))
     }
 
+    /// form-action の部分だけを、ほかのプロセスへ渡す形にする（決まりの文字と、'self' の出どころの URL。それぞれを add に渡すと戻る）
+    pub fn form_actions(&self) -> Vec<(String, String)> {
+        let lists = self.0.iter().filter_map(|policy| Some((policy.list(&["form-action"])?, policy.own.as_ref())));
+        // 'self' に要るのは出どころだけ。URL の残りは渡さない
+        let place = |own: &Url| if matches!(own.scheme.as_str(), "http" | "https") { own.origin() } else { format!("{}:", own.scheme) };
+        lists.map(|(list, own)| (format!("form-action {}", list.join(" ")), own.map_or(String::new(), place))).collect()
+    }
+
     /// frame-ancestors の指定があるか（あれば X-Frame-Options は見ない）
     pub fn has_ancestors(&self) -> bool {
         self.0.iter().any(|policy| policy.list(&["frame-ancestors"]).is_some())
@@ -784,6 +793,28 @@ mod tests {
 
     fn headers(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(k, v)| (String::from(*k), String::from(*v))).collect()
+    }
+
+    #[test]
+    fn form_actions() {
+        let mut policies = csp("form-action 'self' https://pay.test/x; img-src 'none', script-src 'none', form-action https:");
+        policies.add("form-action http://b.test:8080 'self'", "http://b.test:8080/secret?q", false);
+        let packed = policies.form_actions();
+        assert!(packed.len() == 3 && packed.iter().all(|(_, own)| !own.contains("secret")));
+        let mut other = Policies::default();
+        packed.iter().for_each(|(text, own)| other.add(text, own, false));
+        for to in ["https://a.test/", "https://pay.test/x", "https://pay.test/y", "http://b.test:8080/", "https://c.test/"] {
+            for redirected in [false, true] {
+                assert_eq!(other.allows_form(&url(to), redirected), policies.allows_form(&url(to), redirected), "{to}");
+            }
+        }
+        let mut one = Policies::default();
+        one.add(&packed[0].0, &packed[0].1, false);
+        assert!(one.allows_form(&url("https://a.test/"), false) && one.allows_form(&url("https://pay.test/y"), true));
+        assert!(!one.allows_form(&url("https://pay.test/y"), false) && !one.allows_form(&url("https://c.test/"), true));
+        assert!(csp("default-src 'none'").form_actions().is_empty());
+        assert!(!csp("form-action").allows_form(&url("https://a.test/"), false));
+        assert_eq!(csp("form-action").form_actions().len(), 1);
     }
 
     #[test]
