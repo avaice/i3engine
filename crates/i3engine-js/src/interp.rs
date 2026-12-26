@@ -1013,36 +1013,74 @@ impl Vm {
             }};
         }
 
+        // acc を作る命令のほとんどは、直後が Star で、その次は Ldar が多い。命令の切り替えに戻らず、ここで続けて済ませる
+        macro_rules! star {
+            () => {
+                while unsafe { *bc.add(pc) } == Op::Star as u8 {
+                    *reg!(rd16(bc, pc + 1)) = acc;
+                    pc += 3;
+                    if unsafe { *bc.add(pc) } != Op::Ldar as u8 {
+                        break;
+                    }
+                    acc = *reg!(rd16(bc, pc + 1));
+                    pc += 3;
+                }
+            };
+        }
+
         loop {
             let op = Op::from(unsafe { *bc.add(pc) });
             let start = pc;
             pc += 1;
             match op {
-                Op::LdaUndefined => acc = Value::UNDEFINED,
-                Op::LdaNull => acc = Value::NULL,
-                Op::LdaTrue => acc = Value::TRUE,
-                Op::LdaFalse => acc = Value::FALSE,
+                Op::LdaUndefined => {
+                    acc = Value::UNDEFINED;
+                    star!();
+                }
+                Op::LdaNull => {
+                    acc = Value::NULL;
+                    star!();
+                }
+                Op::LdaTrue => {
+                    acc = Value::TRUE;
+                    star!();
+                }
+                Op::LdaFalse => {
+                    acc = Value::FALSE;
+                    star!();
+                }
                 Op::LdaHole => acc = Value::HOLE,
-                Op::LdaZero => acc = Value::smi(0),
+                Op::LdaZero => {
+                    acc = Value::smi(0);
+                    star!();
+                }
                 Op::LdaSmi => {
                     let i = rd32(bc, pc) as i32;
                     pc += 4;
                     acc = Value::try_smi(i as i64).unwrap_or_else(|| self.number(i as f64));
+                    star!();
                 }
                 Op::LdaConst => {
                     let k = rd32(bc, pc);
                     pc += 4;
                     acc = code!().consts[k as usize];
+                    star!();
                 }
                 Op::Ldar => {
                     let r = rd16(bc, pc);
                     pc += 2;
                     acc = *reg!(r);
+                    star!();
                 }
                 Op::Star => {
                     let r = rd16(bc, pc);
                     pc += 2;
                     *reg!(r) = acc;
+                    if unsafe { *bc.add(pc) } == Op::Ldar as u8 {
+                        acc = *reg!(rd16(bc, pc + 1));
+                        pc += 3;
+                        star!();
+                    }
                 }
                 Op::Mov => {
                     let (a, b) = (rd16(bc, pc), rd16(bc, pc + 2));
@@ -1146,6 +1184,7 @@ impl Vm {
                             )));
                         }
                     }
+                    star!();
                 }
                 Op::StaCtx | Op::StaCtxChecked => {
                     let depth = rd16(bc, pc);
@@ -1224,6 +1263,7 @@ impl Vm {
                         save!();
                         acc = tri!(self.get_named_slow(obj, key, ic, code_ptr));
                     }
+                    star!();
                 }
                 Op::SetNamed | Op::DefineNamed => {
                     let r = rd16(bc, pc);
@@ -1256,6 +1296,7 @@ impl Vm {
                         let key = tri!(self.to_key(acc));
                         acc = tri!(self.get_v(obj, key));
                     }
+                    star!();
                 }
                 Op::SetKeyed => {
                     let r = rd16(bc, pc);
@@ -1791,6 +1832,7 @@ impl Vm {
                     }
                     reload!();
                     acc = result;
+                    star!();
                 }
                 Op::Throw => {
                     throw!(acc);
