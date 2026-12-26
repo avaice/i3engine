@@ -63,7 +63,7 @@ impl Run {
         for _ in 0..ms / 10 {
             *self.now.borrow_mut() += 10.0;
             let now = *self.now.borrow() as u64;
-            media::tick(&mut self.vm, now, None);
+            media::tick(&mut self.vm, now, None, |_| ());
             web::Page::run_timers(&mut self.vm);
         }
     }

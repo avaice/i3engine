@@ -184,11 +184,11 @@ pub fn control(vm: &Vm, node: NodeId, action: ControlAction) -> bool {
     true
 }
 
-/// 再生を進める。画面の更新ごとに呼ぶ。`audio_queued` は音声の出力待ちの標本数（ステレオ 1 組で 1。機器がなければ None）
-pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output> {
+/// 再生を進める。画面の更新ごとに呼ぶ。`audio_queued` は音声の出力待ちの標本数（ステレオ 1 組で 1。機器がなければ None）。
+/// 音とフレームは、イベントを送る前に `put` へ渡す（イベントの処理の間に `advance` が出す音が、後になる）
+pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>, mut put: impl FnMut(Output)) {
     vm.note_stack();
     crate::dom::housekeeping(vm);
-    let mut out = Vec::new();
     let mut i = 0;
     let mut audio = audio_queued;
     loop {
@@ -203,6 +203,9 @@ pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output
         // 音声の機器は、最初の再生中の要素が使う
         let a = if s.player.paused() { None } else { audio.take() };
         let t = s.player.tick(now_ms, a);
+        if !t.pcm.is_empty() || t.frame.is_some() || t.stop_audio {
+            put(Output { node, pcm: t.pcm, frame: t.frame, stop_audio: t.stop_audio });
+        }
         if s.can_autoplay && s.player.paused() && t.events.contains(&MediaEvent::CanPlayThrough) && p.doc.attr(node, engine::names::AUTOPLAY).is_some() && may_play(vm, node) {
             start(vm, node);
         }
@@ -216,11 +219,7 @@ pub fn tick(vm: &mut Vm, now_ms: u64, audio_queued: Option<usize>) -> Vec<Output
             events::fire(vm, Target::Node(node), e.name(), false, false);
             events::checkpoint(vm);
         }
-        if !t.pcm.is_empty() || t.frame.is_some() || t.stop_audio {
-            out.push(Output { node, pcm: t.pcm, frame: t.frame, stop_audio: t.stop_audio });
-        }
     }
-    out
 }
 
 /// スクリプトが続けて動いている間に、再生中の音とフレームだけを進める。JS を動かさず、JS のヒープにも触らないので、
