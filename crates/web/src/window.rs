@@ -131,7 +131,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let g = vm.global;
     let wp = proto(vm, iface::WINDOW);
     // Window.prototype と EventTarget.prototype の間に named properties object を置く
-    exotic::register(TAG_WINPROPS, Handlers { get: win_get, set: win_set, delete: win_delete, keys: win_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES | i3engine_js::vm::HOST_NAMED_PROPERTIES_OBJECT });
+    exotic::register(vm, TAG_WINPROPS, Handlers { get: win_get, set: win_set, delete: win_delete, keys: win_keys, caps: |_, _| HOST_NAMED_GETTER | HOST_UNENUMERABLE_NAMES | i3engine_js::vm::HOST_NAMED_PROPERTIES_OBJECT });
     {
         let et = proto(vm, iface::EVENT_TARGET);
         let shape = vm.exotic_shape(et, 1);

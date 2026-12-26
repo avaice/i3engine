@@ -79,8 +79,8 @@ pub trait Embedder {
     fn console(&mut self, level: u8, message: &str);
     /// 今の時刻（ミリ秒。増える一方）
     fn now(&mut self) -> f64;
-    /// 組み込みの JS のコンパイル結果の置き場。同じスレッドのページに同じものを返すと、2 つめのページから解析を省く
-    fn code_cache(&mut self) -> Option<alloc::rc::Rc<CodeCache>> {
+    /// 組み込みの JS のコンパイル結果の置き場。ページに同じものを返すと、2 つめのページから解析を省く
+    fn code_cache(&mut self) -> Option<alloc::sync::Arc<CodeCache>> {
         None
     }
 
@@ -98,6 +98,10 @@ pub trait Embedder {
     fn hurry(&mut self, _id: u32) {}
     /// ローカル文書で使う動画ファイル。
     fn read_media_file(&mut self, _url: &str) -> Option<Vec<u8>> { None }
+    /// 動画を別のスレッドで復号する関数（media::Background）。None なら media::tick の中で復号する
+    fn background(&mut self) -> Option<media::Background> {
+        None
+    }
     /// 利用者の操作なしで、音の出る動画や音声を再生してよいか
     fn autoplay(&mut self) -> media::Autoplay {
         media::Autoplay::Allowed
@@ -380,6 +384,8 @@ pub struct Page {
     pub(crate) img: img::State,
     /// <meta http-equiv=refresh>（refresh.rs）
     pub(crate) refresh: refresh::State,
+    /// Host オブジェクトのプロパティの読み書き（exotic.rs）
+    pub(crate) exotics: exotic::Table,
 }
 
 /// ネイティブ関数から Page を取り出す。呼び出しをまたいで持ち続けないこと（JS の中から別のネイティブが使う）
@@ -442,6 +448,7 @@ impl Page {
             dialog: Default::default(),
             img: Default::default(),
             refresh: Default::default(),
+            exotics: Default::default(),
         });
         let ptr = &mut *page as *mut Page;
         vm.user = ptr as *mut ();

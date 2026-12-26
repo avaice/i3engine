@@ -1,7 +1,7 @@
 //! 直接 eval（呼び出し位置の名前の在りかを控えておき、eval のコードをそこにつないでコンパイルする）
 
 use super::*;
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 
 /// コンパイラが持つ、直接 eval のための状態
 #[derive(Default)]
@@ -269,7 +269,7 @@ impl Compiler<'_, '_> {
             vars_target: if self.script || self.ev.global_var { None } else { self.ev.vars_target.clone() },
             params: if self.ev.in_params { self.ev.params.clone() } else { Vec::new() },
         };
-        self.code.evals.push(Rc::new(site));
+        self.code.evals.push(Arc::new(site));
         (self.code.evals.len() - 1) as u32
     }
 
@@ -403,14 +403,14 @@ impl Compiler<'_, '_> {
 
 /// eval のコードをコンパイルする（SyntaxError のメッセージを返す）
 pub fn compile_eval(vm: &mut Vm, text: String, name: &str, site: &EvalSite) -> Result<EvalOut, String> {
-    let src = Rc::new(bytecode::Source::new(text, String::from(name)));
+    let src = Arc::new(bytecode::Source::new(text, String::from(name)));
     let gc = core::mem::replace(&mut vm.gc_enabled, false);
     let r = compile_eval_inner(vm, &src, site);
     vm.gc_enabled = gc;
     r
 }
 
-fn compile_eval_inner(vm: &mut Vm, src: &Rc<bytecode::Source>, site: &EvalSite) -> Result<EvalOut, String> {
+fn compile_eval_inner(vm: &mut Vm, src: &Arc<bytecode::Source>, site: &EvalSite) -> Result<EvalOut, String> {
     let text = src.text.as_str();
     let mut ctx = site.context;
     ctx.strict = site.strict;

@@ -4,6 +4,7 @@ use crate::compile::{Atom, Inst, NONE, Prog};
 use crate::parser::INF;
 use crate::unicode;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
@@ -23,12 +24,17 @@ const LAZY: u32 = 5; // a=Rep の pc b=位置 c=個数
 const LOOK_POS: u32 = 6; // b=位置
 const LOOK_NEG: u32 = 7; // a=抜けた先 pc b=位置
 
+/// 次に stop を見るまでの仕事の量（後戻りの 1 回が 1）
+const WORK: i32 = 4096;
+
 /// 照合の作業領域。使い回せる
 #[derive(Default)]
 pub struct Scratch {
     pub(crate) stack: Vec<Frame>,
     pub(crate) caps: Vec<u32>,
     pub(crate) regs: Vec<u32>,
+    left: i32, // 次に stop を見るまでの残り
+    pub(crate) stopped: bool,
 }
 
 impl Scratch {
@@ -37,6 +43,7 @@ impl Scratch {
     }
 
     pub(crate) fn prepare(&mut self, nslots: usize, nregs: usize) {
+        self.stopped = false;
         self.stack.clear();
         self.caps.clear();
         self.caps.resize(nslots, NONE);
@@ -142,12 +149,13 @@ fn eq_icase(p: &Prog, input: &[u16], a: usize, b: usize, len: usize) -> bool {
     true
 }
 
-/// pos から照合する。成功なら sc.caps に結果 (未設定は NONE)
-pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch) -> bool {
+/// pos から照合する。成功なら sc.caps に結果 (未設定は NONE)。stop が立ったら、sc.stopped を立てて false を返す
+pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
     let n = input.len() as u32;
     let insts = &p.insts[..];
     let uni = p.unicode;
-    let Scratch { stack, caps, regs } = sc;
+    let Scratch { stack, caps, regs, left: kept, stopped } = sc;
+    let mut left = *kept;
     let mut pc = 0usize;
     let mut pos = start as u32;
     caps[0] = pos;
@@ -157,6 +165,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch) -> bo
             match insts[pc] {
                 Inst::Match => {
                     caps[1] = pos;
+                    *kept = left;
                     return true;
                 }
                 Inst::Fail => break 'exec,
@@ -231,6 +240,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch) -> bo
                                 break 'exec;
                             }
                         }
+                        left = left.saturating_sub((cur.abs_diff(pos) / 16) as i32);
                         if cur != stop {
                             stack.push(Frame { k: if back { GREEDY_B } else { GREEDY_F }, a: pc as u32 + 1, b: stop, c: cur });
                         }
@@ -433,9 +443,19 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch) -> bo
             }
         }
 
+        left = left.saturating_sub(1);
+        if left < 0 {
+            left = WORK;
+            if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                *stopped = true;
+                return false;
+            }
+        }
+
         // 失敗: スタックから再開点を探す
         loop {
             let Some(f) = stack.pop() else {
+                *kept = left;
                 return false;
             };
             match f.k {

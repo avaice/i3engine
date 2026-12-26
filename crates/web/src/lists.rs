@@ -836,8 +836,8 @@ const SETUP: &str = "(function(){
 })()";
 
 pub(crate) fn init(vm: &mut Vm) {
-    exotic::register(TAG_LIST, Handlers { get: list_get, set: no_set, delete: no_delete, keys: list_keys, caps: list_caps });
-    exotic::register(TAG_TOKENS, Handlers { get: tokens_get, set: no_set, delete: no_delete, keys: tokens_keys, caps: |_, _| HOST_INDEXED_GETTER });
+    exotic::register(vm, TAG_LIST, Handlers { get: list_get, set: no_set, delete: no_delete, keys: list_keys, caps: list_caps });
+    exotic::register(vm, TAG_TOKENS, Handlers { get: tokens_get, set: no_set, delete: no_delete, keys: tokens_keys, caps: |_, _| HOST_INDEXED_GETTER });
 
     let nl = proto(vm, iface::NODE_LIST);
     accessor(vm, nl, "length", Some(list_length), None);

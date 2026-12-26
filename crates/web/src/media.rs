@@ -13,6 +13,7 @@ use core::cell::RefCell;
 use engine::NodeId;
 use i3engine_js::builtins::{arg, method};
 use i3engine_js::{R, Value, Vm};
+pub use ::media::{Background, Job};
 use ::media::{EndOfStreamError, Error, MediaEvent, MediaSource, Player, PlayerConfig, PlayerError, SourceBufferId, TimeRanges};
 
 use crate::binding::{js_str, node_of, wrap};
@@ -297,7 +298,7 @@ fn slot_of(vm: &mut Vm, node: NodeId) -> &'static mut Slot {
     let i = match m.players.iter().position(|s| s.node == node) {
         Some(i) => i,
         None => {
-            let mut player = Player::new(PlayerConfig::default());
+            let mut player = Player::new(PlayerConfig { background: p.embedder.background(), ..PlayerConfig::default() });
             if p.doc.attr(node, engine::names::MUTED).is_some() {
                 player.set_muted(true);
             }

@@ -1,8 +1,8 @@
 //! Intl.Segmenter（書記素は UAX #29 に沿う。単語・文は簡略化した UAX #29）
 
 use super::*;
-use alloc::boxed::Box;
 use alloc::vec::Vec;
+use crate::once::Once;
 
 type Ranges = Vec<(u32, u32)>;
 
@@ -24,7 +24,7 @@ struct Tables {
     format: Ranges,
 }
 
-static mut TABLES: Option<Box<Tables>> = None;
+static TABLES: Once<Tables> = Once::new();
 
 fn prop(name: &str, value: Option<&str>) -> Ranges {
     regexp::unicode_property_ranges(name, value).unwrap_or_default()
@@ -37,29 +37,23 @@ fn merge(mut a: Ranges, b: Ranges) -> Ranges {
 }
 
 fn tables() -> &'static Tables {
-    unsafe {
-        let slot = &mut *core::ptr::addr_of_mut!(TABLES);
-        if slot.is_none() {
-            let gc = |v: &str| prop("General_Category", Some(v));
-            *slot = Some(Box::new(Tables {
-                ext: merge(prop("Grapheme_Extend", None), prop("Emoji_Modifier", None)),
-                extpict: prop("Extended_Pictographic", None),
-                spacing: gc("Mc"),
-                control: merge(merge(gc("Cc"), gc("Zl")), gc("Zp")),
-                alpha: prop("Alphabetic", None),
-                ideo: prop("Ideographic", None),
-                nd: gc("Nd"),
-                pc: gc("Pc"),
-                lower: prop("Lowercase", None),
-                upper: prop("Uppercase", None),
-                sterm: prop("Sentence_Terminal", None),
-                close: merge(merge(merge(gc("Ps"), gc("Pe")), gc("Pi")), gc("Pf")),
-                white: prop("White_Space", None),
-                format: gc("Cf"),
-            }));
-        }
-        slot.as_ref().unwrap()
-    }
+    let gc = |v: &str| prop("General_Category", Some(v));
+    TABLES.get_or_init(|| Tables {
+        ext: merge(prop("Grapheme_Extend", None), prop("Emoji_Modifier", None)),
+        extpict: prop("Extended_Pictographic", None),
+        spacing: gc("Mc"),
+        control: merge(merge(gc("Cc"), gc("Zl")), gc("Zp")),
+        alpha: prop("Alphabetic", None),
+        ideo: prop("Ideographic", None),
+        nd: gc("Nd"),
+        pc: gc("Pc"),
+        lower: prop("Lowercase", None),
+        upper: prop("Uppercase", None),
+        sterm: prop("Sentence_Terminal", None),
+        close: merge(merge(merge(gc("Ps"), gc("Pe")), gc("Pi")), gc("Pf")),
+        white: prop("White_Space", None),
+        format: gc("Cf"),
+    })
 }
 
 fn has(r: &Ranges, c: u32) -> bool {

@@ -6,7 +6,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::bytecode::{self, Code, Handler, LazyRec, Source};
@@ -61,12 +61,12 @@ struct Body {
     nparams: u16,
     positions: Box<[u8]>,
     fields: Const,
-    evals: Vec<Rc<EvalSite>>,
+    evals: Vec<Arc<EvalSite>>,
 }
 
-/// 取り出したコード。同じスレッドの Vm に何度でも入れられる
+/// 取り出したコード。どのスレッドの Vm にも、何度でも入れられる
 pub struct Template {
-    sources: Vec<Rc<Source>>,
+    sources: Vec<Arc<Source>>,
     chars: Vec<u8>,
     strs: Vec<Str>,
     /// 自由な名前（名前、段数、番号）

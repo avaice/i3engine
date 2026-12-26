@@ -49,6 +49,7 @@ pub enum Tainting {
 }
 
 /// アプリに渡すリクエスト（URL は絶対 URL）。送る前とリダイレクトのたびに `security::check` を通すこと
+#[derive(Clone)]
 pub struct NetRequest {
     pub method: String,
     pub url: String,

@@ -2225,8 +2225,8 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
 }
 
 pub(crate) fn init(vm: &mut Vm) {
-    exotic::register(TAG_STYLE, Handlers { get: decl_get, set: decl_set, delete: decl_delete, keys: decl_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_PROTO_NAMES });
-    exotic::register(TAG_COMPUTED, Handlers { get: decl_get, set: decl_set, delete: decl_delete, keys: decl_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_PROTO_NAMES });
+    exotic::register(vm, TAG_STYLE, Handlers { get: decl_get, set: decl_set, delete: decl_delete, keys: decl_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_PROTO_NAMES });
+    exotic::register(vm, TAG_COMPUTED, Handlers { get: decl_get, set: decl_set, delete: decl_delete, keys: decl_keys, caps: |_, _| HOST_INDEXED_GETTER | HOST_PROTO_NAMES });
     let p = proto(vm, iface::CSS_STYLE_DECLARATION);
     accessor(vm, p, "cssText", Some(css_text), Some(set_css_text));
     accessor(vm, p, "length", Some(length), None);

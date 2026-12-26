@@ -1,0 +1,44 @@
+<!doctype html>
+<div id=a x=1></div>
+<script>
+const el = document.getElementById("a");
+const other = document.createElement("p");
+const ns = "http://www.w3.org/1999/xlink";
+const show = (a) => `${a.name}=${a.value} ${a.ownerElement?.localName ?? null}`;
+
+// 外した Attr は、付け直した属性の Attr にならない
+const removals = {
+  removeAttributeNode: () => el.removeAttributeNode(el.getAttributeNode("x")),
+  removeNamedItem: () => el.attributes.removeNamedItem("x"),
+  removeAttribute: () => el.removeAttribute("x"),
+  toggleAttribute: () => el.toggleAttribute("x"),
+};
+for (const [name, remove] of Object.entries(removals)) {
+  el.setAttribute("x", 1);
+  const old = el.getAttributeNode("x");
+  remove();
+  other.setAttributeNode(old);
+  el.setAttribute("x", 2);
+  console.log(name, show(old), show(el.getAttributeNode("x")), show(el.attributes.x), el.getAttributeNode("x") !== old);
+  other.removeAttribute("x");
+  console.log(show(old));
+}
+
+el.setAttributeNS(ns, "l:href", 1);
+const old = el.getAttributeNodeNS(ns, "href");
+el.removeAttributeNS(ns, "href");
+el.setAttributeNS(ns, "l:href", 2);
+console.log(show(old), show(el.getAttributeNodeNS(ns, "href")));
+
+// 値を変えるだけなら同じもの
+const kept = el.getAttributeNode("x");
+el.setAttribute("x", 3);
+console.log(show(kept), kept === el.getAttributeNode("x"));
+
+// Object.prototype に同じ名前があっても、読まない
+Object.defineProperty(Object.prototype, "y", { get() { console.log("getter"); }, configurable: true });
+el.setAttribute("y", 4);
+el.removeAttribute("y");
+el.setAttribute("y", 5);
+console.log(show(el.getAttributeNode("y")));
+</script>

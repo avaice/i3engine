@@ -6,7 +6,7 @@ use crate::media_source::{EndOfStreamError, MediaSource, ReadyState as SourceSta
 use crate::resample::OUT_RATE;
 use crate::time::{INF, SEC, TimeRanges, secs_to_us, us_to_secs};
 use crate::track::Codec;
-use crate::video::{Params, VideoPipe};
+use crate::video::{Background, Params, VideoPipe};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -109,6 +109,8 @@ pub struct PlayerConfig {
     pub enough_ms: u32,
     /// 先にこれだけあれば HAVE_FUTURE_DATA（ms）
     pub future_ms: u32,
+    /// 映像を別のスレッドで復号する。None なら tick の中で復号する
+    pub background: Option<Background>,
 }
 
 impl Default for PlayerConfig {
@@ -121,6 +123,7 @@ impl Default for PlayerConfig {
             late_ms: 200,
             enough_ms: 1000,
             future_ms: 100,
+            background: None,
         }
     }
 }
@@ -633,7 +636,7 @@ impl Player {
         // トラックの有無に合わせる
         match (ms.video_track().is_some(), self.video.is_some()) {
             (true, false) => {
-                self.video = Some(VideoPipe::new());
+                self.video = Some(VideoPipe::new(self.cfg.background));
                 self.reposition = true;
             }
             (false, true) => self.video = None,

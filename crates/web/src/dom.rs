@@ -263,14 +263,18 @@ pub fn remove_attr(vm: &mut Vm, el: NodeId, name: Atom) {
     if name == names::MUTED {
         crate::media::muted_will_change(vm, el);
     }
-    let p = page(vm);
     let watch = mutation::active(vm);
     let ce = custom::watches_attrs(vm, el);
-    let old = if watch || ce { p.doc.attr(el, name).map(String::from) } else { None };
+    let nodes = crate::attrs::has_nodes(vm, el);
+    let p = page(vm);
+    let old = if watch || ce || nodes { p.doc.attr(el, name).map(String::from) } else { None };
     if p.doc.remove_attr(el, name) {
         p.dom_version = p.dom_version.wrapping_add(1);
         if let Some(old) = old {
             let n = String::from(page(vm).doc.atoms().name(name));
+            if nodes {
+                crate::attrs::removed(vm, el, &n, None, &n, &old);
+            }
             if watch {
                 mutation::attribute(vm, el, &n, Some(&old));
             }
@@ -1272,10 +1276,16 @@ pub fn remove_attr_ns(vm: &mut Vm, el: NodeId, uri: Option<&str>, local: &str) {
     }
     let watch = mutation::active(vm);
     let p = page(vm);
-    let old = p.doc.find_attr_ns(el, uri, local).map(|i| String::from(p.doc.attr_value(&p.doc.attrs(el)[i])));
+    let found = p.doc.find_attr_ns(el, uri, local).map(|i| &p.doc.attrs(el)[i]);
+    let old = found.map(|a| String::from(p.doc.attr_value(a)));
+    let name = found.map(|a| p.doc.attr_qualified(a));
     let ce = custom::watches_attrs(vm, el);
+    let p = page(vm);
     if p.doc.remove_attr_ns(el, uri, local) {
         p.dom_version = p.dom_version.wrapping_add(1);
+        if crate::attrs::has_nodes(vm, el) && let (Some(name), Some(old)) = (&name, &old) {
+            crate::attrs::removed(vm, el, name, uri, local, old);
+        }
         if watch {
             mutation::attribute(vm, el, local, old.as_deref());
         }

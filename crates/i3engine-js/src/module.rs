@@ -148,7 +148,7 @@ impl Vm {
     /// モジュールをコンパイルする。名前はエラーの表示と import.meta 用
     pub fn module_compile(&mut self, text: String, name: &str) -> Result<u32, String> {
         let id = self.modules.len() as u32;
-        let src = alloc::rc::Rc::new(crate::bytecode::Source::new(text, String::from(name)));
+        let src = alloc::sync::Arc::new(crate::bytecode::Source::new(text, String::from(name)));
         let gc = core::mem::replace(&mut self.gc_enabled, false);
         let r = compile_module(self, &src, id);
         self.gc_enabled = gc;

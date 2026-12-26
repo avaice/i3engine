@@ -233,7 +233,7 @@ fn entropy(vm: &Vm) -> u64 {
     let marker = 0u8;
     e ^= (&marker as *const u8 as usize as u64).rotate_left(17);
     e ^= (vm as *const Vm as usize as u64).rotate_left(41);
-    e ^= unsafe { (super::date::NOW)() }.to_bits();
+    e ^= super::date::host_now().to_bits();
     e
 }
 

@@ -87,6 +87,9 @@ impl Vm {
 
     /// 例外を人が読む文字列にする（"TypeError: ..."）
     pub fn error_text(&mut self, e: Value) -> String {
+        if Self::is_abort(e) {
+            return String::new();
+        }
         if self.heap_is_object(e) && self.obj_kind(e) == ObjKind::Error {
             let nk = self.atoms.name;
             let mk = self.atoms.message;

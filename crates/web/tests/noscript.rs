@@ -78,6 +78,6 @@ fn csp() {
     assert_eq!(run(html, Context { noscript: true, ..Context::default() }), [""; 0]);
     let mut csp = web::security::Policies::default();
     csp.add("script-src 'none'", "https://a.test/", false);
-    let out = run(html, Context { csp: Rc::new(csp), ..Context::default() });
+    let out = run(html, Context { csp: std::sync::Arc::new(csp), ..Context::default() });
     assert_eq!(out, ["Refused to execute inline event handler because it violates the document's Content Security Policy."]);
 }

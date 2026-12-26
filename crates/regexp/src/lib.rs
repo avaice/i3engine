@@ -14,6 +14,7 @@ mod vm;
 use alloc::string::String;
 use alloc::vec::Vec;
 use compile::{NONE, Prog};
+use core::sync::atomic::AtomicBool;
 pub use vm::Scratch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,14 +123,19 @@ impl Regex {
     /// start から照合する (sticky なら start でだけ)。成功なら caps[i] = Some((開始, 終了))。
     /// lastIndex の更新は呼び出し側で行う
     pub fn exec(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch) -> bool {
+        self.exec_until(input, start, caps, sc, None) == Some(true)
+    }
+
+    /// exec と同じ。stop が立つと、途中でやめて None を返す
+    pub fn exec_until(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch, stop: Option<&AtomicBool>) -> Option<bool> {
         let n = input.len();
         if start > n || n >= (u32::MAX - 2) as usize {
-            return false;
+            return Some(false);
         }
         let p = &self.prog;
         if let Some(c) = p.required {
             if !input[start..].contains(&c) {
-                return false;
+                return Some(false);
             }
         }
         sc.prepare(p.nslots, p.nregs);
@@ -138,12 +144,12 @@ impl Regex {
             s -= 1;
         }
         let found = if self.flags.sticky || p.anchored {
-            if p.anchored && s > 0 { false } else { vm::run(p, input, s, sc) }
+            if p.anchored && s > 0 { false } else { vm::run(p, input, s, sc, stop) }
         } else {
-            self.search(input, s, sc)
+            self.search(input, s, sc, stop)
         };
         if !found {
-            return false;
+            return if sc.stopped { None } else { Some(false) };
         }
         for (i, c) in caps.iter_mut().enumerate() {
             *c = if i < self.ncaps && sc.caps[2 * i] != NONE && sc.caps[2 * i + 1] != NONE {
@@ -152,18 +158,18 @@ impl Regex {
                 None
             };
         }
-        true
+        Some(true)
     }
 
-    fn search(&self, input: &[u16], mut s: usize, sc: &mut Scratch) -> bool {
+    fn search(&self, input: &[u16], mut s: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
         let p = &self.prog;
         let n = input.len();
         match &p.first {
             None => loop {
-                if vm::run(p, input, s, sc) {
+                if vm::run(p, input, s, sc, stop) {
                     return true;
                 }
-                if s >= n {
+                if s >= n || sc.stopped {
                     return false;
                 }
                 s += step_len(p.unicode, input, s);
@@ -188,9 +194,12 @@ impl Regex {
                     }
                 }
                 if !(p.unicode && s > 0 && vm::is_lo(input[s] as u32) && vm::is_hi(input[s - 1] as u32))
-                    && vm::run(p, input, s, sc)
+                    && vm::run(p, input, s, sc, stop)
                 {
                     return true;
+                }
+                if sc.stopped {
+                    return false;
                 }
                 s += step_len(p.unicode, input, s);
             },

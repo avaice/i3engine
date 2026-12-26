@@ -1,10 +1,10 @@
 //! 組み込みの JS のコンパイル結果を、ページの間で使い回す（Embedder::code_cache）
-//! （Vm は 1 プロセスに同時に 1 つの前提なので、テストは 1 本にまとめて順に動かす）
+//! （順に確かめるので、テストは 1 本にまとめる）
 use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Host {
-    cache: Option<Rc<web::CodeCache>>,
+    cache: Option<std::sync::Arc<web::CodeCache>>,
     out: Rc<RefCell<String>>,
 }
 
@@ -16,7 +16,7 @@ impl web::Embedder for Host {
     fn now(&mut self) -> f64 {
         0.0
     }
-    fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
+    fn code_cache(&mut self) -> Option<std::sync::Arc<web::CodeCache>> {
         self.cache.clone()
     }
 }
@@ -40,7 +40,7 @@ console.log([
 "#;
 
 /// ページを 1 つ作って SCRIPT を動かす。戻りは（console の出力、解析し直しながらコンパイルした関数の数）
-fn page(cache: Option<Rc<web::CodeCache>>) -> (String, u32) {
+fn page(cache: Option<std::sync::Arc<web::CodeCache>>) -> (String, u32) {
     let out = Rc::new(RefCell::new(String::new()));
     let mut vm = i3engine_js::Vm::new(64 << 20);
     let doc = engine::parse_scripting(b"<!doctype html><body><p>one</p><p>two</p>");
@@ -59,7 +59,7 @@ fn code_cache() {
     // 組み込みの JS は大きいので、そのままだと読み直しながらコンパイルする
     assert!(streamed > 0);
 
-    let cache = Rc::new(web::CodeCache::default());
+    let cache = std::sync::Arc::new(web::CodeCache::default());
     // 1 つめと 2 つめのページは自分でコンパイルする（2 つめのときに取っておく）
     for _ in 0..2 {
         assert_eq!(page(Some(cache.clone())), (want.clone(), streamed));

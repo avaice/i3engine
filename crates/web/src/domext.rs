@@ -456,6 +456,7 @@ fn fire_simple(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 pub(crate) fn init(vm: &mut Vm) {
     crate::exotic::register(
+        vm,
         crate::binding::TAG_NODE,
         crate::exotic::Handlers {
             get: docnamed_get,
