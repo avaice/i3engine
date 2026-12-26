@@ -210,16 +210,34 @@ impl Vm {
             }
             return self.dict_find(d, key).map(|at| (Loc::Dict(d, d.off() + at + 4), self.dict_attrs(d, at)));
         }
+        let (slot, attrs) = self.lookup_own(s, key)?;
+        if attrs & NATIVE != 0 {
+            return Some((Loc::Native, attrs));
+        }
+        Some((Loc::Field(self.slot_offset(o, s, slot)), attrs))
+    }
+
+    /// 辞書モードでない形 s が key を持つか。(スロット番号, 属性)。持たないことも覚える
+    #[inline(always)]
+    fn lookup_own(&mut self, s: Value, key: Value) -> Option<(u32, u32)> {
+        let i = ((s.0 >> 3) ^ ((key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16)) as usize & (crate::vm::LOOKUP_CACHE - 1);
+        let (cs, ck, found) = self.lookup_cache[i];
+        if cs == s.0 && ck == key.0 {
+            return found;
+        }
+        self.lookup_own_slow(s, key, i)
+    }
+
+    #[inline(never)]
+    fn lookup_own_slow(&mut self, s: Value, key: Value, i: usize) -> Option<(u32, u32)> {
         if shape::wants_table(&mut self.heap, s) {
             let n = shape::table_len(&self.heap, s);
             let t = self.alloc_array(n as usize);
             shape::fill_table(&mut self.heap, s, t);
         }
-        let (slot, attrs) = shape::lookup(&self.heap, s, key)?;
-        if attrs & NATIVE != 0 {
-            return Some((Loc::Native, attrs));
-        }
-        Some((Loc::Field(self.slot_offset(o, s, slot)), attrs))
+        let found = shape::lookup(&self.heap, s, key);
+        self.lookup_cache[i] = (s.0, key.0, found);
+        found
     }
 
     /// スロット番号からバイト位置（props に入っているものも）
