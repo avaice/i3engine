@@ -577,6 +577,7 @@ pub fn wrap_with_proto(vm: &mut Vm, n: NodeId, proto: Value) -> Value {
 }
 
 fn new_wrapper(vm: &mut Vm, n: NodeId, proto: Value) -> Value {
+    debug_assert!(page(vm).doc.is_alive(n));
     let i = n.index();
     // Document と form は名前つきプロパティ（legacy platform object）を持つので exotic にする
     let shape = if page(vm).doc.kind(n) == NodeKind::Document || page(vm).doc.is_html(n, engine::names::FORM) { vm.exotic_shape(proto, 4) } else { vm.root_shape(ObjKind::Host, proto, 4) };

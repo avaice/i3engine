@@ -453,7 +453,7 @@ impl Page {
         });
         let ptr = &mut *page as *mut Page;
         vm.user = ptr as *mut ();
-        vm.host = Some(Box::new(gc::Link(ptr)));
+        vm.host = Some(Box::new(gc::Link::new(ptr)));
         // Intl の既定のロケールは navigator.language
         let language = page.embedder.environment().language;
         i3engine_js::builtins::intl::set_default_locale(&language);

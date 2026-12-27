@@ -30,8 +30,8 @@ pub fn parse_selector(doc: &mut Document, text: &str) -> Result<SelectorList, ()
 
 impl SelectorList {
     // 照合の道具を作って f に渡す
-    fn with<R>(&self, doc: &Document, many: bool, f: impl FnOnce(&mut Matcher<'_>) -> R) -> R {
-        let lazy = Lazy::new(doc, many);
+    fn with<R>(&self, doc: &Document, f: impl FnOnce(&mut Matcher<'_>) -> R) -> R {
+        let lazy = Lazy::new(doc);
         let mut cache = MatchCache::new();
         let mut m = Matcher::new(doc, Info::Lazy(&lazy), &self.sels, &self.texts, &[], lazy.root(), &mut cache);
         m.identity = true;
@@ -44,7 +44,7 @@ impl SelectorList {
             return false;
         }
         let scope = scope.map_or(NONE, |s| s.0);
-        self.with(doc, false, |m| {
+        self.with(doc, |m| {
             m.subject = el.0;
             m.matches_list(self.list, el.0, scope)
         })
@@ -55,7 +55,7 @@ impl SelectorList {
         if !doc.is_alive(el) {
             return None;
         }
-        self.with(doc, false, |m| {
+        self.with(doc, |m| {
             let mut n = Some(el);
             while let Some(x) = n {
                 if doc.kind(x) != NodeKind::Element {
@@ -95,7 +95,7 @@ impl SelectorList {
             return;
         }
         let scope = if doc.kind(root) == NodeKind::Element { root.0 } else { NONE };
-        self.with(doc, true, |m| {
+        self.with(doc, |m| {
             for n in doc.descendants(root) {
                 if doc.kind(n) != NodeKind::Element {
                     continue;
