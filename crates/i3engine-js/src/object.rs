@@ -460,6 +460,21 @@ impl Vm {
         Ok(Some(Desc::data(v, attrs)))
     }
 
+    /// 自分のプロパティ key が列挙できれば、その値（Object.assign や ... で写すもの）
+    pub fn enumerable_value(&mut self, o: Value, key: Value) -> R<Option<Value>> {
+        if matches!(self.obj_kind(o), ObjKind::Plain | ObjKind::Array) {
+            match self.find_own(o, key) {
+                Some((_, attrs)) if attrs & ENUMERABLE == 0 => return Ok(None),
+                Some((loc, attrs)) if attrs & ACCESSOR == 0 => return Ok(Some(self.read_loc(o, key, loc))),
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        } else if self.get_own_property(o, key)?.is_none_or(|d| d.enumerable != Some(true)) {
+            return Ok(None);
+        }
+        self.get(o, key, o).map(Some)
+    }
+
     /// 関数の prototype は初めて読まれたときに作る（HOLE が目印）
     fn lazy_value(&mut self, o: Value, key: Value, v: Value) -> Value {
         if v == Value::HOLE && key == self.atoms.prototype {

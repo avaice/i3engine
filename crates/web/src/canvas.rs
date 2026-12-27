@@ -71,6 +71,8 @@ pub struct State {
     objects: Objects,
     /// 絵を持ったまま解放された要素（まだアプリに伝えていない）
     gone: Vec<NodeId>,
+    /// 前に読んだ色
+    colors: [(String, [u8; 4]); 8],
 }
 
 impl State {
@@ -252,6 +254,15 @@ fn blend(s: [f32; 4], pixel: u32, op: u8, k: u8) -> u32 {
     // 全部消す
     if op == 6 && s[3] >= 1.0 && k == 255 {
         return 0;
+    }
+    if op == 0 && k == 255 && pixel == 0 {
+        return pack(s);
+    }
+    // 不透明な所に重ねると、不透明のまま
+    if op == 0 && k == 255 && pixel >> 24 == 255 {
+        let f = 1.0 - s[3];
+        let q = |v: f32, shift: u32| ((v * 255.0 + (pixel >> shift & 0xFF) as f32 * f).clamp(0.0, 255.0) + 0.5) as u32;
+        return 0xFF << 24 | q(s[0], 16) << 16 | q(s[1], 8) << 8 | q(s[2], 0);
     }
     let d = unpack(pixel);
     let mut r = composite(s, d, op);
