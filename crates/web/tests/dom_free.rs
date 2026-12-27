@@ -39,6 +39,7 @@ fn dom_free() {
     }
     kept_nodes_survive();
     canvases_are_forgotten();
+    focus_is_forgotten();
     assert_eq!(UNCAUGHT.load(Ordering::Relaxed), 0, "uncaught exception");
 }
 
@@ -86,6 +87,13 @@ fn kept_nodes_survive() {
          console.log('ok');",
         "t",
     );
+}
+
+fn focus_is_forgotten() {
+    // フォーカスのあった要素を外して捨てたあと、その番号を使う要素が元の要素と混ざらない
+    run("if (self.last) last.focus(); for (var i = 0; i < 2000; i++) if (!(document.createElement('p') instanceof HTMLParagraphElement)) throw new Error('mixed'); \
+        document.body.textContent = ''; last = document.body.appendChild(document.createElement('input')); \
+        (function () { var b = document.body.appendChild(document.createElement('button')); b.focus(); b.remove(); })();");
 }
 
 fn canvases_are_forgotten() {

@@ -36,6 +36,14 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// 解放された要素を忘れる（番号が次の要素に使われる前に呼ぶ）
+    pub(crate) fn forget_dead(&mut self, doc: &engine::Document) {
+        self.modals.retain(|&n| doc.is_alive(n));
+        self.previous.retain(|&(d, p)| doc.is_alive(d) && doc.is_alive(p));
+    }
+}
+
 fn inclusive_ancestor(vm: &Vm, a: NodeId, mut b: NodeId) -> bool {
     let doc = &page(vm).doc;
     loop {

@@ -399,6 +399,9 @@ pub(crate) fn sweep_orphans(p: &mut crate::Page) {
         p.media.forget_dead(&p.doc);
         p.canvas.forget_dead(&p.doc);
         p.input.forget_dead(&p.doc);
+        p.elems.forget_dead(&p.doc);
+        p.dialog.forget_dead(&p.doc);
+        p.target = p.target.filter(|&n| p.doc.is_alive(n));
         p.custom.forget_dead(&p.doc);
         p.shadow.forget_dead(&p.doc);
         crate::attrsteps::forget_dead(p);

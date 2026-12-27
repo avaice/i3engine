@@ -72,6 +72,19 @@ pub struct State {
     base: Option<(u32, String, Option<Url>)>,
 }
 
+impl State {
+    /// 解放された要素を忘れる（番号が次の要素に使われる前に呼ぶ）
+    pub(crate) fn forget_dead(&mut self, doc: &engine::Document) {
+        for n in [&mut self.focus, &mut self.typed, &mut self.composing] {
+            *n = n.filter(|&n| doc.is_alive(n));
+        }
+        let alive = |n: u32| doc.is_alive(NodeId::from_index(n as usize));
+        self.selections.retain(|s| alive(s.0));
+        self.indeterminate.retain(|&n| alive(n));
+        self.picked.retain(|p| alive(p.0));
+    }
+}
+
 // ---- 表 ----
 
 #[derive(Clone, Copy)]
@@ -1207,6 +1220,8 @@ pub(crate) fn move_focus(vm: &mut Vm, to: Option<NodeId>, host: bool) {
     if old == to {
         return;
     }
+    // イベントの間に、外された要素を解放させない
+    page(vm).fresh.extend(old.into_iter().chain(to));
     commit_typed(vm, host);
     page(vm).elems.focus = to;
     if let Some(o) = old.filter(|&o| page(vm).doc.is_alive(o)) {
