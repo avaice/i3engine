@@ -708,12 +708,12 @@ impl Vm {
     #[inline(never)]
     fn warm(&mut self, code: Value, n: u32) {
         let c = self.code_mut(code);
-        c.hot += n;
+        c.hot = c.hot.saturating_add(n);
         if c.hot < crate::jit::HOT || c.hot - n >= crate::jit::HOT {
             return;
         }
         // 置く場所が空いていなければ、また何度も動いてから試す
-        let len = c.bytecode.len() * crate::jit::GROWTH;
+        let len = if c.jit_len != 0 { c.jit_len as usize } else { c.bytecode.len() * crate::jit::GROWTH };
         if !self.jit.as_ref().unwrap().space.fits(len) {
             self.code_mut(code).hot = 0;
             return;
@@ -722,7 +722,13 @@ impl Vm {
         c.enable_ics();
         let c: *const Code = c;
         let n = crate::jit::compile(self, unsafe { &*c });
-        self.code_mut(code).jit = n.map(alloc::boxed::Box::new);
+        let c = self.code_mut(code);
+        match n {
+            Ok(n) => c.jit = Some(alloc::boxed::Box::new(n)),
+            Err(crate::jit::Refused::NoRoom(len)) => (c.hot, c.jit_len) = (0, len),
+            // 何度試しても同じなので、hot を戻さない
+            Err(crate::jit::Refused::Never) => {}
+        }
         let index = self.code_index(code);
         self.set_info(index);
     }

@@ -154,3 +154,76 @@ fn calls_across_realms() {
         vm.gc_stress = 0;
     }
 }
+
+// 埋め込む側の関数は、this の Host オブジェクトの Realm で動き、呼び出しの後は元の Realm に戻る
+#[test]
+fn host_calls_across_realms() {
+    use i3engine_js::{Value, builtins, shape};
+    fn make(vm: &mut Vm) -> (Value, Value) {
+        let proto = vm.new_plain();
+        let s = vm.fixed_host_shape(proto, 1, 0);
+        let o = vm.new_object(s);
+        let tag = vm.host_value(3);
+        vm.set_fixed(o, 0, tag);
+        let f = builtins::native(vm, "where", 0, |vm, _, _| Ok(Value::smi(vm.current_realm() as i32)));
+        (o, f)
+    }
+    let mut vm = vm(1 << 20);
+    vm.gc_enabled = false;
+    let outer = vm.current_realm();
+    let inner = vm.create_page_realm().unwrap();
+    let a = make(&mut vm);
+    let b = vm.with_realm(inner, make);
+    vm.eval_script("function call(f, o, A) { const r = [f.call(o), o.where()]; return r + ([].constructor === A ? '' : ' leaked'); } 0", "t").unwrap();
+    let global = vm.global;
+    for (o, realm) in [(a.0, outer), (b.0, inner)] {
+        for f in [a.1, b.1] {
+            for (name, v) in [("o", o), ("f", f)] {
+                vm.put_str(global, name, v, shape::WRITABLE | shape::CONFIGURABLE);
+            }
+            vm.put_str(o, "where", f, shape::WRITABLE | shape::CONFIGURABLE);
+            let src = "{ const seen = new Set(); for (let i = 0; i < 300; i++) seen.add(call(f, o, Array)); [...seen].join('|') }";
+            assert_eq!(run(&mut vm, src), format!("{realm},{realm}"));
+            assert_eq!(vm.current_realm(), outer);
+        }
+    }
+}
+
+// 機械語が見積もりより長くて置けなかった関数も、場所が空けば機械語にする
+#[test]
+fn retries_when_room_is_freed() {
+    use i3engine_js::Value;
+    let mut late = 0;
+    for fillers in 0..40 {
+        let mut vm = vm(64 << 10);
+        vm.eval_script("var kept = []; function fill() { const f = new Function('a', 'let t = 0; ' + 't = t + a; '.repeat(12) + 'return t'); kept.push(f); return f; } 0", "t").unwrap();
+        // 小数の計算は、機械語が長くなる
+        let heavy = vm.eval_script("var heavy = new Function('a', 'let t = 0.5; ' + 't = t + a; '.repeat(150) + 'return t'); heavy", "t").unwrap();
+        let fill = vm.eval_script("fill", "t").unwrap();
+        for _ in 0..fillers {
+            let f = vm.call(fill, Value::UNDEFINED, &[]).ok().unwrap();
+            for _ in 0..60 {
+                vm.call(f, Value::UNDEFINED, &[Value::smi(1)]).ok().unwrap();
+            }
+        }
+        let compiles = |vm: &mut Vm| {
+            let first = WRITES.get();
+            for _ in 0..120 {
+                let v = vm.call(heavy, Value::UNDEFINED, &[Value::smi(1)]).ok().unwrap();
+                assert_eq!(vm.to_number(v).ok(), Some(150.5));
+            }
+            WRITES.get() > first
+        };
+        if compiles(&mut vm) {
+            continue;
+        }
+        vm.eval_script("kept = null; 0", "t").unwrap();
+        for _ in 0..20 {
+            vm.stack_base = 0;
+            vm.gc();
+        }
+        assert!(compiles(&mut vm), "{fillers}");
+        late += 1;
+    }
+    assert!(late > 0);
+}

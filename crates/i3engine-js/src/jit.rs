@@ -1520,12 +1520,19 @@ impl Vm {
     }
 }
 
-pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
+/// 機械語にできなかったわけ
+pub enum Refused {
+    Never,
+    /// この長さを置く場所がない
+    NoRoom(u32),
+}
+
+pub fn compile(vm: &Vm, code: &Code) -> Result<Native, Refused> {
     let bc = &code.bytecode;
     if code.ics.is_empty() && code.nics != 0 || bc.len() > 60000 {
-        return None;
+        return Err(Refused::Never);
     }
-    let shared = vm.jit.as_ref()?;
+    let shared = vm.jit.as_ref().ok_or(Refused::Never)?;
     let mut j = Jit { a: Asm { buf: Vec::with_capacity(bc.len() * 16), labels: alloc::vec![u32::MAX; bc.len() + 1], before: alloc::vec![0; bc.len() + 1], fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, shared.space.base).with_ics(code) }, starts: vm.heap.starts_ptr().cast(), exit: 0, stubs: [0; STUBS], cold: Vec::new() };
     let mut steps = bc.to_vec();
     let mut exits: Vec<(Label, u32)> = Vec::new();
@@ -2072,10 +2079,10 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
         let base = ats.iter().copied().min().unwrap();
         bases.push(base);
         for &at in ats {
-            entries.push(if at == u32::MAX { 0 } else { u16::try_from(at - base).ok()? });
+            entries.push(if at == u32::MAX { 0 } else { u16::try_from(at - base).map_err(|_| Refused::Never)? });
         }
     }
     let len = j.a.buf.len();
-    let at = shared.space.place(len, |at| j.a.finish(at))?;
-    Some(Native { space: shared.space.clone(), at, len: len as u32, base: shared.space.base + at as usize, call_entry, bases, entries, steps, opened: None })
+    let at = shared.space.place(len, |at| j.a.finish(at)).ok_or(Refused::NoRoom(len as u32))?;
+    Ok(Native { space: shared.space.clone(), at, len: len as u32, base: shared.space.base + at as usize, call_entry, bases, entries, steps, opened: None })
 }
