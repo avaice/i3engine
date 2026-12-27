@@ -368,6 +368,10 @@ impl StyleSheets {
         if (old.of, old.imported) != (now.of, now.imported) {
             return None;
         }
+        // 範囲の根を書かない @scope は、シートを持つ要素を動かしただけでも、当てる範囲が変わる
+        if self.scope_rules.iter().any(|r| r.start == NO_LIST) {
+            return None;
+        }
         let (before, after) = (old.by_scope(), now.by_scope());
         let empty = Vec::new();
         let same = |a: &u16, b: &u16| before.get(a).unwrap_or(&empty) == after.get(b).unwrap_or(&empty);
@@ -391,7 +395,19 @@ impl StyleSheets {
         let mut roots: Vec<u32> = old.scopes.keys().chain(now.scopes.keys()).copied().collect();
         roots.sort_unstable();
         roots.dedup();
-        roots.retain(|&r| !same(&scope(old, r), &scope(&now, r)));
+        // (前の範囲, 今の範囲) → 当てるシートが変わるか
+        let mut changed: BTreeMap<(u16, u16), bool> = BTreeMap::new();
+        for &r in &roots {
+            changed.entry((scope(old, r), scope(&now, r))).or_insert_with_key(|(a, b)| !same(a, b));
+        }
+        // シートに増減がなくても、当てるものを替えると、同じ名前の @keyframes の中身が変わりうる
+        let ids: BTreeSet<u32> = (changed.iter().filter(|c| *c.1))
+            .flat_map(|(k, _)| before.get(&k.0).into_iter().chain(after.get(&k.1)).flatten().copied())
+            .collect();
+        if !ids.into_iter().all(local) {
+            return None;
+        }
+        roots.retain(|&r| changed[&(scope(old, r), scope(&now, r))]);
         Some(roots)
     }
 

@@ -23,6 +23,10 @@ impl Texts {
         self.spans.len() as u32 - 1
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.spans.len() as u32).map(|id| self.get(id))
+    }
+
     pub fn get(&self, id: u32) -> &str {
         match self.spans.get(id as usize) {
             Some(&(start, len)) => self.buf.get(start as usize..(start + len) as usize).unwrap_or(""),
