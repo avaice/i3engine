@@ -102,7 +102,6 @@ pub fn destination(doc: &engine::Document, el: NodeId, attr: engine::Atom) -> De
 
 /// リンクなら、その行き先へ移る（location に任せる）
 pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
-    let to = destination(&page(vm).doc, el, names::TARGET);
     let raw = {
         let doc = &page(vm).doc;
         if !(doc.is_html(el, names::A) || doc.is_html(el, names::AREA)) {
@@ -113,6 +112,7 @@ pub(crate) fn follow_link(vm: &mut Vm, el: NodeId, trusted: bool) {
             None => return,
         }
     };
+    let to = destination(&page(vm).doc, el, names::TARGET);
     let Some(url) = crate::reflect::with_base(vm, |base| crate::url::Url::parse(raw.trim(), base)) else { return };
     if ((trusted || crate::input::active(vm)) && page(vm).embedder.handle_link(&url)) || page(vm).doc.attr(el, names::DOWNLOAD).is_some() {
         return;

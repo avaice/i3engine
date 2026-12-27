@@ -818,6 +818,18 @@ impl Document {
     /// ノードとその子孫（`<template>` の中身を含む）を解放する。番号と文字列の領域は再利用される。
     /// 解放するのは、どこからも参照されていない部分木だけ（JS が持っている子孫は、先に外しておくこと）
     pub fn free(&mut self, node: NodeId) {
+        self.free_all(&[node]);
+    }
+
+    /// free をまとめて行う（後始末は最後に1回で済む）
+    pub fn free_all(&mut self, nodes: &[NodeId]) {
+        for &n in nodes {
+            self.free_tree(n);
+        }
+        self.after_free();
+    }
+
+    fn free_tree(&mut self, node: NodeId) {
         if !self.is_alive(node) || node.0 == ROOT {
             return;
         }
@@ -883,6 +895,9 @@ impl Document {
             };
             self.free_head = n;
         }
+    }
+
+    fn after_free(&mut self) {
         if !self.estates.is_empty() {
             let nodes = &self.nodes;
             self.estates.retain(|i, _| nodes[*i as usize].meta & FREE == 0);

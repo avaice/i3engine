@@ -393,11 +393,8 @@ pub(crate) fn sweep_orphans(p: &mut crate::Page) {
             !keep
         });
     }
-    let freed = !dead.is_empty();
-    for n in dead {
-        p.doc.free(n);
-    }
-    if freed {
+    if !dead.is_empty() {
+        p.doc.free_all(&dead);
         p.mutation.forget_dead(&p.doc);
         p.media.forget_dead(&p.doc);
         p.canvas.forget_dead(&p.doc);

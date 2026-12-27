@@ -984,16 +984,19 @@ impl Info<'_> {
 pub(crate) struct Lazy<'a> {
     doc: &'a Document,
     root: u32,
-    // matches / closest では 1 要素だけで済むことが多い。最初の 1 件は木を確保せずに持つ。
+    // 1 要素だけで済むことが多い。最初の 1 件は木を確保せずに持つ。
     first: Cell<Option<(u32, ElemInfo)>>,
     map: RefCell<BTreeMap<u32, ElemInfo>>,
-    /// 多くの要素を見るときは、番号で引く表に覚える（flags が 0 ならまだ作っていない）
+    /// MANY を超える要素を見たら、番号で引く表に移す（flags が 0 ならまだ作っていない）
     dense: RefCell<Vec<ElemInfo>>,
     pool: RefCell<Vec<u32>>,
 }
 
+/// 文書の大きさの表を作るのに見合う、見た要素の数
+const MANY: usize = 32;
+
 impl<'a> Lazy<'a> {
-    pub fn new(doc: &'a Document, many: bool) -> Lazy<'a> {
+    pub fn new(doc: &'a Document) -> Lazy<'a> {
         let mut root = NONE;
         for c in doc.children(doc.root()) {
             if doc.kind(c) == NodeKind::Element {
@@ -1001,12 +1004,42 @@ impl<'a> Lazy<'a> {
                 break;
             }
         }
-        let dense = if many { alloc::vec![ElemInfo::default(); doc.len()] } else { Vec::new() };
-        Lazy { doc, root, first: Cell::new(None), map: RefCell::new(BTreeMap::new()), dense: RefCell::new(dense), pool: RefCell::new(Vec::new()) }
+        Lazy { doc, root, first: Cell::new(None), map: RefCell::new(BTreeMap::new()), dense: RefCell::new(Vec::new()), pool: RefCell::new(Vec::new()) }
     }
 
     pub fn root(&self) -> u32 {
         self.root
+    }
+
+    /// 要素名・クラス・id は、要素の情報を作らずに DOM の文字列と比べる
+    fn plain(&self, c: &Comp, n: u32) -> bool {
+        let doc = self.doc;
+        let id = NodeId(n);
+        if doc.kind(id) != NodeKind::Element {
+            return false;
+        }
+        let name = |a: Atom| doc.atoms().name(a);
+        match *c {
+            Comp::Tag { lower, exact } => doc.tag(id) == if doc.namespace(id) == Namespace::Html { lower } else { exact },
+            Comp::Class(a) => doc.attrs(id).iter().any(|x| x.name == k::CLASS && doc.attr_value(x).split_ascii_whitespace().any(|c| c == name(a))),
+            Comp::Id(a) => doc.attrs(id).iter().rev().find(|x| x.name == k::ID).is_some_and(|x| doc.attr_value(x) == name(a)),
+            _ => false,
+        }
+    }
+
+    /// 要素の情報のうち、名前と名前空間だけ
+    fn kind(&self, n: u32) -> ElemInfo {
+        let (doc, id) = (self.doc, NodeId(n));
+        if doc.kind(id) != NodeKind::Element {
+            return ElemInfo::default();
+        }
+        let ns = match doc.namespace(id) {
+            Namespace::Html => E_HTML,
+            Namespace::Svg => E_SVG,
+            Namespace::MathMl => E_MATHML,
+            Namespace::Other => 0,
+        };
+        ElemInfo { tag: doc.tag(id).as_u32(), flags: E_ELEMENT | ns, ..ElemInfo::default() }
     }
 
     fn get(&self, n: u32) -> ElemInfo {
@@ -1026,17 +1059,9 @@ impl<'a> Lazy<'a> {
         }
         let doc = self.doc;
         let id = NodeId(n);
-        let mut e = ElemInfo::default();
+        let mut e = self.kind(n);
         if doc.kind(id) == NodeKind::Element {
             let tag = doc.tag(id);
-            e.tag = tag.as_u32();
-            e.flags = E_ELEMENT
-                | match doc.namespace(id) {
-                    Namespace::Html => E_HTML,
-                    Namespace::Svg => E_SVG,
-                    Namespace::MathMl => E_MATHML,
-                    Namespace::Other => 0,
-                };
             if n == self.root {
                 e.flags |= E_ROOT;
             }
@@ -1080,7 +1105,15 @@ impl<'a> Lazy<'a> {
         } else if self.first.get().is_none() {
             self.first.set(Some((n, e)));
         } else {
-            self.map.borrow_mut().insert(n, e);
+            let mut map = self.map.borrow_mut();
+            map.insert(n, e);
+            if map.len() > MANY {
+                let mut dense = alloc::vec![ElemInfo::default(); doc.len()];
+                for (n, e) in core::mem::take(&mut *map).into_iter().chain(self.first.get()) {
+                    dense[n as usize] = e;
+                }
+                *self.dense.borrow_mut() = dense;
+            }
         }
         e
     }
@@ -1481,6 +1514,13 @@ impl<'a> Matcher<'a> {
     fn simple(&mut self, c: &Comp, el: u32, scope: u32) -> bool {
         if el == self.host {
             return self.simple_host(c, el, scope);
+        }
+        if let Info::Lazy(l) = self.info {
+            match c {
+                Comp::Tag { .. } | Comp::Class(_) | Comp::Id(_) => return l.plain(c, el),
+                Comp::Attr { .. } | Comp::Ns(_) | Comp::Is(_) | Comp::Not(_) | Comp::Has(_) => return self.simple_slow(c, el, scope, l.kind(el)),
+                _ => {}
+            }
         }
         let info = self.info.get(el);
         match *c {

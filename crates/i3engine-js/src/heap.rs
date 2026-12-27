@@ -129,7 +129,7 @@ const PAGE: usize = 4096;
 /// これ以上続く空きだけ返す（システムコールを減らす）
 const MIN_DISCARD: usize = 64 << 10;
 
-const MIN_GC: usize = 4 << 20;
+const MIN_GC: usize = 8 << 20;
 const MIN_GC_TIGHT: usize = 1 << 20;
 /// 未使用の所から一度に切り出す大きさ
 const REGION: usize = 32 << 10;
