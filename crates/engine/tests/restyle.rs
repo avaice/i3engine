@@ -524,10 +524,11 @@ fn run(seed0: u64, rounds: u64, steps: usize, shadow: bool) -> (usize, usize) {
             sheets.set_scope(id, 1);
             sheets.set_scopes((0..4000).filter(|n| n % 5 != 0).map(|n| (NodeId::from_index(n), 1)));
         }
-        let cascade = sheets.cascade(&Env::default());
+        let mut cascade = sheets.cascade(&Env::default());
         let mut states = States::default();
         let mut styles = cascade.compute_live(&d, &states);
         let mut prev = cascade.compute(&d, &states);
+        let mut extra: Vec<SheetId> = Vec::new();
         let mut log: Vec<String> = Vec::new();
         for step in 0..steps {
             let n = 1 + r.below(3);
@@ -546,7 +547,34 @@ fn run(seed0: u64, rounds: u64, steps: usize, shadow: bool) -> (usize, usize) {
                 states.focus = if r.chance(30) { Some(*r.pick(&els)) } else { None };
                 log.push(format!("states {states:?}"));
             }
-            let changes = d.take_changes();
+            let mut changes = d.take_changes();
+            if shadow && r.chance(25) {
+                // shadow の木に当てるスタイルシートと、その範囲を変える
+                if r.chance(60) {
+                    let mut css = random_css(&mut r);
+                    for _ in 0..2 {
+                        css.push_str(&format!("{} {{ {} }}\n", r.pick(SHADOW_SELECTORS), r.pick(DECLS)));
+                    }
+                    if r.chance(10) {
+                        css.push_str("@layer x { * { color: red } }");
+                    }
+                    let id = sheets.add(&css, Origin::Author, None);
+                    let scope = 1 + r.below(3) as u16;
+                    sheets.set_scope(id, scope);
+                    extra.push(id);
+                    log.push(format!("sheet {scope} {css}"));
+                } else if let Some(id) = extra.pop() {
+                    sheets.remove(id);
+                    log.push(format!("remove {id:?}"));
+                }
+                if r.chance(50) {
+                    let k = 2 + r.below(5);
+                    sheets.set_scopes((0..4000).filter(|n| n % k != 0).map(|n| (NodeId::from_index(n), 1 + (n / k % 3) as u16)));
+                    log.push(format!("scopes {k}"));
+                }
+                cascade = sheets.cascade(&Env::default());
+                changes.sheets = true;
+            }
             let up = cascade.update(&mut styles, &d, &states, &changes);
             if up.full {
                 full_count += 1;
@@ -719,5 +747,149 @@ fn many_state_selectors() {
         let ch = d.take_changes();
         cascade.update(&mut styles, &d, &states, &ch);
         check(&d, &styles, &cascade.compute(&d, &states), id);
+    }
+}
+
+#[test]
+fn shadow_sheets_update_only_their_trees() {
+    let mut d = engine::parse(list_page(200).as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(".t { color: red }", Origin::Author, None);
+    let states = States::default();
+    let mut styles = sheets.cascade(&Env::default()).compute_live(&d, &states);
+    let li = by_id(&d, "l7");
+    let root = d.attach_shadow(li).unwrap();
+    let inner = d.parse_fragment(li, "<p class=fresh>x</p>");
+    d.append_child(root, inner);
+    let p = d.first_child(root).unwrap();
+    let add = |sheets: &mut StyleSheets, css: &str| {
+        let id = sheets.add(css, Origin::Author, None);
+        sheets.set_scope(id, 1);
+        id
+    };
+    let mut update = |sheets: &StyleSheets, d: &mut Document| {
+        let mut ch = d.take_changes();
+        ch.sheets = true;
+        let c = sheets.cascade(&Env::default());
+        let up = c.update(&mut styles, d, &states, &ch);
+        check(d, &styles, &c.compute(d, &states), "shadow sheets");
+        (up.full, up.elements, styles.get(p).unwrap().size.width)
+    };
+    update(&sheets, &mut d);
+    // 足す。前のスタイルシートになかったクラスにも当てはまる
+    let id = add(&mut sheets, ".fresh { width: 7px }");
+    sheets.set_scopes([(root, 1)]);
+    let (full, elements, width) = update(&sheets, &mut d);
+    assert!(!full && elements < 10, "{elements}");
+    // 外す
+    sheets.remove(id);
+    let (full, elements, without) = update(&sheets, &mut d);
+    assert!(!full && elements < 10 && without != width, "{elements}");
+    // レイヤーの順は全体で決まる
+    add(&mut sheets, "@layer a { .fresh { width: 8px } }");
+    assert!(update(&sheets, &mut d).0);
+}
+
+// 文書と、c1 の中の shadow root。スタイルシートを変えて update した結果を、全体の計算と比べ、全体を計算し直したかを返す
+struct ShadowPage {
+    doc: Document,
+    sheets: StyleSheets,
+    styles: Styles,
+    root: NodeId,
+}
+
+impl ShadowPage {
+    fn new(html: &str, outer: &str, inner: &str) -> ShadowPage {
+        let mut doc = engine::parse(html.as_bytes());
+        let host = by_id(&doc, "host");
+        let root = doc.attach_shadow(host).unwrap();
+        let f = doc.parse_fragment(host, inner);
+        doc.append_child(root, f);
+        let mut sheets = StyleSheets::with_ua();
+        sheets.add(outer, Origin::Author, None);
+        doc.take_changes();
+        let styles = sheets.cascade(&Env::default()).compute_live(&doc, &States::default());
+        ShadowPage { doc, sheets, styles, root }
+    }
+
+    fn add(&mut self, scope: u16, css: &str) -> SheetId {
+        let id = self.sheets.add(css, Origin::Author, None);
+        self.sheets.set_scope(id, scope);
+        id
+    }
+
+    fn update(&mut self, ctx: &str) -> bool {
+        let mut ch = self.doc.take_changes();
+        ch.sheets = true;
+        let c = self.sheets.cascade(&Env::default());
+        let up = c.update(&mut self.styles, &self.doc, &States::default(), &ch);
+        check(&self.doc, &self.styles, &c.compute(&self.doc, &States::default()), ctx);
+        up.full
+    }
+}
+
+#[test]
+fn shadow_sheets_declaring_inline_custom_properties() {
+    let mut p = ShadowPage::new("<!doctype html><div style='--w: 40px'><div id=host></div></div>", "", "<p>x</p>");
+    let x = p.doc.first_child(p.root).unwrap();
+    p.add(1, "p { width: var(--w) } .none { --w: 3px }");
+    p.sheets.set_scopes([(p.root, 1)]);
+    let mut ch = p.doc.take_changes();
+    ch.sheets = true;
+    let c = p.sheets.cascade(&Env::default());
+    c.update(&mut p.styles, &p.doc, &States::default(), &ch);
+    // カスタムプロパティの並びの番号は計算ごとに違うので、使った値だけを比べる
+    let width = |s: &Styles| s.get(x).unwrap().size.width;
+    assert_eq!(width(&p.styles), width(&c.compute(&p.doc, &States::default())));
+}
+
+#[test]
+fn moving_an_implicit_scope() {
+    let html = "<!doctype html><div id=a><style id=s></style><b>x</b></div><div id=b><b>y</b></div><div id=host></div>";
+    let mut p = ShadowPage::new(html, "", "<p>x</p>");
+    let (style, to) = (by_id(&p.doc, "s"), by_id(&p.doc, "b"));
+    let id = p.add(0, "@scope { b { width: 5px } }");
+    p.sheets.set_owner(id, style);
+    p.update("scope");
+    p.doc.append_child(to, style);
+    p.update("moved scope");
+}
+
+#[test]
+fn swapping_shadow_sheets_with_keyframes() {
+    let mut p = ShadowPage::new("<!doctype html><div id=host></div>", "", "<p>x</p>");
+    p.add(1, "@keyframes k { to { top: 1px } }");
+    p.add(2, "@keyframes k { to { top: 2px } }");
+    p.add(3, "p { top: 3px }");
+    p.add(4, "p { top: 4px }");
+    for (scope, full) in [(1, true), (2, true), (3, true), (4, false)] {
+        p.sheets.set_scopes([(p.root, scope)]);
+        assert_eq!(p.update("swap"), full, "{scope}");
+    }
+}
+
+#[test]
+fn nested_hosts_sharing_a_sheet() {
+    // host の子に host を重ねる。slot のあるものと、表示されないもの
+    for slot in ["<slot></slot><p>x</p>", "<p>x</p>"] {
+        let mut p = ShadowPage::new("<!doctype html><div id=host></div>", "", slot);
+        let mut roots = vec![p.root];
+        let mut host = by_id(&p.doc, "host");
+        for _ in 0..200 {
+            let f = p.doc.parse_fragment(host, "<div></div>");
+            p.doc.append_child(host, f);
+            host = p.doc.first_child(host).unwrap();
+            let root = p.doc.attach_shadow(host).unwrap();
+            let f = p.doc.parse_fragment(host, slot);
+            p.doc.append_child(root, f);
+            roots.push(root);
+        }
+        assign(&mut p.doc);
+        p.update("nest");
+        for width in [1, 2] {
+            p.add(1, &format!("p {{ width: {width}px }} ::slotted(div) {{ height: {width}px }}"));
+            p.sheets.set_scopes(roots.iter().map(|&r| (r, 1)));
+            assert!(!p.update("nested hosts"));
+        }
     }
 }

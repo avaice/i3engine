@@ -1,11 +1,12 @@
 // スタイルの差分更新: DOM の変更（`Changes`）から、計算し直す要素だけを選んで計算する
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::*;
 use crate::atoms_gen::atom as k;
 use crate::dom::{Changes, NONE as DNONE};
+use super::super::sheet::SheetList;
 use super::super::selector::{HasLog, NO_LIST, NthKind, Selector, Selectors};
 
 // 要素の「文脈での役割」。セレクタの右端以外の複合セレクタが、どの要素のスタイルに影響するか
@@ -364,6 +365,11 @@ pub(super) struct Live {
     explicit: Vec<u16>,
     has_log: Option<HasLog>,
     results: StyleResults,
+    /// 計算に使ったスタイルシートと環境
+    sheets: SheetList,
+    env: Env,
+    /// :has() の引数（`Deps::has_ctx` のキー）
+    has: Vec<u32>,
 }
 
 /// `Cascade::update` の結果
@@ -479,7 +485,7 @@ fn pseudo_damage(s: &Styles, old: &[(u32, u8, u32)], new: &[(u32, u8, u32)]) -> 
 }
 
 // 表示上の子が変わった host（重複なし）
-fn hosts_of(changes: &Changes) -> alloc::collections::BTreeSet<NodeId> {
+fn hosts_of(changes: &Changes) -> BTreeSet<NodeId> {
     changes.hosts.iter().copied().collect()
 }
 
@@ -575,6 +581,9 @@ impl<'a> Computer<'a> {
             explicit: core::mem::take(&mut self.explicit),
             has_log: self.match_cache.has_log.take(),
             results: self.results.keep(),
+            sheets: self.sheets.sheet_list(),
+            env: self.c.env,
+            has: self.c.deps.has_ctx.keys().copied().collect(),
         };
         let mut styles = self.styles;
         let mut live = live;
@@ -679,6 +688,33 @@ impl<'a> Computer<'a> {
         e
     }
 
+    // スタイルシート側の名前が増えたので、名前の対応を付け直す（印はそのまま）。
+    // 属性が変わった要素は、変わる前のものが要るので触らない（あとで `update_with` が付け直す）
+    fn translate(&mut self, changes: &Changes) {
+        let doc = self.doc;
+        for (i, x) in self.xlat.iter_mut().enumerate().filter(|(_, x)| **x == u32::MAX) {
+            *x = self.sheets.atoms.get(doc.atoms().name(Atom(STATIC_COUNT + i as u32))).map_or(u32::MAX, |a| a.as_u32());
+        }
+        let changed: BTreeSet<u32> = changes.attrs.iter().map(|a| a.0.0).collect();
+        let old_classes = core::mem::take(&mut self.classes);
+        for n in 0..self.info.len() as u32 {
+            let old = self.info[n as usize];
+            if old.flags & E_ELEMENT == 0 {
+                continue;
+            }
+            let mut e = old;
+            if changed.contains(&n) || !doc.is_alive(NodeId(n)) || doc.kind(NodeId(n)) != NodeKind::Element {
+                e.class_start = self.classes.len() as u32;
+                self.classes.extend_from_slice(&old_classes[old.class_start as usize..(old.class_start + old.class_count as u32) as usize]);
+            } else if doc.tag(NodeId(n)).as_u32() >= STATIC_COUNT + self.xlat.len() as u32 {
+                e = ElemInfo::default(); // 番号が再利用された、新しい要素
+            } else {
+                e = ElemInfo { flags: old.flags, ..self.compute_info(n) };
+            }
+            self.info[n as usize] = e;
+        }
+    }
+
     // 子の「最初・最後の子要素」の印を付け直す。変わった要素を flipped に入れる
     fn fix_first_last(&mut self, p: u32, flipped: &mut Vec<u32>) {
         let doc = self.doc;
@@ -711,36 +747,39 @@ impl<'a> Computer<'a> {
     // display: none の要素の下は、スタイルを持たない
     pub(super) fn clear_below(&mut self, node: u32) {
         if self.doc.has_shadows() {
-            // 表示上の子孫と、表示されない子孫（割り当てのない host の子など）の両方
-            let mut seen = alloc::collections::BTreeSet::new();
-            let mut stack = alloc::vec![node];
-            while let Some(n) = stack.pop() {
-                if !seen.insert(n) {
-                    continue;
-                }
-                if n != node {
-                    self.clear_one(n);
-                }
-                let mut c = self.doc.flat_first_raw(n);
-                while c != DNONE {
-                    stack.push(c);
-                    c = self.doc.flat_next_raw(c);
-                }
-                for r in [n, self.doc.shadow_raw(n)] {
-                    let mut c = if r == DNONE { r } else { self.doc.first_child_raw(r) };
-                    while c != DNONE {
-                        // ほかの slot に入っているものは、その slot の側で決まる
-                        if r != n || self.doc.flat_parent_raw(c) == DNONE {
-                            stack.push(c);
-                        }
-                        c = self.doc.next_of(c);
-                    }
-                }
-            }
-            return;
+            return self.clear_flat(node, &mut Default::default());
         }
         for d in self.doc.descendants(NodeId(node)) {
             self.clear_one(d.0);
+        }
+    }
+
+    // shadow のある文書で、node の下のスタイルを消す。seen にあるものと、その下は、もう消してある
+    fn clear_flat(&mut self, node: u32, seen: &mut BTreeSet<u32>) {
+        // 表示上の子孫と、表示されない子孫（割り当てのない host の子など）の両方
+        let mut stack = alloc::vec![node];
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            if n != node {
+                self.clear_one(n);
+            }
+            let mut c = self.doc.flat_first_raw(n);
+            while c != DNONE {
+                stack.push(c);
+                c = self.doc.flat_next_raw(c);
+            }
+            for r in [n, self.doc.shadow_raw(n)] {
+                let mut c = if r == DNONE { r } else { self.doc.first_child_raw(r) };
+                while c != DNONE {
+                    // ほかの slot に入っているものは、その slot の側で決まる
+                    if r != n || self.doc.flat_parent_raw(c) == DNONE {
+                        stack.push(c);
+                    }
+                    c = self.doc.next_of(c);
+                }
+            }
         }
     }
 
@@ -753,12 +792,6 @@ impl<'a> Computer<'a> {
         }
     }
 
-    fn clear_subtree(&mut self, root: u32) {
-        self.clear_one(root);
-        self.clear_below(root);
-    }
-
-    // 祖先のブルームフィルタの印を足す・外す
     // 文書の根の要素の、フォントの大きさと行の高さ（rem と rlh の基準）
     fn root_units(&mut self) {
         if self.root != DNONE {
@@ -771,6 +804,7 @@ impl<'a> Computer<'a> {
         }
     }
 
+    // 祖先のブルームフィルタの印を足す・外す
     fn bloom_ancestors(&mut self, node: u32, add: bool) {
         let mut p = self.doc.flat_parent_raw(node);
         while p != DNONE {
@@ -810,7 +844,8 @@ impl<'a> Cascade<'a> {
     /// `compute_live` で作った `styles` を、DOM の変更（`changes`）と要素の状態（`states`）に合わせて更新する。
     /// 変わりうる要素だけを計算し直す（結果は全体を計算し直したものと同じ）。
     /// `changes.sheets` が立っているとき（スタイルシートの追加・削除）は、呼び出し側が
-    /// `StyleSheets` と `Cascade` を作り直したうえで、新しい `Cascade` でこの関数を呼ぶ（全体を計算し直す）。
+    /// `StyleSheets` と `Cascade` を作り直したうえで、新しい `Cascade` でこの関数を呼ぶ。変わったのが shadow の木の中だけに
+    /// 響くシートなら、その host から下だけを計算し直すので、フォントの寸法も変わったときは、`compute_live` からやり直す。
     /// 変更が多すぎるときも全体を計算し直す。
     /// 全体を計算し直したときも、前の結果と比べて `Update::layout` / `paint` を返す
     /// （`styles` が `compute_live` で作ったものでないときなど、比べられなければ `damage_all`）
@@ -855,7 +890,17 @@ impl<'a> Cascade<'a> {
         }
         let deps = &self.deps;
         let relang = deps.has_lang && changes.attrs.iter().any(|a| matches!(a.1, k::LANG | k::DIR));
-        if changes.overflow || changes.sheets || root != live.root || doc_level || deps.has || relang {
+        // スタイルシートが変わっても、shadow の木の中だけに響くなら、その host から下だけを計算し直す
+        let mut sheet_roots = None;
+        if changes.sheets
+            && live.env == self.env
+            && deps.has_ctx.keys().all(|l| live.has.binary_search(l).is_ok())
+            // 仮の番号で覚えたカスタムプロパティの名前に、スタイルシート側の番号がついていないこと
+            && (self.sheets.atoms.len() == live.sheets.atoms || styles.local_names.texts.iter().all(|name| self.sheets.atoms.get(name).is_none()))
+        {
+            sheet_roots = self.sheets.changed_roots(&live.sheets);
+        }
+        if changes.overflow || changes.sheets && sheet_roots.is_none() || root != live.root || doc_level || deps.has || relang {
             return self.recompute_all(styles, doc, states, changes);
         }
         let live = styles.live.take().unwrap_or_else(|| unreachable!());
@@ -873,6 +918,14 @@ impl<'a> Cascade<'a> {
         c.explicit = core::mem::take(&mut live.explicit);
         c.match_cache.has_log = live.has_log.take();
         c.results = live.results.keep();
+        if sheet_roots.is_some() {
+            if self.sheets.atoms.len() != live.sheets.atoms {
+                c.translate(changes);
+                live.base_classes = c.classes.len();
+            }
+            live.sheets = self.sheets.sheet_list();
+            live.has = self.deps.has_ctx.keys().copied().collect();
+        }
         if let Some(l) = &mut c.match_cache.has_log {
             l.next_pass();
         }
@@ -890,7 +943,7 @@ impl<'a> Cascade<'a> {
             ds.finish(doc, &mut up);
             up
         } else {
-            let up = self.update_with(&mut c, &mut live, states, changes, soft, &moved);
+            let up = self.update_with(&mut c, &mut live, states, changes, &sheet_roots.unwrap_or_default(), soft, &moved);
             c.settle();
             up
         };
@@ -1040,7 +1093,7 @@ impl<'a> Cascade<'a> {
         up
     }
 
-    fn update_with(&self, c: &mut Computer<'a>, live: &mut Live, states: &States, changes: &Changes, soft: Vec<u32>, moved: &[(u32, u32, u32)]) -> Update {
+    fn update_with(&self, c: &mut Computer<'a>, live: &mut Live, states: &States, changes: &Changes, sheet_roots: &[u32], soft: Vec<u32>, moved: &[(u32, u32, u32)]) -> Update {
         let doc = c.doc;
         let deps = &self.deps;
         let len = doc.len();
@@ -1095,7 +1148,7 @@ impl<'a> Cascade<'a> {
         let mut ins: Vec<u32> =
             changes.inserted.iter().filter(|&&n| doc.is_alive(n) && doc.is_connected(n) && doc.parent_of(n.0) != DNONE).map(|n| n.0).collect();
         prune(doc, live, &mut ins, &[], true, Document::including_parent);
-        let ins_set: alloc::collections::BTreeSet<u32> = ins.iter().copied().collect();
+        let ins_set: BTreeSet<u32> = ins.iter().copied().collect();
         let mut flipped: Vec<u32> = Vec::new();
         let mut scratch: Vec<u32> = Vec::new();
         for &r in &ins {
@@ -1191,6 +1244,7 @@ impl<'a> Cascade<'a> {
         live.state_nodes = new_chain;
 
         // ---- 計算し直す根を集める ----
+        let mut cleared = BTreeSet::new();
         for &h in &hosts_of(changes) {
             if ok(c, h) {
                 plan.force.push(h.0);
@@ -1198,10 +1252,20 @@ impl<'a> Cascade<'a> {
                 for p in core::iter::once(h).chain(doc.slots_in(h)) {
                     for x in doc.children(p) {
                         if x.index() < c.styles.node_style.len() {
-                            c.clear_subtree(x.0);
+                            c.clear_one(x.0);
+                            c.clear_flat(x.0, &mut cleared);
                         }
                     }
                 }
+            }
+        }
+        // 当てるスタイルシートの変わった shadow の木。表示されていないものは、スタイルを持たないままでよい
+        for &r in sheet_roots.iter().filter(|&&r| (r as usize) < len) {
+            if let Some(h) = doc.shadow_host(NodeId(r))
+                && ok(c, h)
+                && c.styles.node_style[h.index()] != NONE
+            {
+                plan.force.push(h.0);
             }
         }
         for &r in &ins {
@@ -1431,6 +1495,7 @@ impl<'a> Cascade<'a> {
             return Update { full: true, ..Update::default() };
         }
         let mut roots = Vec::new();
+        let mut cleared = BTreeSet::new();
         for (list, is_force) in [(&soft, false), (&force, true)] {
             for &r in list {
                 roots.push(NodeId(r));
@@ -1441,7 +1506,8 @@ impl<'a> Cascade<'a> {
                     c.styles.boxs.items[ids.boxs as usize].display == Display::None
                 };
                 if hidden {
-                    c.clear_subtree(r);
+                    c.clear_one(r);
+                    c.clear_flat(r, &mut cleared);
                     continue;
                 }
                 let old = c.styles.node_style[r as usize];
