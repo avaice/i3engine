@@ -16,7 +16,16 @@ fn m_at(pat: &str, flags: &str, input: &str, start: usize) -> Option<Vec<String>
     let inp = u(input);
     let mut caps = vec![None; re.capture_count()];
     let mut sc = Scratch::new();
-    if !re.exec(&inp, start, &mut caps, &mut sc) {
+    let found = re.exec(&inp, start, &mut caps, &mut sc);
+    // Latin1 のまま渡しても、同じ結果になる
+    if let Ok(narrow) = inp.iter().map(|&c| u8::try_from(c)).collect::<Result<Vec<u8>, _>>() {
+        let mut same = vec![None; caps.len()];
+        assert_eq!(re.exec(&narrow, start, &mut same, &mut sc), found, "/{pat}/{flags} on Latin1 {input:?}");
+        if found {
+            assert_eq!(same, caps, "/{pat}/{flags} on Latin1 {input:?}");
+        }
+    }
+    if !found {
         return None;
     }
     Some(
@@ -555,4 +564,18 @@ fn extra_caps_and_mid_pair_start() {
     // u モードで対の途中を指す start は対の先頭に戻る
     assert_eq!(span("\\S", "u", "\u{1F600}", 1), Some((0, 2)));
     assert_eq!(span("\\S", "", "\u{1F600}", 1), Some((1, 2)));
+}
+
+#[test]
+fn latin1_inputs() {
+    ok("caf(é)", "", "un café", &["café", "é"]);
+    ok("É\\b|É$", "i", "café", &["é"]);
+    ok("Ÿ", "i", "ÿ", &["ÿ"]);
+    ok("\\u017f\\u212a", "iu", "sk", &["sk"]);
+    no("\\u017f", "i", "s");
+    ok("(ÿ+)-\\1$", "", "ÿÿ-ÿÿ", &["ÿÿ-ÿÿ", "ÿÿ"]);
+    ok("(?<=\\1(é))x", "", "ééx", &["x", "é"]);
+    ok("[^\\x00-\\x7f]+", "", "abc\u{a0}ß", &["\u{a0}ß"]);
+    no("[\\u0100-\\uffff]", "", "é");
+    no("あ", "", "B0");
 }

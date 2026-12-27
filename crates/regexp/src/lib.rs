@@ -1,4 +1,4 @@
-//! ECMAScript (2024) 正規表現エンジン。UTF-16 入力、バイトコード + 明示スタックのバックトラック VM。
+//! ECMAScript (2024) 正規表現エンジン。UTF-16 か Latin1 の入力、バイトコード + 明示スタックのバックトラック VM。
 
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use compile::{NONE, Prog};
 use core::sync::atomic::AtomicBool;
-pub use vm::Scratch;
+pub use vm::{Scratch, Unit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
@@ -122,25 +122,25 @@ impl Regex {
 
     /// start から照合する (sticky なら start でだけ)。成功なら caps[i] = Some((開始, 終了))。
     /// lastIndex の更新は呼び出し側で行う
-    pub fn exec(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch) -> bool {
+    pub fn exec<U: Unit>(&self, input: &[U], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch) -> bool {
         self.exec_until(input, start, caps, sc, None) == Some(true)
     }
 
     /// exec と同じ。stop が立つと、途中でやめて None を返す
-    pub fn exec_until(&self, input: &[u16], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch, stop: Option<&AtomicBool>) -> Option<bool> {
+    pub fn exec_until<U: Unit>(&self, input: &[U], start: usize, caps: &mut [Option<(usize, usize)>], sc: &mut Scratch, stop: Option<&AtomicBool>) -> Option<bool> {
         let n = input.len();
         if start > n || n >= (u32::MAX - 2) as usize {
             return Some(false);
         }
         let p = &self.prog;
         if let Some(c) = p.required {
-            if !input[start..].contains(&c) {
+            if !input[start..].iter().any(|u| u.code() == c as u32) {
                 return Some(false);
             }
         }
         sc.prepare(p.nslots, p.nregs);
         let mut s = start;
-        if p.unicode && s > 0 && s < n && vm::is_lo(input[s] as u32) && vm::is_hi(input[s - 1] as u32) {
+        if p.unicode && s > 0 && s < n && vm::is_lo(input[s].code()) && vm::is_hi(input[s - 1].code()) {
             s -= 1;
         }
         let found = if self.flags.sticky || p.anchored {
@@ -161,7 +161,7 @@ impl Regex {
         Some(true)
     }
 
-    fn search(&self, input: &[u16], mut s: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
+    fn search<U: Unit>(&self, input: &[U], mut s: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
         let p = &self.prog;
         let n = input.len();
         match &p.first {
@@ -176,13 +176,13 @@ impl Regex {
             },
             Some(f) => loop {
                 if let Some(c) = f.single {
-                    match input[s..].iter().position(|&x| x == c) {
+                    match input[s..].iter().position(|x| x.code() == c as u32) {
                         Some(i) => s += i,
                         None => return false,
                     }
                 } else {
                     while s < n {
-                        let u = input[s];
+                        let u = input[s].code();
                         let hit = if u < 256 { f.bits[(u >> 5) as usize] >> (u & 31) & 1 != 0 } else { f.high };
                         if hit {
                             break;
@@ -193,7 +193,7 @@ impl Regex {
                         return false;
                     }
                 }
-                if !(p.unicode && s > 0 && vm::is_lo(input[s] as u32) && vm::is_hi(input[s - 1] as u32))
+                if !(p.unicode && s > 0 && vm::is_lo(input[s].code()) && vm::is_hi(input[s - 1].code()))
                     && vm::run(p, input, s, sc, stop)
                 {
                     return true;
@@ -207,8 +207,8 @@ impl Regex {
     }
 }
 
-fn step_len(unicode: bool, input: &[u16], s: usize) -> usize {
-    if unicode && s + 1 < input.len() && vm::is_hi(input[s] as u32) && vm::is_lo(input[s + 1] as u32) { 2 } else { 1 }
+fn step_len<U: Unit>(unicode: bool, input: &[U], s: usize) -> usize {
+    if unicode && s + 1 < input.len() && vm::is_hi(input[s].code()) && vm::is_lo(input[s + 1].code()) { 2 } else { 1 }
 }
 
 /// Unicode プロパティ（`\p{name}` / `\p{name=value}`）の範囲の列（昇順・両端含む）。知らない名前は None

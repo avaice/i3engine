@@ -20,10 +20,8 @@ use alloc::vec::Vec;
 type Caps = Vec<Option<(usize, usize)>>;
 
 const C_TABLE: u32 = 0;
-const C_INPUT: u32 = 1;
-const C_WIDE: u32 = 2;
-const C_EXEC_KEY: u32 = 3;
-const C_EXEC_FN: u32 = 4;
+const C_EXEC_KEY: u32 = 1;
+const C_EXEC_FN: u32 = 2;
 /// 旧式の静的プロパティが有効な RegExp（[[LegacyFeaturesEnabled]]）の印。fixed 0 の上位に載せる
 const LEGACY_BIT: i32 = 1 << 24;
 
@@ -40,8 +38,8 @@ pub fn init(vm: &mut Vm) {
 
     let table = vm.new_plain_with(Value::NULL, 0);
     vm.to_dict(table);
-    let cache = vm.alloc_array(7);
-    for i in 0..7 {
+    let cache = vm.alloc_array(5);
+    for i in 0..5 {
         vm.array_set(cache, i, Value::UNDEFINED);
     }
     vm.array_set(cache, C_TABLE, table);
@@ -399,37 +397,16 @@ fn pass_empty(vm: &mut Vm, rx: Value, s: Value, unicode: bool) -> R<()> {
 
 // ---- 照合 ----
 
-/// 入力の UTF-16 版（Str2 のセル）。Latin1 は広げ、直前の 1 件を覚えておく
-fn wide(vm: &mut Vm, s: Value) -> Value {
-    let f = vm.flatten(s);
-    if vm.heap.kind(f) == crate::heap::Kind::Str2 {
-        return f;
-    }
-    let c = cache(vm);
-    if vm.array_get(c, C_INPUT) == f {
-        return vm.array_get(c, C_WIDE);
-    }
-    let n = vm.str_len(f);
-    let w = vm.alloc_str2(n);
-    unsafe {
-        let src = vm.heap.ptr(f.off() + 12) as *const u8;
-        let dst = vm.heap.ptr(w.off() + 12) as *mut u16;
-        for i in 0..n {
-            *dst.add(i) = *src.add(i) as u16;
-        }
-    }
-    let c = cache(vm);
-    vm.array_set(c, C_INPUT, f);
-    vm.array_set(c, C_WIDE, w);
-    w
-}
-
-// Vm::stop が立つと、途中でやめてスクリプトを打ち切る
-fn exec_raw(vm: &mut Vm, id: usize, w: Value, start: usize, caps: &mut [Option<(usize, usize)>]) -> R<bool> {
-    let len = vm.str_len(w);
-    let input = vm.heap.u16s(w.off() + 12, len);
+// 平らな文字列 f を、start から照合する。Vm::stop が立つと、途中でやめてスクリプトを打ち切る
+fn exec_raw(vm: &mut Vm, id: usize, f: Value, start: usize, caps: &mut [Option<(usize, usize)>]) -> R<bool> {
+    let len = vm.str_len(f);
     let re = vm.regexps[id].as_ref().unwrap();
-    let found = re.exec_until(input, start, caps, &mut vm.regexp_scratch, vm.stop.as_deref());
+    let (sc, stop) = (&mut vm.regexp_scratch, vm.stop.as_deref());
+    let found = if vm.heap.kind(f) == crate::heap::Kind::Str2 {
+        re.exec_until(vm.heap.u16s(f.off() + 12, len), start, caps, sc, stop)
+    } else {
+        re.exec_until(vm.heap.bytes(f.off() + 12, len), start, caps, sc, stop)
+    };
     found.ok_or_else(|| vm.abort())
 }
 
@@ -447,7 +424,7 @@ fn regexp_match(vm: &mut Vm, rx: Value, s: Value) -> R<Option<Caps>> {
         }
         return Ok(None);
     }
-    let w = wide(vm, s);
+    let w = vm.flatten(s);
     let n = vm.regexps[id].as_ref().unwrap().capture_count();
     let mut caps: Caps = alloc::vec![None; n];
     if exec_raw(vm, id, w, start as usize, &mut caps)? {
@@ -960,7 +937,7 @@ fn replace_fast(vm: &mut Vm, rx: Value, s: Value, rv: Value, functional: bool) -
     if matches.is_empty() {
         return Ok(s);
     }
-    let w = wide(vm, s);
+    let w = vm.flatten(s);
     let len = vm.str_len(s);
     let names = group_names(vm, id);
     let tpl: Vec<u16> = if functional { Vec::new() } else { vm.chars(rv).to_vec() };
@@ -972,7 +949,7 @@ fn replace_fast(vm: &mut Vm, rx: Value, s: Value, rv: Value, functional: bool) -
         if ms < next {
             continue;
         }
-        sb.push_u16s(&vm.heap.u16s(w.off() + 12, len)[next..ms]);
+        sb.push_chars(&vm.flat_chars(w), next, ms);
         if functional {
             let base = vm.roots.len();
             for &c in caps.iter() {
@@ -995,22 +972,22 @@ fn replace_fast(vm: &mut Vm, rx: Value, s: Value, rv: Value, functional: bool) -
         } else if simple {
             sb.push_u16s(&tpl);
         } else {
-            let sl = vm.heap.u16s(w.off() + 12, len);
+            let sl = vm.flat_chars(w);
             let capv: Vec<Option<Chars>> =
-                caps[1..].iter().map(|c| c.map(|(a, b)| Chars::Utf16(&sl[a..b]))).collect();
+                caps[1..].iter().map(|c| c.map(|(a, b)| sl.part(a, b))).collect();
             let named = mk_named(|name: &[u16]| {
                 let i = names.iter().find(|(n, i)| n.as_slice() == name && caps[*i].is_some()).map(|e| e.1);
-                i.and_then(|i| caps[i]).map(|(a, b)| Chars::Utf16(&sl[a..b]))
+                i.and_then(|i| caps[i]).map(|(a, b)| sl.part(a, b))
             });
             let nref = if names.is_empty() { None } else { Some(as_dyn(&named)) };
-            substitute(&mut sb, &tpl, &Chars::Utf16(sl), ms, me, &capv, nref);
+            substitute(&mut sb, &tpl, &sl, ms, me, &capv, nref);
         }
         next = me;
         if sb.len() > super::string::MAX_LEN {
             return Err(vm.range_error("Invalid string length"));
         }
     }
-    sb.push_u16s(&vm.heap.u16s(w.off() + 12, len)[next..]);
+    sb.push_chars(&vm.flat_chars(w), next, len);
     Ok(sb.finish(vm))
 }
 
@@ -1261,7 +1238,7 @@ fn split_fast(vm: &mut Vm, rx: Value, s: Value, limit: Value) -> R<Value> {
         return Ok(out);
     }
     let size = vm.str_len(s);
-    let w = wide(vm, s);
+    let w = vm.flatten(s);
     let ncap = vm.regexps[id].as_ref().unwrap().capture_count();
     let mut caps: Caps = alloc::vec![None; ncap];
     if size == 0 {

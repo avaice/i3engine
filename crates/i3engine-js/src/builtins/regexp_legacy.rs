@@ -8,8 +8,8 @@ use crate::vm::Vm;
 use alloc::vec::Vec;
 
 /// cache 配列の位置
-pub const C_LEG_INPUT: u32 = 5;
-pub const C_LEG_MATCHED: u32 = 6;
+pub const C_LEG_INPUT: u32 = 3;
+pub const C_LEG_MATCHED: u32 = 4;
 
 #[derive(Default)]
 pub struct State {

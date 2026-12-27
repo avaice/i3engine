@@ -52,6 +52,35 @@ impl Scratch {
     }
 }
 
+/// 入力の 1 単位。Latin1 の文字列は、UTF-16 に広げずにそのまま読む
+pub trait Unit: Copy + PartialEq {
+    fn code(self) -> u32;
+
+    /// 同じ長さの text と lit が同じ字の並びか
+    fn same(text: &[Self], lit: &[u16]) -> bool {
+        text.iter().zip(lit).all(|(t, &l)| t.code() == l as u32)
+    }
+}
+
+impl Unit for u8 {
+    #[inline(always)]
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+impl Unit for u16 {
+    #[inline(always)]
+    fn code(self) -> u32 {
+        self as u32
+    }
+
+    #[inline(always)]
+    fn same(text: &[u16], lit: &[u16]) -> bool {
+        text == lit
+    }
+}
+
 #[inline(always)]
 pub(crate) fn is_hi(u: u32) -> bool {
     u & 0xFC00 == 0xD800
@@ -84,18 +113,18 @@ fn test(p: &Prog, atom: Atom, cp: u32) -> bool {
 
 /// 1 文字進める/戻す。失敗は NONE
 #[inline(always)]
-fn step(p: &Prog, input: &[u16], atom: Atom, pos: u32, back: bool) -> u32 {
+fn step<U: Unit>(p: &Prog, input: &[U], atom: Atom, pos: u32, back: bool) -> u32 {
     let n = input.len() as u32;
     if !back {
         if pos >= n {
             return NONE;
         }
-        let u = input[pos as usize] as u32;
+        let u = input[pos as usize].code();
         if let Atom::Char(c) = atom {
             return if u == c { pos + 1 } else { NONE };
         }
-        let (cp, np) = if p.unicode && is_hi(u) && pos + 1 < n && is_lo(input[pos as usize + 1] as u32) {
-            (pair(u, input[pos as usize + 1] as u32), pos + 2)
+        let (cp, np) = if p.unicode && is_hi(u) && pos + 1 < n && is_lo(input[pos as usize + 1].code()) {
+            (pair(u, input[pos as usize + 1].code()), pos + 2)
         } else {
             (u, pos + 1)
         };
@@ -104,12 +133,12 @@ fn step(p: &Prog, input: &[u16], atom: Atom, pos: u32, back: bool) -> u32 {
         if pos == 0 {
             return NONE;
         }
-        let u = input[pos as usize - 1] as u32;
+        let u = input[pos as usize - 1].code();
         if let Atom::Char(c) = atom {
             return if u == c { pos - 1 } else { NONE };
         }
-        let (cp, np) = if p.unicode && is_lo(u) && pos >= 2 && is_hi(input[pos as usize - 2] as u32) {
-            (pair(input[pos as usize - 2] as u32, u), pos - 2)
+        let (cp, np) = if p.unicode && is_lo(u) && pos >= 2 && is_hi(input[pos as usize - 2].code()) {
+            (pair(input[pos as usize - 2].code(), u), pos - 2)
         } else {
             (u, pos - 1)
         };
@@ -117,26 +146,26 @@ fn step(p: &Prog, input: &[u16], atom: Atom, pos: u32, back: bool) -> u32 {
     }
 }
 
-fn is_word(ic: bool, input: &[u16], i: usize) -> bool {
-    let u = input[i];
-    u < 128 && ((u as u8).is_ascii_alphanumeric() || u == b'_' as u16) || ic && (u == 0x17F || u == 0x212A)
+fn is_word<U: Unit>(ic: bool, input: &[U], i: usize) -> bool {
+    let u = input[i].code();
+    u < 128 && ((u as u8).is_ascii_alphanumeric() || u == b'_' as u32) || ic && (u == 0x17F || u == 0x212A)
 }
 
 /// 大文字小文字を無視した等価比較 (長さはコード単位で len)
-fn eq_icase(p: &Prog, input: &[u16], a: usize, b: usize, len: usize) -> bool {
+fn eq_icase<U: Unit>(p: &Prog, input: &[U], a: usize, b: usize, len: usize) -> bool {
     let n1 = a + len;
     let n2 = b + len;
     let (mut i, mut j) = (a, b);
     while i < n1 {
-        let (mut c1, mut w1) = (input[i] as u32, 1);
-        let (mut c2, mut w2) = (input[j] as u32, 1);
+        let (mut c1, mut w1) = (input[i].code(), 1);
+        let (mut c2, mut w2) = (input[j].code(), 1);
         if p.unicode {
-            if is_hi(c1) && i + 1 < n1 && is_lo(input[i + 1] as u32) {
-                c1 = pair(c1, input[i + 1] as u32);
+            if is_hi(c1) && i + 1 < n1 && is_lo(input[i + 1].code()) {
+                c1 = pair(c1, input[i + 1].code());
                 w1 = 2;
             }
-            if is_hi(c2) && j + 1 < n2 && is_lo(input[j + 1] as u32) {
-                c2 = pair(c2, input[j + 1] as u32);
+            if is_hi(c2) && j + 1 < n2 && is_lo(input[j + 1].code()) {
+                c2 = pair(c2, input[j + 1].code());
                 w2 = 2;
             }
         }
@@ -150,7 +179,7 @@ fn eq_icase(p: &Prog, input: &[u16], a: usize, b: usize, len: usize) -> bool {
 }
 
 /// pos から照合する。成功なら sc.caps に結果 (未設定は NONE)。stop が立ったら、sc.stopped を立てて false を返す
-pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
+pub(crate) fn run<U: Unit>(p: &Prog, input: &[U], start: usize, sc: &mut Scratch, stop: Option<&AtomicBool>) -> bool {
     let n = input.len() as u32;
     let insts = &p.insts[..];
     let uni = p.unicode;
@@ -181,12 +210,12 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                     let lit = &p.lits[off as usize..(off + len) as usize];
                     if !back {
                         let e = pos as usize + len as usize;
-                        if e > n as usize || &input[pos as usize..e] != lit {
+                        if e > n as usize || !U::same(&input[pos as usize..e], lit) {
                             break 'exec;
                         }
                         pos = e as u32;
                     } else {
-                        if pos < len || &input[(pos - len) as usize..pos as usize] != lit {
+                        if pos < len || !U::same(&input[(pos - len) as usize..pos as usize], lit) {
                             break 'exec;
                         }
                         pos -= len;
@@ -202,19 +231,19 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                             let lim = if max == INF { n } else { n.min(pos.saturating_add(max)) };
                             match atom {
                                 Atom::Char(c) | Atom::CharU(c) => {
-                                    while cur < lim && input[cur as usize] as u32 == c {
+                                    while cur < lim && input[cur as usize].code() == c {
                                         cur += 1;
                                     }
                                 }
                                 Atom::Set(i) => {
                                     let cl = &p.classes[i as usize];
-                                    while cur < lim && cl.has(input[cur as usize] as u32) {
+                                    while cur < lim && cl.has(input[cur as usize].code()) {
                                         cur += 1;
                                     }
                                 }
                                 Atom::Any => cur = lim,
                                 Atom::AnyNl => {
-                                    while cur < lim && !is_lt(input[cur as usize] as u32) {
+                                    while cur < lim && !is_lt(input[cur as usize].code()) {
                                         cur += 1;
                                     }
                                 }
@@ -288,7 +317,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                     pc += 1;
                 }
                 Inst::BolM => {
-                    if pos != 0 && !is_lt(input[pos as usize - 1] as u32) {
+                    if pos != 0 && !is_lt(input[pos as usize - 1].code()) {
                         break 'exec;
                     }
                     pc += 1;
@@ -300,7 +329,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                     pc += 1;
                 }
                 Inst::EolM => {
-                    if pos != n && !is_lt(input[pos as usize] as u32) {
+                    if pos != n && !is_lt(input[pos as usize].code()) {
                         break 'exec;
                     }
                     pc += 1;
@@ -350,9 +379,9 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                         if uni && l > 0 {
                             // 結果がサロゲート対の途中で終わってはいけない
                             let bad = if !back {
-                                is_hi(input[b + l - 1] as u32) && b + l < n as usize && is_lo(input[b + l] as u32)
+                                is_hi(input[b + l - 1].code()) && b + l < n as usize && is_lo(input[b + l].code())
                             } else {
-                                is_lo(input[b] as u32) && b > 0 && is_hi(input[b - 1] as u32)
+                                is_lo(input[b].code()) && b > 0 && is_hi(input[b - 1].code())
                             };
                             if bad {
                                 break 'exec;
@@ -472,7 +501,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                     let next = insts[a as usize];
                     loop {
                         cur -= 1;
-                        if uni && cur > stop && is_lo(input[cur as usize] as u32) && is_hi(input[cur as usize - 1] as u32) {
+                        if uni && cur > stop && is_lo(input[cur as usize].code()) && is_hi(input[cur as usize - 1].code()) {
                             cur -= 1;
                         }
                         if cur == stop {
@@ -480,12 +509,12 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                         }
                         match next {
                             Inst::One(Atom::Char(c), false) => {
-                                if input[cur as usize] as u32 == c {
+                                if input[cur as usize].code() == c {
                                     break;
                                 }
                             }
                             Inst::Lit { off, back: false, .. } => {
-                                if input[cur as usize] == p.lits[off as usize] {
+                                if input[cur as usize].code() == p.lits[off as usize] as u32 {
                                     break;
                                 }
                             }
@@ -502,7 +531,7 @@ pub(crate) fn run(p: &Prog, input: &[u16], start: usize, sc: &mut Scratch, stop:
                 GREEDY_B => {
                     let (a, stop) = (f.a, f.b);
                     let mut cur = f.c;
-                    if uni && is_hi(input[cur as usize] as u32) && cur + 2 <= stop && is_lo(input[cur as usize + 1] as u32) {
+                    if uni && is_hi(input[cur as usize].code()) && cur + 2 <= stop && is_lo(input[cur as usize + 1].code()) {
                         cur += 2;
                     } else {
                         cur += 1;
