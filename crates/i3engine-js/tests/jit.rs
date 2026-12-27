@@ -1,5 +1,5 @@
 //! 何度も動く関数を機械語にする（set_code_memory）
-#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_os = "linux"))]
 
 use i3engine_js::{CodeMemory, Vm};
 use std::cell::Cell;
@@ -18,6 +18,11 @@ unsafe extern "C" {
 }
 
 fn vm(size: usize) -> Box<Vm> {
+    // 小数の精度が f64 と同じときだけ、機械語を使う
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("fldcw [{}]", in(reg) &0x027fu16)
+    };
     let mut vm = Vm::new(64 << 20);
     vm.set_code_memory(CodeMemory {
         size,

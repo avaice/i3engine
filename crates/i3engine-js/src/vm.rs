@@ -209,10 +209,10 @@ pub struct Vm {
     pub stack: crate::pile::Pile<Value>,
     pub frames: crate::pile::Pile<crate::interp::Frame>,
     /// 機械語の呼び出しで使う、Code ごとの情報（codes と同じ番号）
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(crate) infos: crate::pile::Pile<crate::jit::Info>,
     /// 機械語を置く場所（set_code_memory で決める）
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(crate) jit: Option<crate::jit::Shared>,
     /// Rust のヒープに置いた値を一時的に生かす
     pub roots: Vec<Value>,
@@ -352,9 +352,9 @@ impl Vm {
             retired: 0,
             stack: crate::pile::Pile::new(stack),
             frames: crate::pile::Pile::new(frames),
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             infos: crate::pile::Pile::new(Vec::new()),
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             jit: None,
             roots: Vec::new(),
             persistent: Vec::new(),
@@ -631,7 +631,7 @@ impl Vm {
         code.cell = cell;
         code.realm = self.realm as u16;
         self.codes[index as usize] = Some(code);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         self.clear_info(index);
         cell
     }
@@ -732,7 +732,7 @@ impl Vm {
         code.cell = cell;
         code.realm = self.realm as u16;
         self.codes[index as usize] = Some(code);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         self.clear_info(index);
     }
 
@@ -911,7 +911,7 @@ impl Vm {
                     *slot = None;
                     self.free_codes.push(i as u32);
                 } else {
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                     if let Some(info) = self.infos.get_mut(i).filter(|info| info.used != 0) {
                         info.used = 0;
                         code.age = 0;
