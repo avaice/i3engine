@@ -524,6 +524,9 @@ pub struct Code {
     /// 呼び出しと繰り返しの多さ
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub hot: u32,
+    /// 場所がなくて置けなかった機械語の長さ（0 はまだ分からない）
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub jit_len: u32,
 }
 
 impl Code {
@@ -549,6 +552,8 @@ impl Code {
             jit: None,
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             hot: 0,
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            jit_len: 0,
             flushable: false,
             age: 0,
             free_at: 0,

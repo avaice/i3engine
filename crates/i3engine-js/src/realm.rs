@@ -61,6 +61,17 @@ impl Vm {
         (v & INDEX_MASK) as usize
     }
 
+    /// 組み込み関数 f が、今の Realm のままで動くか
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[inline]
+    pub(crate) fn same_realm(&self, f: Value, this: Value) -> bool {
+        !self.multi_realm || {
+            let v = self.fixed(f, 0).as_smi() as u32;
+            let host = self.natives[(v & INDEX_MASK) as usize].host;
+            if host { self.host_realm(this) } else { None }.unwrap_or(v >> NATIVE_INDEX_BITS) == self.realm
+        }
+    }
+
     /// Host オブジェクトの種類を、今の Realm のものとして固定フィールド 0 に入れる値。
     /// 別の Realm のものとは値が違うので、比べれば中身を取り違えない
     #[inline]

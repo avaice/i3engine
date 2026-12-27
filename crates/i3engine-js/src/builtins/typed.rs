@@ -519,10 +519,26 @@ pub fn is_bigint_array(vm: &Vm, o: Value) -> bool {
 
 pub fn get_index(vm: &mut Vm, o: Value, i: u32) -> Option<Value> {
     let v = view(vm, o);
-    if i as usize >= v.len {
+    let i = i as usize;
+    if i >= v.len {
         return None;
     }
-    Some(get_value(vm, v, i as usize))
+    // よく使う型は、要素を直接読む
+    macro_rules! read {
+        ($t:ty) => {
+            unsafe { ((v.data + i * size_of::<$t>()) as *const $t).read_unaligned() }
+        };
+    }
+    Some(match v.t {
+        0 => Value::smi(read!(i8) as i32),
+        1 | 2 => Value::smi(read!(u8) as i32),
+        3 => Value::smi(read!(i16) as i32),
+        4 => Value::smi(read!(u16) as i32),
+        5 => vm.number(read!(i32) as f64),
+        7 => vm.number(read!(f32) as f64),
+        T_F64 => vm.number(read!(f64)),
+        _ => get_value(vm, v, i),
+    })
 }
 
 /// 添字に書く（値は先に変換する。範囲外は黙って捨てる）

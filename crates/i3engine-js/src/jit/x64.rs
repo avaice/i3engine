@@ -10,6 +10,8 @@ pub(super) const HEAP: u8 = 12;
 pub(super) const CTX: u8 = 13;
 pub(super) const ICS: u8 = 14;
 pub(super) const VM: u8 = 15;
+/// 呼び出しから戻る番地の控え
+pub(super) const RET_AT: M = M(CTX, None, offset_of!(Ctx, ret) as i32);
 
 pub(super) fn supported() -> bool {
     true
@@ -28,6 +30,7 @@ impl Env {
     pub fn with_ics(self, _: &Code) -> Env {
         self
     }
+    pub fn moved(&mut self, _: &dyn Fn(u32) -> u32) {}
 }
 
 #[inline(always)]
@@ -39,8 +42,8 @@ pub(super) unsafe fn enter(entry: usize, cx: &mut Ctx, to: *const u8) {
 impl Asm {
     /// 領域の先頭から at バイト目に置く機械語を仕上げる
     pub(super) fn finish(&mut self, at: u32) -> Vec<u8> {
-        for (i, l) in core::mem::take(&mut self.fixes) {
-            let to = self.labels[l];
+        for Fix { at: i, to, .. } in core::mem::take(&mut self.fixes) {
+            let to = self.labels[to];
             debug_assert!(to != u32::MAX);
             let to = if to & OUTSIDE != 0 { (to & !OUTSIDE) as i32 - at as i32 } else { to as i32 };
             self.buf[i..i + 4].copy_from_slice(&(to - i as i32 - 4).to_le_bytes());
@@ -94,7 +97,7 @@ impl Asm {
     /// ラベルの番地
     pub(super) fn lea(&mut self, d: u8, l: Label) {
         self.b(&[0x48 | (d >> 3) << 2, 0x8d, (d & 7) << 3 | 5]);
-        self.fixes.push((self.buf.len(), l));
+        self.fixes.push(Fix { at: self.buf.len(), to: l, op: 0 });
         self.i32(0);
     }
     pub(super) fn call(&mut self, f: usize) {
@@ -123,6 +126,20 @@ impl Asm {
     pub(super) fn returns(&mut self, ret: Label, slow: Label) {
         self.lea(R11, ret);
         self.lea(R10, slow);
+    }
+    /// 共通の機械語の始め。スタックを 16 の倍数に合わせる
+    pub(super) fn open(&mut self) {
+        self.b(&[0x48, 0x83, 0xec, 8]);
+    }
+    pub(super) fn close(&mut self) {
+        self.b(&[0x48, 0x83, 0xc4, 8]);
+    }
+    pub(super) fn ret(&mut self) {
+        self.b(&[0xc3]);
+    }
+    /// 呼んだ所に戻らずに続ける
+    pub(super) fn leave_stub(&mut self) {
+        self.b(&[0x48, 0x83, 0xc4, 16]);
     }
     /// Rust の関数 f を呼ぶ機械語
     pub(super) fn helper(&mut self, f: usize) {
@@ -279,7 +296,7 @@ impl Jit {
 
     /// xmm0 を新しいセルに
     pub(super) fn new_cell(&mut self) {
-        self.a.call_label(self.new_cell);
+        self.stub(CELL);
     }
 
     pub(super) fn cell_stub(&mut self) {
@@ -473,7 +490,7 @@ impl Jit {
 
     /// esi の pc の命令を Rust で実行する。済めば呼んだ所に戻り、そうでなければインタプリタに戻る
     pub(super) fn op_stub(&mut self) {
-        let (ok, common) = (self.a.label(), self.common);
+        let (ok, common) = (self.a.label(), self.stubs[COMMON]);
         // スタックを 16 の倍数に合わせる
         self.a.b(&[0x48, 0x83, 0xec, 8]);
         self.a.store(ctx(offset_of!(Ctx, acc)), ACC);
@@ -493,7 +510,6 @@ impl Jit {
     pub(super) fn set_ics(&mut self, code: &Code) {
         self.a.b(&[0x49, 0xbe]);
         self.a.b(&(code.ics.as_ptr() as u64).to_le_bytes());
-        self.a.store64(ctx(offset_of!(Ctx, ics)), ICS);
     }
 
     pub(super) fn jump_loaded(&mut self) {

@@ -281,7 +281,7 @@ impl Vm {
         self.leave(r)
     }
 
-    /// Realm が 1 つのときの、組み込み関数の呼び出し
+    /// 今の Realm で動く組み込み関数の呼び出し（same_realm で確かめておく）
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(crate) fn call_native(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.enter()?;
@@ -686,6 +686,8 @@ impl Vm {
             ctx_depth: f.ctx_depth as u32,
             threw: 0,
             error: Value(0),
+            #[cfg(target_arch = "x86_64")]
+            ret: 0,
         };
         crate::jit::enter(&mut cx, code, f.pc as usize);
         let f = self.frames.last_mut().unwrap();
@@ -706,12 +708,12 @@ impl Vm {
     #[inline(never)]
     fn warm(&mut self, code: Value, n: u32) {
         let c = self.code_mut(code);
-        c.hot += n;
+        c.hot = c.hot.saturating_add(n);
         if c.hot < crate::jit::HOT || c.hot - n >= crate::jit::HOT {
             return;
         }
         // 置く場所が空いていなければ、また何度も動いてから試す
-        let len = c.bytecode.len() * crate::jit::GROWTH;
+        let len = if c.jit_len != 0 { c.jit_len as usize } else { c.bytecode.len() * crate::jit::GROWTH };
         if !self.jit.as_ref().unwrap().space.fits(len) {
             self.code_mut(code).hot = 0;
             return;
@@ -720,7 +722,13 @@ impl Vm {
         c.enable_ics();
         let c: *const Code = c;
         let n = crate::jit::compile(self, unsafe { &*c });
-        self.code_mut(code).jit = n.map(alloc::boxed::Box::new);
+        let c = self.code_mut(code);
+        match n {
+            Ok(n) => c.jit = Some(alloc::boxed::Box::new(n)),
+            Err(crate::jit::Refused::NoRoom(len)) => (c.hot, c.jit_len) = (0, len),
+            // 何度試しても同じなので、hot を戻さない
+            Err(crate::jit::Refused::Never) => {}
+        }
         let index = self.code_index(code);
         self.set_info(index);
     }
@@ -3635,7 +3643,7 @@ impl Vm {
     }
 
     /// 組み込みの配列・文字列の反復子なら、関数を呼ばずに進める。Some(None) は終わり
-    fn fast_iterator_step(&mut self, it: Value, next: Value) -> Option<Option<Value>> {
+    pub(crate) fn fast_iterator_step(&mut self, it: Value, next: Value) -> Option<Option<Value>> {
         if !crate::builtins::iterator::is_array_iter_next(self, next) {
             return None;
         }

@@ -16,7 +16,7 @@ const ABS: u8 = 16;
 const CTX_AT: usize = 24;
 const NUM: M = M(CTX, None, 0 - CTX_AT as i32);
 const NUM_HIGH: M = M(CTX, None, 4 - CTX_AT as i32);
-const RET: M = M(CTX, None, 8 - CTX_AT as i32);
+pub(super) const RET_AT: M = M(CTX, None, 8 - CTX_AT as i32);
 const SLOW: M = M(CTX, None, 12 - CTX_AT as i32);
 const PC: M = M(CTX, None, 16 - CTX_AT as i32);
 const ARG4: M = M(CTX, None, 20 - CTX_AT as i32);
@@ -33,7 +33,7 @@ pub(super) fn supported() -> bool {
 }
 
 /// 共通のもののほかに、機械語から呼ぶ Rust の関数
-pub(super) const HELPERS: [fn() -> usize; 3] = [|| h_call as *const () as usize, || h_int as *const () as usize, || h_new as *const () as usize];
+pub(super) const HELPERS: [fn() -> usize; 1] = [|| h_int as *const () as usize];
 
 extern "C" fn h_int(cx: &mut Ctx, v: Value) -> i32 {
     crate::convert::f64_to_int32(unsafe { &*cx.vm }.heap.rf64(v.off() + 8))
@@ -59,6 +59,12 @@ impl Env {
         self.ics = code.ics.as_ptr() as u32;
         self
     }
+    /// 機械語を縮めたとき
+    pub fn moved(&mut self, to: &dyn Fn(u32) -> u32) {
+        for (i, _) in &mut self.addrs {
+            *i = to(*i as u32) as usize;
+        }
+    }
 }
 
 #[inline(always)]
@@ -75,8 +81,8 @@ impl Asm {
             debug_assert!(to != u32::MAX);
             if to & OUTSIDE != 0 { to & !OUTSIDE } else { at + to }
         };
-        for (i, l) in core::mem::take(&mut self.fixes) {
-            let to = place(self.labels[l]) as i32 - (at as i32 + i as i32 + 4);
+        for Fix { at: i, to, .. } in core::mem::take(&mut self.fixes) {
+            let to = place(self.labels[to]) as i32 - (at as i32 + i as i32 + 4);
             self.buf[i..i + 4].copy_from_slice(&to.to_le_bytes());
         }
         for (i, l) in core::mem::take(&mut self.env.addrs) {
@@ -158,7 +164,7 @@ impl Asm {
     }
     /// call_stub に渡す番地
     pub(super) fn returns(&mut self, ret: Label, slow: Label) {
-        for (m, l) in [(RET, ret), (SLOW, slow)] {
+        for (m, l) in [(RET_AT, ret), (SLOW, slow)] {
             self.store_imm(m, 0);
             self.env.addrs.push((self.buf.len() - 4, l));
         }
@@ -176,6 +182,23 @@ impl Asm {
         self.m(0, false, &[0x8d], AX, ctx(0));
         let l = self.helpers.iter().find(|h| h.0 == f).unwrap().1;
         self.call_label(l);
+    }
+    /// 共通の機械語の始め。スタックを 16 の倍数に合わせる
+    pub(super) fn open(&mut self) {
+        self.env.depth = 4;
+        self.grow(12);
+    }
+    pub(super) fn close(&mut self) {
+        self.grow(-12);
+    }
+    pub(super) fn ret(&mut self) {
+        self.b(&[0xc3]);
+        self.env.depth = 0;
+    }
+    /// 呼んだ所に戻らずに続ける
+    pub(super) fn leave_stub(&mut self) {
+        self.env.depth = 16;
+        self.grow(-16);
     }
     /// Rust の関数 f を呼ぶ機械語。引数は eax（Ctx）、esi、edx、ecx、ARG4
     pub(super) fn helper(&mut self, f: usize) {
@@ -368,7 +391,7 @@ impl Jit {
 
     /// st0 を新しいセルに
     fn new_cell(&mut self) {
-        self.a.call_label(self.new_cell);
+        self.stub(CELL);
     }
 
     pub(super) fn cell_stub(&mut self) {
@@ -439,9 +462,8 @@ impl Jit {
         self.new_cell();
     }
 
-    pub(super) fn set_ics(&mut self, code: &Code) {
-        self.a.store_imm(ctx(offset_of!(Ctx, ics)), code.ics.as_ptr() as u32);
-    }
+    /// IC の番地は、機械語に書いてある
+    pub(super) fn set_ics(&mut self, _: &Code) {}
 
     /// 機械語どうしの呼び出し。
     /// eax 関数、edx this、esi 引数の先頭、edi 引数の数、ecx 戻る pc、RET 戻る番地、SLOW ここで済まないときの番地
@@ -523,7 +545,7 @@ impl Jit {
         a.load(REGS, cell(AX, shape::fixed_offset(1)));
         a.store(f(offset_of!(Frame, env)), REGS);
         a.store(ctx(offset_of!(Ctx, env)), REGS);
-        a.load(REGS, RET);
+        a.load(REGS, RET_AT);
         a.store(f(offset_of!(Frame, ret)), REGS);
         a.load(REGS, vmf(offset_of!(Vm, realm)));
         a.m(0x66, false, &[0x89], REGS, f(offset_of!(Frame, caller_realm)));
@@ -576,7 +598,7 @@ impl Jit {
 
     /// esi の pc の命令を Rust で実行する。済めば呼んだ所に戻り、そうでなければインタプリタに戻る
     pub(super) fn op_stub(&mut self) {
-        let (ok, common) = (self.a.label(), self.common);
+        let (ok, common) = (self.a.label(), self.stubs[COMMON]);
         let a = &mut self.a;
         a.env.depth = 4;
         // スタックを 16 の倍数に合わせる
