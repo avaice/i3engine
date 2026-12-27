@@ -57,8 +57,7 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast --target ${{ matrix.target }}
 
       # 初めて動くときから機械語にする
-      - run: cargo test -p i3engine-js --features jit-stress --locked --no-fail-fast
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - run: cargo test -p i3engine-js --features jit-stress --locked --no-fail-fast --target ${{ matrix.target }}
 
   # 変更前（main）と同じ環境で流して比べる
   conformance:

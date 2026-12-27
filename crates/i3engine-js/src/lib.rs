@@ -16,7 +16,7 @@ mod codemem;
 mod decorators;
 pub mod heap;
 pub mod interp;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod jit;
 pub mod module;
 pub mod object;

@@ -1,5 +1,5 @@
 //! 機械語を置くメモリ。ページは、書き込みか実行のどちらかだけを許す
-#![cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#![cfg_attr(not(any(target_arch = "x86", target_arch = "x86_64")), allow(dead_code))]
 
 use crate::vm::Vm;
 use alloc::sync::Arc;
@@ -24,13 +24,13 @@ pub struct CodeMemory {
 }
 
 impl Vm {
-    /// 何度も動く関数を機械語にする。x86-64 だけ。予約できなければ、これまでどおり動く
+    /// 何度も動く関数を機械語にする。x86 と x86-64 だけ。予約できなければ、これまでどおり動く
     pub fn set_code_memory(&mut self, memory: CodeMemory) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            self.jit = crate::jit::Shared::new(memory, &self.heap);
+            self.jit = crate::jit::Shared::new(memory, self);
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let _ = memory;
     }
 }
@@ -113,6 +113,11 @@ impl Space {
 /// OS のメモリをそのまま使う。テストと計測のためのもの
 #[cfg(feature = "jit-host")]
 pub fn host() -> CodeMemory {
+    // Kingy と同じように、x87 の精度を f64 に合わせる
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("fldcw [{}]", in(reg) &0x027fu16)
+    };
     unsafe extern "C" {
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
         fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;

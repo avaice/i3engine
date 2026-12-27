@@ -193,18 +193,18 @@ impl Heap {
         Some(heap)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const BASE: usize = core::mem::offset_of!(Heap, base);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const CUR: usize = core::mem::offset_of!(Heap, cur);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const CUR_END: usize = core::mem::offset_of!(Heap, cur_end);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const ALLOCATED: usize = core::mem::offset_of!(Heap, allocated);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const NEXT_GC: usize = core::mem::offset_of!(Heap, next_gc);
     /// starts の先頭。Heap がある間は動かない
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn starts_ptr(&self) -> *const u64 {
         self.starts.as_ptr()
     }

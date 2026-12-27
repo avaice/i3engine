@@ -506,10 +506,10 @@ pub struct Code {
     pub this_shape: ThisShape,
     /// 直接 eval の呼び出し位置ごとの、見えている名前など
     pub evals: Vec<alloc::sync::Arc<crate::compiler::EvalSite>>,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub jit: Option<alloc::boxed::Box<crate::jit::Native>>,
     /// 呼び出しと繰り返しの多さ
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub hot: u32,
 }
 
@@ -517,7 +517,7 @@ impl Code {
     /// インタプリタが読む命令の列
     #[inline(always)]
     pub fn steps(&self) -> *const u8 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if let Some(jit) = &self.jit {
             return jit.steps();
         }
@@ -532,9 +532,9 @@ impl Code {
             ics: Vec::new(),
             nics: 0,
             calls: 0,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             jit: None,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             hot: 0,
             flushable: false,
             age: 0,

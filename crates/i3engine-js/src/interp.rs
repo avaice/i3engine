@@ -15,7 +15,7 @@ use core::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 // 機械語が番地を計算しやすいように、大きさを 64 バイトにそろえる
-#[cfg_attr(target_arch = "x86_64", repr(C, align(64)))]
+#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), repr(C, align(64)))]
 pub struct Frame {
     pub code: Value,
     pub func: Value,
@@ -37,7 +37,7 @@ pub struct Frame {
     pub boundary: bool,
     pub resume_mode: u8,
     /// 機械語の戻り先（0 なら、戻るときにインタプリタか Rust を通る）
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub ret: usize,
 }
 
@@ -282,7 +282,7 @@ impl Vm {
     }
 
     /// Realm が 1 つのときの、組み込み関数の呼び出し
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(crate) fn call_native(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.enter()?;
         let i = self.native_enter(f, this);
@@ -618,7 +618,7 @@ impl Vm {
             }
         }
         let (nregs, nparams, flags) = (c.nregs as usize, c.nparams as usize, c.flags);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if c.jit.is_none() && self.jit.is_some() {
             self.warm(code, crate::jit::CALL_WEIGHT);
         }
@@ -661,14 +661,14 @@ impl Vm {
             genr: Value(0),
             resume_mode: 0,
             caller_realm,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             ret: 0,
         });
         Ok(())
     }
 
     /// いちばん上のフレームを、機械語で動かせる所まで動かす
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline(never)]
     fn run_native(&mut self) -> R<()> {
         let f = *self.frames.last().unwrap();
@@ -702,7 +702,7 @@ impl Vm {
     }
 
     /// 何度も動く関数を機械語にする
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline(never)]
     fn warm(&mut self, code: Value, n: u32) {
         let c = self.code_mut(code);
@@ -879,7 +879,7 @@ impl Vm {
             genr: g,
             resume_mode: mode,
             caller_realm: self.realm as u16,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             ret: 0,
         });
         // yield* の途中で再開したときは、throw・return を内側へ渡すので、ここでは投げない
@@ -1882,7 +1882,7 @@ impl Vm {
                     if to < pc && self.spend(1) {
                         throw!(Value::HOLE);
                     }
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                     if to < pc && self.jit.is_some() && code!().jit.is_none() {
                         self.warm(f.code, 1);
                         bc = code!().steps();
@@ -2689,7 +2689,7 @@ impl Vm {
                     }
                 }
                 Op::Native => {
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                     {
                         pc = start;
                         save!();
@@ -2699,7 +2699,7 @@ impl Vm {
                             throw!(e);
                         }
                     }
-                    #[cfg(not(target_arch = "x86_64"))]
+                    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
                     unreachable!();
                 }
             }

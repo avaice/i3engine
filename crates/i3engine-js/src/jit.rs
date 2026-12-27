@@ -1,4 +1,4 @@
-//! バイトコードを 1 命令ずつ x86-64 の機械語にする。
+//! バイトコードを 1 命令ずつ x86 と x86-64 の機械語にする。
 //!
 //! 命令の境目での状態はインタプリタと同じ（acc、pc、VM のスタックのレジスタ）で、機械語で扱わない場合は
 //! その命令の pc でインタプリタに戻る。インタプリタはその命令を実行してから、続きの機械語に入る。
@@ -16,6 +16,21 @@ use crate::vm::Vm;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::offset_of;
+
+#[cfg_attr(target_arch = "x86_64", path = "jit/x64.rs")]
+#[cfg_attr(target_arch = "x86", path = "jit/x86.rs")]
+mod arch;
+use arch::Env;
+
+/// 機械語から呼ぶ関数
+macro_rules! native {
+    ($($t:tt)*) => {
+        #[cfg(target_arch = "x86_64")]
+        extern "sysv64" $($t)*
+        #[cfg(target_arch = "x86")]
+        extern "C" $($t)*
+    };
+}
 
 /// 呼び出しは 1 回で CALL_WEIGHT、繰り返しは 1 周で 1 を足し、ここまで来たら機械語にする
 pub const HOT: u32 = if cfg!(feature = "jit-stress") { 1 } else { 1000 };
@@ -72,41 +87,27 @@ fn helpers() -> [usize; 11] {
 const OUTSIDE: u32 = 1 << 31;
 
 impl Shared {
-    pub fn new(memory: CodeMemory, heap: &Heap) -> Option<Shared> {
+    pub fn new(memory: CodeMemory, vm: &Vm) -> Option<Shared> {
+        if !arch::supported() {
+            return None;
+        }
         let space = Space::new(memory)?;
-        let starts = heap.starts_ptr();
-        let mut j = Jit { a: Asm { buf: Vec::new(), labels: Vec::new(), fixes: Vec::new(), helpers: Vec::new() }, starts, exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
-        // 入口: rdi = Ctx、rsi = 飛び先
-        j.a.b(&[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 8]);
-        j.a.r(0, true, &[0x8b], CTX, DI);
-        j.a.load64(VM, ctx(offset_of!(Ctx, vm)));
-        j.a.load64(HEAP, vmf(offset_of!(Vm, heap) + Heap::BASE));
-        j.a.load64(REGS, ctx(offset_of!(Ctx, regs)));
-        j.a.load64(ICS, ctx(offset_of!(Ctx, ics)));
-        j.a.load(ACC, ctx(offset_of!(Ctx, acc)));
-        j.a.b(&[0xff, 0xe6]);
+        let mut j = Jit { a: Asm { buf: Vec::new(), labels: Vec::new(), fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, space.base) }, starts: vm.heap.starts_ptr().cast(), exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
+        j.entry();
         j.common = j.a.label();
         let common = j.common;
         j.a.bind(common);
-        j.a.store(ctx(offset_of!(Ctx, pc)), AX);
-        j.a.store(ctx(offset_of!(Ctx, acc)), ACC);
-        j.a.b(&[0x48, 0x83, 0xc4, 8, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b, 0xc3]);
-        for f in helpers() {
+        j.leave();
+        for f in helpers().into_iter().chain(arch::HELPERS.map(|f| f())) {
             let l = j.a.label();
             j.a.bind(l);
-            j.a.r(0, true, &[0x8b], DI, CTX);
-            j.a.b(&[0x48, 0xb8]);
-            j.a.b(&(f as u64).to_le_bytes());
-            j.a.b(&[0xff, 0xe0]);
+            j.a.helper(f);
             j.a.helpers.push((f, l));
         }
         j.new_cell = j.a.label();
         let new_cell = j.new_cell;
         j.a.bind(new_cell);
-        // スタックを 16 の倍数に合わせる
-        j.a.b(&[0x48, 0x83, 0xec, 8]);
         j.cell_stub();
-        j.a.b(&[0x48, 0x83, 0xc4, 8, 0xc3]);
         let (call, ret) = (j.a.label(), j.a.label());
         j.a.bind(call);
         j.call_stub();
@@ -124,7 +125,7 @@ impl Shared {
 }
 
 /// 機械語から呼ぶときに見る、Code ごとの情報
-#[repr(C)]
+#[repr(C, align(32))]
 #[derive(Clone, Copy)]
 pub struct Info {
     /// ほかの関数から呼ぶ入口（0 なら Rust を通る）
@@ -136,12 +137,11 @@ pub struct Info {
     /// 前の GC の後に呼ばれた
     pub used: u32,
     realm: u32,
-    _pad: u32,
 }
 const INFO_SHIFT: u8 = 5;
 const FRAME_SHIFT: u8 = 6;
 const _: () = assert!(size_of::<Info>() == 1 << INFO_SHIFT && size_of::<Frame>() == 1 << FRAME_SHIFT);
-const NO_INFO: Info = Info { entry: 0, nregs: 0, nparams: 0, sloppy: 0, used: 0, realm: 0, _pad: 0 };
+const NO_INFO: Info = Info { entry: 0, nregs: 0, nparams: 0, sloppy: 0, used: 0, realm: 0 };
 
 impl Vm {
     /// Code を入れ替えたとき。どの番号でも引けるように、表を伸ばしておく
@@ -167,7 +167,6 @@ impl Vm {
             sloppy: (c.flags & (bytecode::STRICT | bytecode::ARROW) == 0) as u32,
             used: 1,
             realm: c.realm as u32,
-            _pad: 0,
         };
     }
 }
@@ -219,15 +218,16 @@ impl Native {
 pub fn enter(cx: &mut Ctx, code: &Code, pc: usize) {
     let n = code.jit.as_ref().unwrap();
     unsafe {
-        let f: extern "sysv64" fn(*mut Ctx, *const u8) = core::mem::transmute(n.space.base);
-        f(cx, n.at(pc as u32));
+        arch::enter(n.space.base, cx, n.at(pc as u32));
     }
 }
 
 // ---- 機械語から呼ぶ関数 ----
 
-extern "sysv64" fn h_number(cx: &mut Ctx, x: f64) -> u32 {
+native! {
+fn h_number(cx: &mut Ctx, x: f64) -> u32 {
     unsafe { &mut *cx.vm }.new_number(x).0
+}
 }
 
 /// 機械語に返す値。0 は「ここでは読めない」なので、値の 0 は別の印にする
@@ -235,7 +235,8 @@ fn found(v: Value) -> u32 {
     if v == Value::smi(0) { u32::MAX } else { v.0 }
 }
 
-extern "sysv64" fn h_get_ic(cx: &mut Ctx, obj: Value, ic: u32, key: Value) -> u32 {
+native! {
+fn h_get_ic(cx: &mut Ctx, obj: Value, ic: u32, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
     let slot = unsafe { &mut *(cx.ics as *mut Ic).add(ic as usize) };
     if !vm.heap.is_object(obj) {
@@ -262,8 +263,10 @@ extern "sysv64" fn h_get_ic(cx: &mut Ctx, obj: Value, ic: u32, key: Value) -> u3
     }
     0
 }
+}
 
-extern "sysv64" fn h_set_ic(cx: &mut Ctx, obj: Value, ic: u32, v: Value, key: Value) -> u32 {
+native! {
+fn h_set_ic(cx: &mut Ctx, obj: Value, ic: u32, v: Value, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
     if !vm.heap.is_object(obj) {
         return 0;
@@ -281,6 +284,7 @@ extern "sysv64" fn h_set_ic(cx: &mut Ctx, obj: Value, ic: u32, v: Value, key: Va
     }
     0
 }
+}
 
 impl Vm {
     /// シンボルか、キーの形になっている文字列
@@ -292,7 +296,8 @@ impl Vm {
     }
 }
 
-extern "sysv64" fn h_get_index(cx: &mut Ctx, obj: Value, key: Value) -> u32 {
+native! {
+fn h_get_index(cx: &mut Ctx, obj: Value, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
     let v = if vm.is_named(key) && vm.heap.is_object(obj) {
         // 形とキーで引く表
@@ -304,8 +309,10 @@ extern "sysv64" fn h_get_index(cx: &mut Ctx, obj: Value, key: Value) -> u32 {
     };
     v.map_or(0, found)
 }
+}
 
-extern "sysv64" fn h_set_index(cx: &mut Ctx, obj: Value, key: Value, v: Value) -> u32 {
+native! {
+fn h_set_index(cx: &mut Ctx, obj: Value, key: Value, v: Value) -> u32 {
     cx.acc = v;
     let vm = unsafe { &mut *cx.vm };
     if !vm.is_named(key) || !vm.heap.is_object(obj) {
@@ -315,14 +322,18 @@ extern "sysv64" fn h_set_index(cx: &mut Ctx, obj: Value, key: Value, v: Value) -
     let (at, e) = vm.set_cache[Vm::prop_slot(h, key)];
     (at == key.0 && e.shape == h && vm.ic_write(obj, &e, v)) as u32
 }
+}
 
-extern "sysv64" fn h_strict_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
+native! {
+fn h_strict_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
     cx.acc = b;
     unsafe { &mut *cx.vm }.strict_eq(a, b) as u32
 }
+}
 
-/// 変換のいらない ==。1 なら等しい、0 なら等しくない、2 ならここでは決められない
-extern "sysv64" fn h_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
+// 変換のいらない ==。1 なら等しい、0 なら等しくない、2 ならここでは決められない
+native! {
+fn h_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
     let group = |k: Kind| match k {
         Kind::Str1 | Kind::Str2 | Kind::Cons => 1,
@@ -340,9 +351,12 @@ extern "sysv64" fn h_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
     cx.acc = acc;
     vm.strict_eq(a, b) as u32
 }
+}
 
-extern "sysv64" fn h_typeof(cx: &mut Ctx, v: Value) -> u32 {
+native! {
+fn h_typeof(cx: &mut Ctx, v: Value) -> u32 {
     unsafe { &mut *cx.vm }.typeof_(v).0
+}
 }
 
 fn load(cx: &mut Ctx, vm: &mut Vm) -> *const u8 {
@@ -378,8 +392,9 @@ fn save_caller(cx: &Ctx, vm: &mut Vm, pc: u32) {
     f.this = cx.this;
 }
 
-/// 機械語で済まない場合の命令。false なら、インタプリタが cx.pc から続ける
-extern "sysv64" fn h_op(cx: &mut Ctx, pc: u32) -> bool {
+// 機械語で済まない場合の命令。false なら、インタプリタが cx.pc から続ける
+native! {
+fn h_op(cx: &mut Ctx, pc: u32) -> bool {
     let vm = unsafe { &mut *cx.vm };
     let code: *mut Code = vm.code_mut(vm.frames.last().unwrap().code);
     let c = unsafe { &*code };
@@ -403,6 +418,7 @@ extern "sysv64" fn h_op(cx: &mut Ctx, pc: u32) -> bool {
             false
         }
     }
+}
 }
 
 fn handled(op: Op) -> bool {
@@ -549,12 +565,15 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
     Ok(true)
 }
 
-extern "sysv64" fn h_truth(cx: &mut Ctx, v: Value) -> u32 {
+native! {
+fn h_truth(cx: &mut Ctx, v: Value) -> u32 {
     unsafe { &mut *cx.vm }.to_boolean(v) as u32
 }
+}
 
-/// 積んだフレームの機械語の位置。インタプリタに任せるなら null
-extern "sysv64" fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
+// 積んだフレームの機械語の位置。インタプリタに任せるなら null
+native! {
+fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
     let vm = unsafe { &mut *cx.vm };
     let reg = |i: usize| unsafe { *cx.regs.add((args.add(i) as *const u16).read_unaligned() as usize) };
     let num = |i: usize| unsafe { (args.add(i) as *const u16).read_unaligned() as usize };
@@ -613,8 +632,10 @@ extern "sysv64" fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) 
     cx.acc = Value::UNDEFINED;
     load(cx, vm)
 }
+}
 
-extern "sysv64" fn h_new(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
+native! {
+fn h_new(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
     let vm = unsafe { &mut *cx.vm };
     let num = |i: usize| unsafe { (args.add(i) as *const u16).read_unaligned() as usize };
     let (callee, first, n) = (unsafe { *cx.regs.add(num(0)) }, num(2), num(4));
@@ -646,8 +667,10 @@ extern "sysv64" fn h_new(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -
     cx.acc = Value::UNDEFINED;
     load(cx, vm)
 }
+}
 
-extern "sysv64" fn h_return(cx: &mut Ctx, v: Value) -> *const u8 {
+native! {
+fn h_return(cx: &mut Ctx, v: Value) -> *const u8 {
     let vm = unsafe { &mut *cx.vm };
     let n = vm.frames.len();
     let f = &vm.frames[n - 1];
@@ -676,6 +699,7 @@ extern "sysv64" fn h_return(cx: &mut Ctx, v: Value) -> *const u8 {
     cx.acc = result;
     load(cx, vm)
 }
+}
 
 // ---- 機械語を書く ----
 
@@ -686,14 +710,7 @@ const ACC: u8 = 3;
 const REGS: u8 = 5;
 const SI: u8 = 6;
 const DI: u8 = 7;
-const R8: u8 = 8;
-const R9: u8 = 9;
-const R10: u8 = 10;
-const R11: u8 = 11;
-const HEAP: u8 = 12;
-const CTX: u8 = 13;
-const ICS: u8 = 14;
-const VM: u8 = 15;
+use arch::{CTX, HEAP, ICS, VM};
 
 // 条件（jcc の下位 4 ビット）
 const O: u8 = 0;
@@ -737,6 +754,8 @@ struct Asm {
     fixes: Vec<(usize, Label)>,
     /// Rust の関数と、それを呼ぶ機械語
     helpers: Vec<(usize, Label)>,
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    env: Env,
 }
 
 impl Asm {
@@ -747,53 +766,11 @@ impl Asm {
     fn bind(&mut self, l: Label) {
         self.labels[l] = self.buf.len() as u32;
     }
-    /// 領域の先頭から at バイト目に置く機械語を仕上げる
-    fn finish(&mut self, at: u32) -> Vec<u8> {
-        for (i, l) in core::mem::take(&mut self.fixes) {
-            let to = self.labels[l];
-            debug_assert!(to != u32::MAX);
-            let to = if to & OUTSIDE != 0 { (to & !OUTSIDE) as i32 - at as i32 } else { to as i32 };
-            self.buf[i..i + 4].copy_from_slice(&(to - i as i32 - 4).to_le_bytes());
-        }
-        core::mem::take(&mut self.buf)
-    }
     fn b(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
     }
     fn i32(&mut self, v: i32) {
         self.b(&v.to_le_bytes());
-    }
-    /// レジスタとメモリの命令。op は 0x0F を含めてよい
-    fn m(&mut self, pre: u8, w: bool, op: &[u8], r: u8, m: M) {
-        if pre != 0 {
-            self.b(&[pre]);
-        }
-        let (x, idx) = m.1.map_or((0, None), |(i, s)| (i >> 3, Some((i & 7, s))));
-        let rex = 0x40 | (w as u8) << 3 | (r >> 3) << 2 | x << 1 | m.0 >> 3;
-        if rex != 0x40 {
-            self.b(&[rex]);
-        }
-        self.b(op);
-        let small = (-128..128).contains(&m.2);
-        let md = if small { 0x40 } else { 0x80 };
-        match idx {
-            Some((i, s)) => self.b(&[md | (r & 7) << 3 | 4, s << 6 | i << 3 | m.0 & 7]),
-            None if m.0 & 7 == 4 => self.b(&[md | (r & 7) << 3 | 4, 0x24]),
-            None => self.b(&[md | (r & 7) << 3 | m.0 & 7]),
-        }
-        if small { self.b(&[m.2 as u8]) } else { self.i32(m.2) }
-    }
-    /// レジスタどうしの命令
-    fn r(&mut self, pre: u8, w: bool, op: &[u8], r: u8, rm: u8) {
-        if pre != 0 {
-            self.b(&[pre]);
-        }
-        let rex = 0x40 | (w as u8) << 3 | (r >> 3) << 2 | rm >> 3;
-        if rex != 0x40 {
-            self.b(&[rex]);
-        }
-        self.b(op);
-        self.b(&[0xc0 | (r & 7) << 3 | rm & 7]);
     }
     fn load(&mut self, d: u8, m: M) {
         self.m(0, false, &[0x8b], d, m);
@@ -807,24 +784,12 @@ impl Asm {
     fn mov(&mut self, d: u8, s: u8) {
         self.r(0, false, &[0x8b], d, s);
     }
-    fn imm(&mut self, d: u8, v: u32) {
-        if d >= 8 {
-            self.b(&[0x41]);
-        }
-        self.b(&[0xb8 | d & 7]);
-        self.i32(v as i32);
-    }
     /// 定数。ページが選べる大きい整数は、実行できるページに書かずに at から読む
     fn konst(&mut self, d: u8, at: &Value) {
         if !at.is_smi() || i16::try_from(at.as_smi()).is_ok() {
             return self.imm(d, at.0);
         }
         self.peek(d, (at as *const Value).cast());
-    }
-    fn peek(&mut self, d: u8, at: *const u8) {
-        self.b(&[0x48 | d >> 3, 0xb8 | d & 7]);
-        self.b(&(at as u64).to_le_bytes());
-        self.load(d, M(d, None, 0));
     }
     /// n: 0 add、1 or、4 and、5 sub、6 xor、7 cmp
     fn alu(&mut self, n: u8, d: u8, s: u8) {
@@ -882,12 +847,6 @@ impl Asm {
         self.m(0, false, &[0xc7], 0, m);
         self.i32(v as i32);
     }
-    /// ラベルの番地
-    fn lea(&mut self, d: u8, l: Label) {
-        self.b(&[0x48 | (d >> 3) << 2, 0x8d, (d & 7) << 3 | 5]);
-        self.fixes.push((self.buf.len(), l));
-        self.i32(0);
-    }
     fn jmp(&mut self, l: Label) {
         self.b(&[0xe9]);
         self.fixes.push((self.buf.len(), l));
@@ -903,22 +862,12 @@ impl Asm {
         self.fixes.push((self.buf.len(), l));
         self.i32(0);
     }
-    fn call(&mut self, f: usize) {
-        if let Some(&(_, l)) = self.helpers.iter().find(|h| h.0 == f) {
-            return self.call_label(l);
-        }
-        // rdi = ctx、rax = 関数
-        self.r(0, true, &[0x8b], DI, CTX);
-        self.b(&[0x48, 0xb8]);
-        self.b(&(f as u64).to_le_bytes());
-        self.b(&[0xff, 0xd0]);
-    }
 }
 
 struct Jit {
     a: Asm,
     /// Heap のセルの先頭の表
-    starts: *const u64,
+    starts: *const u8,
     exits: Vec<(Label, u32)>,
     /// いまの命令の pc で戻る場所
     exit: Label,
@@ -928,139 +877,6 @@ struct Jit {
 }
 
 impl Jit {
-    /// v の数を xmm x に。数でなければ exit へ
-    fn num(&mut self, v: u8, x: u8, t: u8, exit: Label) {
-        let (r, done) = (self.a.label(), self.a.label());
-        self.a.test1(v);
-        self.a.jcc(NE, r);
-        self.a.mov(t, v);
-        self.a.shift(7, t, 1);
-        self.a.r(0, false, &[0x0f, 0x57], x, x);
-        self.a.r(0xf2, false, &[0x0f, 0x2a], x, t);
-        self.a.jmp(done);
-        self.a.bind(r);
-        self.a.cmp8_m_imm(cell(v, 0), header(Kind::Number, 0) as u8);
-        self.a.jcc(NE, exit);
-        self.a.m(0xf2, false, &[0x0f, 0x10], x, cell(v, 8));
-        self.a.bind(done);
-    }
-
-    /// v を ToInt32 して d に（数だけ）
-    fn int(&mut self, v: u8, d: u8, exit: Label) {
-        let (r, done) = (self.a.label(), self.a.label());
-        self.a.test1(v);
-        self.a.jcc(NE, r);
-        if d != v {
-            self.a.mov(d, v);
-        }
-        self.a.shift(7, d, 1);
-        self.a.jmp(done);
-        self.a.bind(r);
-        self.a.cmp8_m_imm(cell(v, 0), header(Kind::Number, 0) as u8);
-        self.a.jcc(NE, exit);
-        self.a.m(0xf2, true, &[0x0f, 0x2c], d, cell(v, 8));
-        // 表せない値（i64::MIN）なら戻る
-        self.a.r(0, true, &[0x83], 7, d);
-        self.a.b(&[1]);
-        self.a.jcc(O, exit);
-        self.a.bind(done);
-    }
-
-    /// xmm0 を値にして acc に。fresh の側のセルは使い回す（左は eax、右は acc）
-    fn box_num(&mut self, fresh: u32) {
-        let (cell_, zero, done) = (self.a.label(), self.a.label(), self.a.label());
-        self.a.r(0xf2, false, &[0x0f, 0x2c], CX, 0);
-        self.a.r(0, false, &[0x0f, 0x57], 1, 1);
-        self.a.r(0xf2, false, &[0x0f, 0x2a], 1, CX);
-        self.a.r(0x66, false, &[0x0f, 0x2e], 0, 1);
-        self.a.jcc(NE, cell_);
-        self.a.jcc(P, cell_);
-        self.a.r(0, false, &[0x85], CX, CX);
-        self.a.jcc(E, zero);
-        self.a.alu(0, CX, CX);
-        self.a.jcc(O, cell_);
-        self.a.mov(ACC, CX);
-        self.a.jmp(done);
-        self.a.bind(zero);
-        self.a.r(0x66, true, &[0x0f, 0x7e], 0, DX);
-        self.a.r(0, true, &[0x85], DX, DX);
-        self.a.jcc(NE, cell_);
-        self.a.r(0, false, &[0x33], ACC, ACC);
-        self.a.jmp(done);
-        self.a.bind(cell_);
-        for (bit, r) in [(FRESH_LEFT, AX), (FRESH_RIGHT, ACC)] {
-            if fresh & bit != 0 {
-                let next = self.a.label();
-                self.a.test1(r);
-                self.a.jcc(E, next);
-                self.a.m(0xf2, false, &[0x0f, 0x11], 0, cell(r, 8));
-                if r != ACC {
-                    self.a.mov(ACC, r);
-                }
-                self.a.jmp(done);
-                self.a.bind(next);
-            }
-        }
-        self.new_cell();
-        self.a.bind(done);
-    }
-
-    /// xmm0 を新しいセルに
-    fn new_cell(&mut self) {
-        self.a.call_label(self.new_cell);
-    }
-
-    fn cell_stub(&mut self) {
-        let (slow, done) = (self.a.label(), self.a.label());
-        let heap = |o: usize| vmf(offset_of!(Vm, heap) + o);
-        self.a.cmp_m_imm(vmf(offset_of!(Vm, gc_stress)), 0);
-        self.a.jcc(NE, slow);
-        self.a.load64(DI, heap(Heap::ALLOCATED));
-        self.a.m(0, true, &[0x3b], DI, heap(Heap::NEXT_GC));
-        self.a.jcc(AE, slow);
-        self.a.load64(AX, heap(Heap::CUR));
-        self.a.m(0, true, &[0x8d], SI, M(AX, None, 16));
-        self.a.m(0, true, &[0x3b], SI, heap(Heap::CUR_END));
-        self.a.jcc(A, slow);
-        self.a.store64(heap(Heap::CUR), SI);
-        self.a.m(0, true, &[0x8d], DI, M(DI, None, 16));
-        self.a.store64(heap(Heap::ALLOCATED), DI);
-        // starts のビット
-        self.a.mov(CX, AX);
-        self.a.shift(5, CX, 3);
-        self.a.mov(DX, AX);
-        self.a.shift(5, DX, 9);
-        self.a.imm(DI, 1);
-        self.a.r(0, true, &[0xd3], 4, DI);
-        self.a.b(&[0x48, 0xbe]);
-        self.a.b(&(self.starts as u64).to_le_bytes());
-        self.a.m(0, true, &[0x09], DI, M(SI, Some((DX, 3)), 0));
-        self.a.store_imm(M(HEAP, Some((AX, 0)), 0), header(Kind::Number, 0));
-        self.a.store_imm(M(HEAP, Some((AX, 0)), 4), 0);
-        self.a.m(0xf2, false, &[0x0f, 0x11], 0, M(HEAP, Some((AX, 0)), 8));
-        self.a.m(0, false, &[0x8d], ACC, M(AX, None, 1));
-        self.a.jmp(done);
-        self.a.bind(slow);
-        self.a.call(h_number as *const () as usize);
-        self.a.mov(ACC, AX);
-        self.a.bind(done);
-    }
-
-    /// ecx の i32 を acc に
-    fn box_int(&mut self) {
-        let (big, done) = (self.a.label(), self.a.label());
-        self.a.mov(DX, CX);
-        self.a.alu(0, DX, DX);
-        self.a.jcc(O, big);
-        self.a.mov(ACC, DX);
-        self.a.jmp(done);
-        self.a.bind(big);
-        self.a.r(0, false, &[0x0f, 0x57], 0, 0);
-        self.a.r(0xf2, false, &[0x0f, 0x2a], 0, CX);
-        self.new_cell();
-        self.a.bind(done);
-    }
-
     fn both_smi(&mut self, other: Label) {
         self.a.mov(CX, AX);
         self.a.alu(1, CX, ACC);
@@ -1093,166 +909,6 @@ impl Jit {
         self.a.jcc(E, e);
     }
 
-    fn set_ics(&mut self, code: &Code) {
-        self.a.b(&[0x49, 0xbe]);
-        self.a.b(&(code.ics.as_ptr() as u64).to_le_bytes());
-        self.a.store64(ctx(offset_of!(Ctx, ics)), ICS);
-    }
-
-    /// 機械語どうしの呼び出し。
-    /// eax 関数、edx this、rsi 引数の先頭、edi 引数の数、ecx 戻る pc、r11 戻る番地、r10 ここで済まないときの番地
-    fn call_stub(&mut self) {
-        let a = &mut self.a;
-        let (slow, ok, global) = (a.label(), a.label(), a.label());
-        let stack = |o: usize| vmf(offset_of!(Vm, stack) + o);
-        let frames = |o: usize| vmf(offset_of!(Vm, frames) + o);
-        let (ptr, len, cap) = (offset_of!(Pile<Value>, ptr), offset_of!(Pile<Value>, len), offset_of!(Pile<Value>, cap));
-        let info = |o: usize| M(R8, None, o as i32);
-        a.test1(AX);
-        a.jcc(E, slow);
-        a.load(R8, cell(AX, 0));
-        a.test_imm(R8, 1);
-        a.jcc(E, slow);
-        a.cmp8_m_imm(cell(R8, 24), ObjKind::Function as u8);
-        a.jcc(NE, slow);
-        a.load(R9, cell(AX, shape::fixed_offset(0)));
-        a.load(R8, cell(R9, 4));
-        a.r(0, false, &[0x85], R8, R8);
-        a.jcc(S, slow);
-        a.shl64(R8, INFO_SHIFT);
-        a.add64(R8, vmf(offset_of!(Vm, infos) + offset_of!(Pile<Info>, ptr)));
-        a.m(0, true, &[0x83], 7, info(offset_of!(Info, entry)));
-        a.b(&[0]);
-        a.jcc(E, slow);
-        a.load(ACC, info(offset_of!(Info, realm)));
-        a.cmp_m(ACC, vmf(offset_of!(Vm, realm)));
-        a.jcc(NE, slow);
-        a.cmp_m_imm(vmf(offset_of!(Vm, pulse)), 0);
-        a.jcc(LE, slow);
-        a.cmp_m(DI, info(offset_of!(Info, nparams)));
-        a.jcc(A, slow);
-        a.cmp_m_imm(info(offset_of!(Info, sloppy)), 0);
-        a.jcc(E, ok);
-        for v in [Value::UNDEFINED, Value::NULL] {
-            a.alu_imm(7, DX, v.0 as i32);
-            a.jcc(E, global);
-        }
-        a.test1(DX);
-        a.jcc(E, slow);
-        a.load(ACC, cell(DX, 0));
-        a.test1(ACC);
-        a.jcc(E, slow);
-        a.jmp(ok);
-        a.bind(global);
-        a.load(DX, vmf(offset_of!(Vm, intr) + offset_of!(crate::vm::Intrinsics, global_this)));
-        a.bind(ok);
-        // 書くときに 4 個ずつ書くので、その分の余裕も見る
-        a.load(ACC, info(offset_of!(Info, nregs)));
-        a.add64(ACC, stack(len));
-        a.r(0, true, &[0x83], 0, ACC);
-        a.b(&[4]);
-        a.m(0, true, &[0x3b], ACC, stack(cap));
-        a.jcc(A, slow);
-        a.load64(ACC, frames(len));
-        a.alu_imm(7, ACC, MAX_FRAMES as i32);
-        a.jcc(AE, slow);
-
-        a.m(0, false, &[0x83], 5, vmf(offset_of!(Vm, pulse)));
-        a.b(&[1]);
-        a.m(0, true, &[0xff], 0, frames(len));
-        a.shl64(ACC, FRAME_SHIFT);
-        a.add64(ACC, frames(ptr));
-        // 呼ぶ側
-        let caller = |o: usize| M(ACC, None, o as i32 - (1 << FRAME_SHIFT));
-        a.store(caller(offset_of!(Frame, pc)), CX);
-        a.load(CX, ctx(offset_of!(Ctx, env)));
-        a.store(caller(offset_of!(Frame, env)), CX);
-        a.load(CX, ctx(offset_of!(Ctx, ctx_depth)));
-        a.m(0x66, false, &[0x89], CX, caller(offset_of!(Frame, ctx_depth)));
-        // 呼ばれる側
-        let f = |o: usize| M(ACC, None, o as i32);
-        a.store(f(offset_of!(Frame, code)), R9);
-        a.store(f(offset_of!(Frame, func)), AX);
-        a.store(ctx(offset_of!(Ctx, func)), AX);
-        a.store(f(offset_of!(Frame, argc)), DI);
-        a.store(f(offset_of!(Frame, this)), DX);
-        a.store(ctx(offset_of!(Ctx, this)), DX);
-        a.load(CX, cell(AX, shape::fixed_offset(1)));
-        a.store(f(offset_of!(Frame, env)), CX);
-        a.store(ctx(offset_of!(Ctx, env)), CX);
-        a.r(0, false, &[0x33], CX, CX);
-        a.store(f(offset_of!(Frame, pc)), CX);
-        a.store(f(offset_of!(Frame, genr)), CX);
-        a.m(0x66, false, &[0x89], CX, f(offset_of!(Frame, ctx_depth)));
-        a.m(0x66, false, &[0x89], CX, f(offset_of!(Frame, construct)));
-        a.m(0, false, &[0x88], CX, f(offset_of!(Frame, resume_mode)));
-        a.store(ctx(offset_of!(Ctx, ctx_depth)), CX);
-        a.load(CX, vmf(offset_of!(Vm, realm)));
-        a.m(0x66, false, &[0x89], CX, f(offset_of!(Frame, caller_realm)));
-        a.store64(f(offset_of!(Frame, ret)), R11);
-        a.imm(CX, 1);
-        a.store(info(offset_of!(Info, used)), CX);
-        a.imm(CX, Value::UNDEFINED.0);
-        a.store(f(offset_of!(Frame, new_target)), CX);
-        a.store(f(offset_of!(Frame, acc)), CX);
-        a.load64(AX, stack(len));
-        a.store(f(offset_of!(Frame, base)), AX);
-        // レジスタ: 引数を写し、残りを undefined に
-        a.load64(REGS, stack(ptr));
-        a.m(0, true, &[0x8d], REGS, M(REGS, Some((AX, 2)), 0));
-        a.store64(ctx(offset_of!(Ctx, regs)), REGS);
-        a.load(R9, info(offset_of!(Info, nregs)));
-        a.r(0, true, &[0x03], AX, R9);
-        a.store64(stack(len), AX);
-        let (copy, copied, fill, filled) = (a.label(), a.label(), a.label(), a.label());
-        a.r(0, false, &[0x33], AX, AX);
-        a.r(0, false, &[0x85], DI, DI);
-        a.jcc(E, copied);
-        a.bind(copy);
-        a.load(DX, M(SI, Some((AX, 2)), 0));
-        a.store(M(REGS, Some((AX, 2)), 0), DX);
-        a.alu_imm(0, AX, 1);
-        a.alu(7, AX, DI);
-        a.jcc(NE, copy);
-        a.bind(copied);
-        a.r(0x66, false, &[0x0f, 0x6e], 0, CX);
-        a.r(0x66, false, &[0x0f, 0x70], 0, 0);
-        a.b(&[0]);
-        a.bind(fill);
-        a.alu(7, AX, R9);
-        a.jcc(AE, filled);
-        a.m(0, false, &[0x0f, 0x11], 0, M(REGS, Some((AX, 2)), 0));
-        a.alu_imm(0, AX, 4);
-        a.jmp(fill);
-        a.bind(filled);
-        a.mov(ACC, CX);
-        a.m(0, false, &[0xff], 4, info(offset_of!(Info, entry)));
-        a.bind(slow);
-        // 途中で使った整数を、GC が見る acc に残さない
-        a.imm(ACC, Value::UNDEFINED.0);
-        // jmp r10
-        a.b(&[0x41, 0xff, 0xe2]);
-    }
-
-    /// esi の pc の命令を Rust で実行する。済めば呼んだ所に戻り、そうでなければインタプリタに戻る
-    fn op_stub(&mut self) {
-        let (ok, common) = (self.a.label(), self.common);
-        // スタックを 16 の倍数に合わせる
-        self.a.b(&[0x48, 0x83, 0xec, 8]);
-        self.a.store(ctx(offset_of!(Ctx, acc)), ACC);
-        self.a.call(h_op as *const () as usize);
-        self.a.b(&[0x48, 0x83, 0xc4, 8]);
-        self.a.load(ACC, ctx(offset_of!(Ctx, acc)));
-        // test al, al
-        self.a.b(&[0x84, 0xc0]);
-        self.a.jcc(NE, ok);
-        self.a.b(&[0x48, 0x83, 0xc4, 8]);
-        self.a.load(AX, ctx(offset_of!(Ctx, pc)));
-        self.a.jmp(common);
-        self.a.bind(ok);
-        self.a.b(&[0xc3]);
-    }
-
     /// 機械語どうしの戻り。値は acc
     fn return_stub(&mut self) {
         let (slow, ok, this) = (self.a.label(), self.a.label(), self.a.label());
@@ -1264,8 +920,8 @@ impl Jit {
         a.add64(AX, frames(ptr));
         let f = |o: usize| M(AX, None, o as i32 - (1 << FRAME_SHIFT));
         let g = |o: usize| M(AX, None, o as i32 - (2 << FRAME_SHIFT));
-        a.load64(R11, f(offset_of!(Frame, ret)));
-        a.r(0, true, &[0x85], R11, R11);
+        a.load64(SI, f(offset_of!(Frame, ret)));
+        a.r(0, true, &[0x85], SI, SI);
         a.jcc(E, slow);
         a.m(0, false, &[0x0f, 0xb7], CX, f(offset_of!(Frame, caller_realm)));
         a.cmp_m(CX, vmf(offset_of!(Vm, realm)));
@@ -1293,8 +949,8 @@ impl Jit {
         }
         a.m(0, false, &[0x0f, 0xb7], CX, g(offset_of!(Frame, ctx_depth)));
         a.store(ctx(offset_of!(Ctx, ctx_depth)), CX);
-        // jmp r11
-        a.b(&[0x41, 0xff, 0xe3]);
+        // jmp rsi
+        a.b(&[0xff, 0xe6]);
         a.bind(slow);
         self.a.mov(SI, ACC);
         self.a.call(h_return as *const () as usize);
@@ -1307,13 +963,6 @@ impl Jit {
         self.a.jmp(common);
         self.a.bind(go);
         self.jump_loaded();
-    }
-
-    fn jump_loaded(&mut self) {
-        self.a.load64(REGS, ctx(offset_of!(Ctx, regs)));
-        self.a.load64(ICS, ctx(offset_of!(Ctx, ics)));
-        self.a.load(ACC, ctx(offset_of!(Ctx, acc)));
-        self.a.b(&[0xff, 0xe0]);
     }
 
     /// 戻り値が 0 なら戻る。そうでなければ、そこへ飛ぶ
@@ -1345,14 +994,14 @@ impl Jit {
         self.a.load(DX, icm(offset_of!(Ic, off)));
         match e.kind {
             0 => {
-                self.a.r(0, true, &[0x03], DX, HEAP);
+                self.a.add_heap(DX);
                 self.a.load(CX, M(DX, Some((AX, 0)), -1));
                 self.a.alu_imm(7, CX, Value::HOLE.0 as i32);
                 self.a.jcc(E, exit);
             }
             1 => {
                 self.a.load(CX, cell(AX, 4));
-                self.a.r(0, true, &[0x03], CX, HEAP);
+                self.a.add_heap(CX);
                 self.a.load(CX, M(CX, Some((DX, 2)), 7));
                 self.a.alu_imm(7, CX, Value::HOLE.0 as i32);
                 self.a.jcc(E, exit);
@@ -1375,13 +1024,13 @@ impl Jit {
                 let (out, ok) = (self.a.label(), self.a.label());
                 self.a.r(0, false, &[0x85], DX, DX);
                 self.a.jcc(S, out);
-                self.a.r(0, true, &[0x03], DX, HEAP);
+                self.a.add_heap(DX);
                 self.a.load(CX, M(DX, Some((SI, 0)), -1));
                 self.a.jmp(ok);
                 self.a.bind(out);
                 self.a.alu_imm(4, DX, 0x7fff_ffff);
                 self.a.load(CX, cell(SI, 4));
-                self.a.r(0, true, &[0x03], CX, HEAP);
+                self.a.add_heap(CX);
                 self.a.load(CX, M(CX, Some((DX, 2)), 7));
                 self.a.bind(ok);
                 self.a.alu_imm(7, CX, Value::HOLE.0 as i32);
@@ -1443,22 +1092,21 @@ impl Jit {
         match e.kind {
             1 => {
                 self.a.load(CX, cell(AX, 4));
-                self.a.r(0, true, &[0x03], CX, HEAP);
+                self.a.add_heap(CX);
                 self.a.store(M(CX, Some((DX, 2)), 7), ACC);
                 self.a.jmp(done);
             }
             0 | 3 => {
                 if e.kind == 3 {
                     self.a.load(SI, icm(offset_of!(Ic, holder)));
-                    self.a.b(&[0x48, 0xb9]);
-                    self.a.b(&(guards as u64).to_le_bytes());
+                    self.a.addr(CX, guards.cast());
                     self.a.load(SI, M(CX, Some((SI, 2)), 0));
                     self.a.cmp_m(SI, icm(offset_of!(Ic, mid)));
                     self.a.jcc(NE, exit);
                     self.a.load(CX, icm(offset_of!(Ic, holder_shape)));
                     self.a.store(cell(AX, 0), CX);
                 }
-                self.a.r(0, true, &[0x03], DX, HEAP);
+                self.a.add_heap(DX);
                 self.a.store(M(DX, Some((AX, 0)), -1), ACC);
                 self.a.jmp(done);
             }
@@ -1468,7 +1116,7 @@ impl Jit {
         self.a.mov(SI, AX);
         self.a.imm(DX, ic);
         self.a.mov(CX, ACC);
-        self.a.konst(R8, key);
+        self.a.arg4(key);
         self.a.call(h_set_ic as *const () as usize);
         self.a.r(0, false, &[0x85], AX, AX);
         self.a.jcc(E, exit);
@@ -1487,7 +1135,7 @@ impl Jit {
         self.a.load(SI, cell(AX, 8));
         self.a.r(0, false, &[0x85], SI, SI);
         self.a.jcc(E, slow);
-        self.a.r(0, true, &[0x03], SI, HEAP);
+        self.a.add_heap(SI);
         self.a.test_m_imm(M(SI, None, -1), ELEM_DICT << 8);
         self.a.jcc(NE, slow);
         self.a.mov(CX, DX);
@@ -1567,7 +1215,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
         return None;
     }
     let shared = vm.jit.as_ref()?;
-    let mut j = Jit { a: Asm { buf: Vec::with_capacity(bc.len() * 24), labels: alloc::vec![u32::MAX; bc.len() + 1], fixes: Vec::new(), helpers: Vec::new() }, starts: vm.heap.starts_ptr(), exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
+    let mut j = Jit { a: Asm { buf: Vec::with_capacity(bc.len() * 24), labels: alloc::vec![u32::MAX; bc.len() + 1], fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, shared.space.base).with_ics(code) }, starts: vm.heap.starts_ptr().cast(), exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
     let mut entries = alloc::vec![0; bc.len() + 1];
     let mut steps = bc.to_vec();
     let mut outside = |at: u32| {
@@ -1639,14 +1287,14 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 let m = match kind {
                     4 => {
                         j.a.load(AX, vmf(offset_of!(Vm, global_lex_values)));
-                        j.a.r(0, true, &[0x03], AX, HEAP);
+                        j.a.add_heap(AX);
                         M(AX, Some((DX, 2)), 7)
                     }
                     5 => {
                         j.a.load(AX, cell(AX, 4));
                         j.a.cmp_m(AX, icm(offset_of!(Ic, holder)));
                         j.a.jcc(NE, exit);
-                        j.a.r(0, true, &[0x03], AX, HEAP);
+                        j.a.add_heap(AX);
                         j.a.r(0, true, &[0x03], AX, DX);
                         j.a.cmp_m_imm(M(AX, None, -1), code.consts[r32(at) as usize].0);
                         j.a.jcc(NE, exit);
@@ -1782,15 +1430,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                     j.a.jmp(done);
                     j.a.bind(float);
                 }
-                j.num(AX, 0, CX, exit);
-                j.num(ACC, 1, CX, exit);
-                let o = match op {
-                    Op::Add => 0x58,
-                    Op::Sub => 0x5c,
-                    Op::Mul => 0x59,
-                    _ => 0x5e,
-                };
-                j.a.r(0xf2, false, &[0x0f, o], 0, 1);
+                j.float_op(op, exit);
                 j.box_num(fresh);
                 j.a.bind(done);
             }
@@ -1840,9 +1480,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                         let ok = j.a.label();
                         j.a.r(0, false, &[0x85], CX, CX);
                         j.a.jcc(NS, ok);
-                        j.a.r(0, false, &[0x0f, 0x57], 0, 0);
-                        j.a.r(0xf2, true, &[0x0f, 0x2a], 0, CX);
-                        j.new_cell();
+                        j.box_u32();
                         j.a.jmp(done);
                         j.a.bind(ok);
                     }
@@ -1860,10 +1498,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.mov(ACC, CX);
                 j.a.jmp(done);
                 j.a.bind(float);
-                j.num(ACC, 0, CX, exit);
-                j.a.imm(CX, if op == Op::Inc { 1 } else { -1i32 as u32 });
-                j.a.r(0xf2, false, &[0x0f, 0x2a], 1, CX);
-                j.a.r(0xf2, false, &[0x0f, 0x58], 0, 1);
+                j.float_step(op, exit);
                 j.box_num(0);
                 j.a.bind(done);
             }
@@ -1878,12 +1513,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.mov(ACC, CX);
                 j.a.jmp(done);
                 j.a.bind(float);
-                j.num(ACC, 1, CX, exit);
-                j.a.imm(CX, 0x8000_0000);
-                j.a.r(0, true, &[0xc1], 4, CX);
-                j.a.b(&[32]);
-                j.a.r(0x66, true, &[0x0f, 0x6e], 0, CX);
-                j.a.r(0x66, false, &[0x0f, 0x57], 0, 1);
+                j.float_neg(exit);
                 j.box_num(0);
                 j.a.bind(done);
             }
@@ -1930,15 +1560,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 );
                 j.a.jmp(no);
                 j.a.bind(float);
-                j.num(AX, 0, CX, exit);
-                j.num(ACC, 1, CX, exit);
-                let (x, y, c) = match op {
-                    Op::Lt => (1, 0, A),
-                    Op::Le => (1, 0, AE),
-                    Op::Gt => (0, 1, A),
-                    _ => (0, 1, AE),
-                };
-                j.a.r(0x66, false, &[0x0f, 0x2e], x, y);
+                let c = j.float_cmp(op, exit);
                 j.a.jcc(c, yes);
                 j.a.jmp(no);
                 j.compared(yes, no, code, next);
@@ -2057,13 +1679,11 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                     j.a.m(0, true, &[0x8d], SI, reg(r16(at + 4)));
                     j.a.imm(DI, r16(at + 6));
                     j.a.imm(CX, next as u32);
-                    j.a.lea(R11, ret);
-                    j.a.lea(R10, slow);
+                    j.a.returns(ret, slow);
                     j.a.jmp(call);
                 }
                 j.a.bind(slow);
-                j.a.b(&[0x48, 0xbe]);
-                j.a.b(&(unsafe { bc.as_ptr().add(at) } as u64).to_le_bytes());
+                j.a.addr(SI, unsafe { bc.as_ptr().add(at) });
                 j.a.imm(DX, next as u32);
                 j.a.lea(CX, ret);
                 j.a.call(if op == Op::Call { h_call as *const () as usize } else { h_new as *const () as usize });
@@ -2099,7 +1719,7 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.jcc(E, exit);
                 j.a.test1(DX);
                 j.a.jcc(NE, exit);
-                j.a.r(0, true, &[0x03], CX, HEAP);
+                j.a.add_heap(CX);
                 j.a.test_m_imm(M(CX, None, -1), ELEM_DICT << 8);
                 j.a.jcc(NE, exit);
                 j.a.mov(SI, DX);
