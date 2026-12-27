@@ -6,5 +6,6 @@ edition = "2024"
 # 表示リストを画面のバッファに描く
 [dependencies]
 layout = { path = "../layout" }
+fetch = { path = "../fetch" }
 font = { path = "../font" }
 svg = { path = "../svg" }

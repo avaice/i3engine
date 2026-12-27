@@ -124,6 +124,10 @@ pub trait Measure {
         let (w, h) = self.image_size(src)?;
         Some(Intrinsic { width: Some(w), height: Some(h), ratio: (w > 0 && h > 0).then_some((w, h)) })
     }
+    /// image_intrinsic と同じ。まだ読めていなくても、分かるなら答えてよい（読めなければ何も描かない所で使う）
+    fn image_hint(&mut self, src: &str) -> Option<Intrinsic> {
+        self.image_intrinsic(src)
+    }
     /// 標準のフォントからではなく、指定したフォント自身（Web フォントなど）が字を持つか
     fn own_glyph(&mut self, _spec: FontSpec, _c: char) -> bool {
         true

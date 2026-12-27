@@ -331,7 +331,7 @@ impl<'a> Lay<'a> {
         let image = self.image_id(src);
         let unit = self.one(st);
         let lim = (LIM / unit) as u32;
-        let intr = self.m.image_intrinsic(src).map(|i| {
+        let intr = self.m.image_hint(src).map(|i| {
             let dim = |v: Option<u32>| v.map(|v| v.min(lim) as i32 * unit).filter(|&v| v > 0);
             (dim(i.width), dim(i.height), i.ratio.filter(|r| r.0 > 0 && r.1 > 0).map(|r| (r.0.min(1 << 24) as i32, r.1.min(1 << 24) as i32)))
         });
