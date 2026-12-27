@@ -85,7 +85,7 @@ const SELECTORS: &[&str] = &[
     ":first-child", ":last-child", ":only-child", ":nth-child(2n+1)", ":nth-child(2)", ":nth-last-child(2)",
     "li:first-child", "li:last-child", ".c1:first-child span", ".c1:nth-child(odd) .c2", "div:first-of-type",
     "p:last-of-type", ":not(.c1)", ".c2:not(.c3)", ":is(.c1, .c2) > .c3", ".c1 + .c2 .c3", ".c1 ~ .c2 span",
-    ".c1:hover", ".c1:hover .c2", ".c1:hover + .c2", ":focus-within", "a:hover span", ".c3:empty", "div:empty + p",
+    ".c1:hover", ".c1:hover .c2", ":is(.c3:hover, b) .c1", ":not(.c2:focus) > .c4", "div#i1:focus-within a", ".c1:hover + .c2", ":focus-within", "a:hover span", ".c3:empty", "div:empty + p",
     "[data-x] .c1", "[data-x=v] + li", ".c2:nth-child(2 of .c1)", "ul li:nth-child(3n) a", "section > :first-child",
     "body > div", "#i3 span", "#i4 + *", ".c1 *", ".c3 > * + *", ".c4:nth-last-child(1) .c1",
     // :has()
@@ -430,7 +430,7 @@ fn mutate(r: &mut Rng, d: &mut Document, log: &mut Vec<String>) {
 
 // shadow の中のスタイルシートのセレクタ
 const SHADOW_SELECTORS: &[&str] = &[
-    ":host", ":host(.c1)", ":host(:hover)", ":host(.c2) .c1", ":host > div", ":host-context(.c3) span", ":host(:not(.c4)) b",
+    ":host", ":host(.c1)", ":host(:hover)", ":host(.c3:focus) .c2", ":host(.c2) .c1", ":host > div", ":host-context(.c3) span", ":host(:not(.c4)) b",
     "::slotted(*)", "::slotted(.c1)", ".c2 ::slotted(span)", "slot::slotted(.c3)", ".c1 + slot::slotted(div)", ":host(.c1) ::slotted(p)",
     ":not(:host)", "* > *", "slot", "div slot", ":host::part(a)", ":is(:host, .c1)", "::slotted(:first-child)",
     ":host:has(.c1)", ":host(.c2):has(> .c3)", ":host:has(.c1 + .c2)",

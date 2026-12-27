@@ -172,8 +172,33 @@ pub fn glyphs(pixels: &mut [u32], width: usize, scratch: &mut Scratch, area: Bou
     }
 }
 
+// ぼかした結果が同じ値になる中央の列（行）は、1 つだけ計算して使い回す
+#[derive(Clone, Copy)]
+struct Fold {
+    at: i32,
+    cut: i32,
+}
+
+impl Fold {
+    // 形の辺 edges から角 corners（画素）を除いた所で、area の中のぼかしの窓（片側 reach まで）が収まる範囲を 1 つにする
+    fn new(edges: (i32, i32), corners: (i32, i32), area: (i32, i32), reach: i32) -> Fold {
+        let at = (edges.0 + corners.0).max(area.0) + reach;
+        let end = (edges.1 - corners.1).min(area.1) - reach;
+        Fold { at, cut: (end - at - 1).max(0) }
+    }
+
+    // 元の位置に対応する、省いた後の位置
+    fn map(self, v: i32) -> i32 {
+        if v > self.at { (v - self.cut).max(self.at) } else { v }
+    }
+}
+
 /// 影を描く。rect は影を作る箱の画面での範囲、clip は描いてよい範囲
 pub fn paint(pixels: &mut [u32], width: usize, scratch: &mut Scratch, clip: Bounds, rect: Bounds, sh: &BoxShadow) {
+    draw(pixels, width, scratch, clip, rect, sh, true);
+}
+
+fn draw(pixels: &mut [u32], width: usize, scratch: &mut Scratch, clip: Bounds, rect: Bounds, sh: &BoxShadow, fold: bool) {
     let color = sh.color;
     if color >> 24 == 0 || rect.is_empty() {
         return;
@@ -183,7 +208,7 @@ pub fn paint(pixels: &mut [u32], width: usize, scratch: &mut Scratch, clip: Boun
     let m = (sh.blur as i32 * 3 / 2 + RADIUS_UNIT - 1) / RADIUS_UNIT + 1;
     let spread = sh.spread;
     // 影の形
-    let (shape, visible) = if sh.inset {
+    let (mut shape, visible) = if sh.inset {
         // 内側の影: 穴（ずらして縮めた箱）の外が影。見える範囲は箱の中
         let hole = Bounds { x0: rect.x0 + px(sh.dx) + px(spread), y0: rect.y0 + px(sh.dy) + px(spread), x1: rect.x1 + px(sh.dx) - px(spread), y1: rect.y1 + px(sh.dy) - px(spread) };
         let radii = radii.map(|r| if r > 0 { (r - spread).max(0) } else { 0 });
@@ -203,6 +228,16 @@ pub fn paint(pixels: &mut [u32], width: usize, scratch: &mut Scratch, clip: Boun
         area = area.and(shape.b.grown(margin));
         area = area.around(visible);
     }
+    let (mut fx, mut fy) = (Fold { at: 0, cut: 0 }, Fold { at: 0, cut: 0 });
+    if fold {
+        let reach = wins.iter().map(|w| w.0).sum::<i32>().max(wins.iter().map(|w| w.1).sum());
+        let corner = |a: [i32; 2], b: [i32; 2], axis: usize| (a[axis].max(b[axis]) + RADIUS_UNIT - 1) / RADIUS_UNIT;
+        let ([tl, tr, br, bl], b) = (shape.r, shape.b);
+        fx = Fold::new((b.x0, b.x1), (corner(tl, bl, 0), corner(tr, br, 0)), (area.x0, area.x1), reach);
+        fy = Fold::new((b.y0, b.y1), (corner(tl, tr, 1), corner(bl, br, 1)), (area.y0, area.y1), reach);
+        (shape.b.x1, area.x1) = (b.x1 - fx.cut, area.x1 - fx.cut);
+        (shape.b.y1, area.y1) = (b.y1 - fy.cut, area.y1 - fy.cut);
+    }
     let (w, h) = ((area.x1 - area.x0) as usize, (area.y1 - area.y0) as usize);
     if (w as i64) * (h as i64) > MAX_AREA {
         return;
@@ -215,14 +250,14 @@ pub fn paint(pixels: &mut [u32], width: usize, scratch: &mut Scratch, clip: Boun
     // 箱の形。外側の影は箱の中に描かず、内側の影は箱の中だけに描く
     let boxr = Round::new(rect, radii);
     for y in visible.y0..visible.y1 {
-        let line = &mask[(y - area.y0) as usize * w..][..w];
+        let line = &mask[(fy.map(y) - area.y0) as usize * w..][..w];
         let row_at = y as usize * width;
         let Some(out) = pixels.get_mut(row_at + visible.x0 as usize..row_at + visible.x1 as usize) else { continue };
         let inside = round::row_span(&boxr, y);
         let draw = |out: &mut [u32], start: i32| {
             for (i, p) in out.iter_mut().enumerate() {
                 let x = start + i as i32;
-                let mut c = line[(x - area.x0) as usize] as i32;
+                let mut c = line[(fx.map(x) - area.x0) as usize] as i32;
                 if sh.inset {
                     c = 255 - c;
                 }
@@ -320,6 +355,34 @@ mod tests {
         let edge: Vec<u32> = (60..80).map(|x| soft[50 * 100 + x] & 0xFF).collect();
         assert!(edge.windows(2).all(|w| w[0] <= w[1]), "{edge:?}");
         assert!(edge[0] < 0x80 && edge[19] > 0xE0, "{edge:?}");
+    }
+
+    // 中央の列と行を省いても、全部を計算した結果と同じ
+    #[test]
+    fn folding_keeps_the_pixels() {
+        let size = 160;
+        let mut seed = 7u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) % n) as i32
+        };
+        for _ in 0..2000 {
+            let (x0, y0) = (next(60) - 20, next(60) - 20);
+            let rect = Bounds { x0, y0, x1: x0 + 1 + next(150), y1: y0 + 1 + next(150) };
+            let radii = [0; 8].map(|_| if next(2) == 0 { 0 } else { next(40 * 16) as u16 });
+            let sh = BoxShadow {
+                color: 0xC012_3456, dx: next(320) - 160, dy: next(320) - 160, blur: next(30 * 16) as u32, spread: next(200) - 100, inset: next(3) == 0, radii,
+                ..BoxShadow::default()
+            };
+            let (cx, cy) = (next(80), next(80));
+            let clip = Bounds { x0: cx, y0: cy, x1: cx + 1 + next(100), y1: cy + 1 + next(100) };
+            let paint = |fold| {
+                let mut px = vec![0x00FF_FFFFu32; size * size];
+                draw(&mut px, size, &mut Scratch::default(), clip.and(Bounds { x0: 0, y0: 0, x1: size as i32, y1: size as i32 }), rect, &sh, fold);
+                px
+            };
+            assert!(paint(true) == paint(false), "{rect:?} {clip:?} {sh:?}");
+        }
     }
 
     // 内側の影は箱の外に出ない
