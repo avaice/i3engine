@@ -1178,6 +1178,15 @@ impl Styles {
     }
 }
 
+// 行の高さ（normal は font-size の 1.2 倍とみなす）
+fn line_height(text: &TextStyle) -> i32 {
+    match text.line_height {
+        LineHeight::Normal => (text.font_size as i64 * 6 / 5) as i32,
+        LineHeight::Number(n) => value::clamp_i32((n as i64 * text.font_size as i64) >> 16),
+        LineHeight::Length(v) => v,
+    }
+}
+
 fn finish_box(mut b: BoxStyle, color: Color) -> BoxStyle {
     // 線を引かないなら色は使わないので、同じ値にそろえる（まとめやすくする）
     if b.text_decoration_line == 0 {
@@ -1226,6 +1235,8 @@ struct StyleResults {
 impl StyleResults {
     /// 差分更新のために覚えておく数の上限
     const KEPT: usize = 2048;
+    /// 覚えておくキーの長さの合計の上限
+    const KEPT_LEN: usize = 1 << 16;
 
     fn new() -> StyleResults {
         StyleResults { keys: ListInterner::new(), ids: Vec::new() }
@@ -1234,7 +1245,7 @@ impl StyleResults {
     /// 次の差分更新に引き継ぐ。多すぎれば捨てる
     fn keep(&mut self) -> StyleResults {
         let kept = core::mem::replace(self, StyleResults::new());
-        if kept.ids.len() > StyleResults::KEPT { StyleResults::new() } else { kept }
+        if kept.ids.len() > StyleResults::KEPT || kept.keys.items.len() > StyleResults::KEPT_LEN { StyleResults::new() } else { kept }
     }
 }
 
@@ -3213,12 +3224,8 @@ impl<'a> Computer<'a> {
                 self.apply_text(&mut w.text, &d, &parent_text, &initial_text, &units);
             }
         }
-        // lh は、この要素の line-height（normal は font-size の 1.2 倍とみなす）
-        units.lh = match w.text.line_height {
-            LineHeight::Normal => (w.text.font_size as i64 * 6 / 5) as i32,
-            LineHeight::Number(n) => value::clamp_i32((n as i64 * w.text.font_size as i64) >> 16),
-            LineHeight::Length(v) => v,
-        };
+        // lh は、この要素の line-height
+        units.lh = line_height(&w.text);
         if is_root {
             units.rlh = units.lh;
             self.units.rlh = units.lh;

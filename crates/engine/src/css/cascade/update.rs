@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::*;
 use crate::atoms_gen::atom as k;
 use crate::dom::{Changes, NONE as DNONE};
-use super::super::selector::{HasLog, NO_LIST, NthKind, Selectors};
+use super::super::selector::{HasLog, NO_LIST, NthKind, Selector, Selectors};
 
 // 要素の「文脈での役割」。セレクタの右端以外の複合セレクタが、どの要素のスタイルに影響するか
 const ANC: u8 = 1; // 子孫（左側の複合セレクタが祖先として使われる）
@@ -40,27 +40,30 @@ pub(super) struct Deps {
     first_last: bool,
     empty: bool,
     state_used: bool,
-    /// 状態の擬似クラスがある複合セレクタのうち、ほかの要素に響くもの
-    state_keys: Vec<StateKey>,
+    /// 状態の擬似クラスがある複合セレクタのうち、ほかの要素に響くもの（場所と響く範囲 → 頼る状態）
+    state_keys: BTreeMap<StateKey, u16>,
     /// 構造の擬似クラスが、どの役割の複合セレクタで使われているか
     struct_ctx: u8,
     /// アトム（クラス・ID・属性名）ごとの、文脈での使われ方
     ctx: Vec<u8>,
 }
 
-/// 状態の擬似クラスがある複合セレクタ。`keys`（名前・ID・クラス）に合わない要素の状態が変わっても、当てはまり方は変わらない
-#[derive(PartialEq)]
+/// 状態の擬似クラスがある複合セレクタ。名前・ID・クラスが合わない要素の状態が変わっても、当てはまり方は変わらない
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct StateKey {
-    /// 頼る状態（要素の印）
-    bits: u16,
+    /// `Selectors::comps` の範囲。空なら、どの要素にも合うとみなす
+    start: u32,
+    end: u32,
     cat: u8,
-    keys: Vec<Comp>,
 }
 
+/// `state_keys` の数の上限。超えた分は、範囲を空にしてまとめる
+const STATE_KEYS: usize = 1024;
+
 impl StateKey {
-    fn matches(&self, info: &ElemInfo, classes: &[u32]) -> bool {
+    fn matches(&self, sels: &Selectors, info: &ElemInfo, classes: &[u32]) -> bool {
         let classes = &classes[info.class_start as usize..(info.class_start + info.class_count as u32) as usize];
-        self.keys.iter().all(|k| match *k {
+        sels.comps[self.start as usize..self.end as usize].iter().all(|k| match *k {
             Comp::Tag { lower, exact } => info.tag == if info.flags & E_HTML != 0 { lower.as_u32() } else { exact.as_u32() },
             Comp::Id(a) => info.id == a.as_u32(),
             Comp::Class(a) => classes.contains(&a.as_u32()),
@@ -89,17 +92,17 @@ impl Deps {
             first_last: false,
             empty: false,
             state_used: false,
-            state_keys: Vec::new(),
+            state_keys: BTreeMap::new(),
             struct_ctx: 0,
             ctx: alloc::vec![0; n_atoms],
         };
         for e in entries {
             let s = &sels.sels[e as usize];
-            d.scan_sel(sels, sels.comps(s), 0, 0);
+            d.scan_sel(sels, s, 0, 0);
         }
         // @scope の根と外は、その子孫すべてに響く
         for s in ranges.flat_map(|l| sels.list(l)) {
-            d.scan_sel(sels, sels.comps(s), ANC, 0);
+            d.scan_sel(sels, s, ANC, 0);
         }
         d
     }
@@ -114,15 +117,21 @@ impl Deps {
         }
     }
 
-    fn scan_sel(&mut self, sels: &Selectors, comps: &[Comp], init: u8, depth: u32) {
+    fn scan_sel(&mut self, sels: &Selectors, sel: &Selector, init: u8, depth: u32) {
         if depth > 16 {
             self.has = true; // 深すぎるものは安全側に倒す
             return;
         }
         let sib_of = |cat: u8| SIB | if cat & (ANC | SIBF) != 0 { SIBF } else { 0 };
         let (mut cat, mut nexts) = (init, 0u8);
-        for (i, c) in comps.iter().enumerate() {
-            match *c {
+        // 今の複合セレクタの始まりと、頼る状態
+        let (mut start, mut bits) = (sel.start, 0);
+        for (i, &c) in (sel.start..).zip(sels.comps(sel)) {
+            if let Comp::Comb(_) = c {
+                self.state_key(StateKey { start, end: i, cat }, core::mem::take(&mut bits));
+                start = i + 1;
+            }
+            match c {
                 Comp::Comb(Comb::Descendant | Comb::Child | Comb::Slot | Comb::Part) => cat = ANC,
                 Comp::Comb(Comb::Next) => {
                     nexts = nexts.saturating_add(1);
@@ -140,11 +149,7 @@ impl Deps {
                     self.mark(exact, cat);
                 }
                 Comp::Pc(pc) => {
-                    let bits = state_bits(pc);
-                    if bits != 0 {
-                        self.state_used = true;
-                        self.state_key(bits, cat, comps, i);
-                    }
+                    bits |= state_bits(pc);
                     self.pc(pc, cat)
                 }
                 Comp::Nth { kind, of, .. } => {
@@ -156,18 +161,18 @@ impl Deps {
                     if of != NO_LIST {
                         self.nth_of = true;
                         for s in sels.list(of) {
-                            self.scan_sel(sels, sels.comps(s), cat | sib_of(cat), depth + 1);
+                            self.scan_sel(sels, s, cat | sib_of(cat), depth + 1);
                         }
                     }
                 }
                 Comp::Is(l) | Comp::Not(l) | Comp::Host(l) => {
                     for s in sels.list(l) {
-                        self.scan_sel(sels, sels.comps(s), cat, depth + 1);
+                        self.scan_sel(sels, s, cat, depth + 1);
                     }
                 }
                 Comp::HostContext(l) => {
                     for s in sels.list(l) {
-                        self.scan_sel(sels, sels.comps(s), ANC, depth + 1);
+                        self.scan_sel(sels, s, ANC, depth + 1);
                     }
                 }
                 Comp::Has(l) => {
@@ -185,6 +190,7 @@ impl Deps {
                 _ => {}
             }
         }
+        self.state_key(StateKey { start, end: sel.start + sel.len, cat }, bits);
         self.next_k = self.next_k.max(nexts);
         // 兄弟の位置は、右端の要素の左側にあるものすべてに響く
         if self.later {
@@ -239,24 +245,21 @@ impl Deps {
         }
     }
 
-    // comps の i 番目が状態の擬似クラス。それがある複合セレクタを覚える
-    fn state_key(&mut self, bits: u16, cat: u8, comps: &[Comp], i: usize) {
-        if cat == 0 {
+    // 複合セレクタが頼る状態を覚える
+    fn state_key(&mut self, mut key: StateKey, bits: u16) {
+        self.state_used |= bits != 0;
+        if bits == 0 || key.cat == 0 {
             return;
         }
-        let comb = |c: &Comp| matches!(c, Comp::Comb(_));
-        let start = comps[..i].iter().rposition(comb).map_or(0, |p| p + 1);
-        let end = comps[i..].iter().position(comb).map_or(comps.len(), |p| i + p);
-        let keys = comps[start..end].iter().filter(|c| matches!(c, Comp::Tag { .. } | Comp::Id(_) | Comp::Class(_))).copied().collect();
-        let key = StateKey { bits, cat, keys };
-        if self.state_keys.last() != Some(&key) {
-            self.state_keys.push(key);
+        if self.state_keys.len() >= STATE_KEYS && !self.state_keys.contains_key(&key) {
+            (key.start, key.end) = (0, 0);
         }
+        *self.state_keys.entry(key).or_default() |= bits;
     }
 
     // info の要素の状態 bits が変わったとき、響きうる範囲
-    fn state_ctx(&self, bits: u16, info: &ElemInfo, classes: &[u32]) -> u8 {
-        self.state_keys.iter().filter(|k| k.bits & bits != 0 && k.matches(info, classes)).fold(0, |cat, k| cat | k.cat)
+    fn state_ctx(&self, sels: &Selectors, bits: u16, info: &ElemInfo, classes: &[u32]) -> u8 {
+        self.state_keys.iter().filter(|&(k, on)| on & bits != 0 && k.matches(sels, info, classes)).fold(0, |cat, (k, _)| cat | k.cat)
     }
 
     fn pc(&mut self, pc: Pc, cat: u8) {
@@ -756,13 +759,14 @@ impl<'a> Computer<'a> {
     }
 
     // 祖先のブルームフィルタの印を足す・外す
-    // 全体のフォントの大きさ（rem の基準）
+    // 文書の根の要素の、フォントの大きさと行の高さ（rem と rlh の基準）
     fn root_units(&mut self) {
         if self.root != DNONE {
             let rs = self.styles.node_style[self.root as usize];
             if rs != NONE {
                 let ids = self.styles.ids.items[rs as usize];
-                self.units.rem = self.styles.text.items[ids.text as usize].font_size;
+                let text = &self.styles.text.items[ids.text as usize];
+                (self.units.rem, self.units.rlh) = (text.font_size, line_height(text));
             }
         }
     }
@@ -1321,7 +1325,7 @@ impl<'a> Cascade<'a> {
         if deps.state_used {
             for &(n, bits) in &state_changed {
                 if ok(c, NodeId(n)) {
-                    let cat = deps.state_ctx(bits, &c.info[n as usize], &c.classes);
+                    let cat = deps.state_ctx(&self.sheets.selectors, bits, &c.info[n as usize], &c.classes);
                     state_like(&mut plan, doc, deps, n, cat & ANC != 0, cat & SIB != 0, cat & SIBF != 0, false);
                 }
             }

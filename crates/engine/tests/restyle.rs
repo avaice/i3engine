@@ -101,6 +101,7 @@ const DECLS: &[&str] = &[
     "width: 50%", "display: none", "display: block", "display: inline", "display: flex", "font-size: 20px",
     "font-size: 2em", "font-size: 120%", "background-color: #abcdef", "padding-top: 3px", "text-align: center",
     "color: green !important", "position: absolute", "float: left", "margin-top: 1em", "width: 3rem",
+    "width: 2rlh", "height: 1lh", "line-height: 2", "line-height: 30px",
 ];
 
 fn random_css(r: &mut Rng) -> String {
@@ -683,4 +684,40 @@ fn stylesheet_insert_and_remove() {
     assert!(sheets.removed_rules() > 0);
     let fresh = c.compute(&d, &states);
     check(&d, &styles, &fresh, "sheets");
+}
+
+#[test]
+fn root_units_survive_partial_updates() {
+    let mut d = engine::parse(b"<!doctype html><html><body><input id=a><input id=b></body></html>");
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("html { font-size: 20px; line-height: 2 } input:focus { padding-top: 1rlh; margin-top: 1rem }", Origin::Author, None);
+    let cascade = sheets.cascade(&Env::default());
+    let mut states = States::default();
+    let mut styles = cascade.compute_live(&d, &states);
+    for id in ["a", "b", "a"] {
+        states.focus = Some(by_id(&d, id));
+        let ch = d.take_changes();
+        let up = cascade.update(&mut styles, &d, &states, &ch);
+        assert!(!up.full, "{up:?}");
+        check(&d, &styles, &cascade.compute(&d, &states), id);
+    }
+}
+
+#[test]
+fn many_state_selectors() {
+    // 覚えておく数の上限を超えても、当てはまり方の変化を見落とさない
+    let mut css: String = (0..3000).map(|i| format!(".k{i}:hover:focus b {{ color: red }}\n")).collect();
+    css.push_str("#l2:hover b { color: blue } #l3:focus + li { color: green }");
+    let mut d = engine::parse(list_page(6).as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(&css, Origin::Author, None);
+    let cascade = sheets.cascade(&Env::default());
+    let mut states = States::default();
+    let mut styles = cascade.compute_live(&d, &states);
+    for id in ["l2", "l3", "l1", "l3"] {
+        (states.hover, states.focus) = (Some(by_id(&d, id)), Some(by_id(&d, id)));
+        let ch = d.take_changes();
+        cascade.update(&mut styles, &d, &states, &ch);
+        check(&d, &styles, &cascade.compute(&d, &states), id);
+    }
 }
