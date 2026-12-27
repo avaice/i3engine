@@ -31,15 +31,21 @@ struct Out {
 }
 
 fn escape(out: &mut String, s: &str) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            c => out.push(c),
-        }
+    // 書き換える字はまれなので、間をまとめて写す
+    let mut from = 0;
+    for (at, c) in s.bytes().enumerate() {
+        let to = match c {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&s[from..at]);
+        out.push_str(to);
+        from = at + 1;
     }
+    out.push_str(&s[from..]);
 }
 
 fn color_text(out: &mut String, c: Color) {
@@ -125,14 +131,15 @@ impl<'a> Lay<'a> {
         // CSS と属性で決まった値。親（なければ初期値）と違うものと、属性のあるものを style 属性の末尾に足す
         let mut css = String::new();
         let mut baked: Vec<&str> = Vec::new();
+        // 名前空間のない属性の (名前, 値)
+        let plain: Vec<(&str, &str)> = doc.attrs(n).iter().filter(|a| a.ns == AttrNamespace::None).map(|a| (atoms.name(a.name), doc.attr_value(a))).collect();
         if let Some(st) = st {
             let t = st.text;
             let first = engine::css::TextStyle::initial();
             let p = parent.map_or(&first, |p| p.text);
             let mut put = |name: &'static str, differs: bool, v: &dyn Fn(&mut String)| {
-                let attr = doc.attrs(n).iter().find(|a| a.ns == AttrNamespace::None && atoms.name(a.name) == name);
                 // 線の幅の割合は、図形の大きさで決まる
-                if !differs && attr.is_none_or(|a| doc.attr_value(a).contains('%')) {
+                if !differs && plain.iter().find(|a| a.0 == name).is_none_or(|a| a.1.contains('%')) {
                     return;
                 }
                 baked.push(name);
@@ -208,18 +215,22 @@ impl<'a> Lay<'a> {
                     }
                 }
             }
-            let (x, y) = (b.transform_origin[0], b.transform_origin[1]);
-            if let (Some(x), Some(y)) = (len_css(x), len_css(y)) {
-                let _ = write!(css, ";transform-origin:{x} {y}");
+            // 変形の基準は、変形があるときだけ要る
+            let moved = [b.transform, b.translate, b.rotate, b.scale] != [0; 4];
+            if moved || plain.iter().any(|a| matches!(a.0, "transform" | "gradientTransform" | "patternTransform")) {
+                let (x, y) = (b.transform_origin[0], b.transform_origin[1]);
+                if let (Some(x), Some(y)) = (len_css(x), len_css(y)) {
+                    let _ = write!(css, ";transform-origin:{x} {y}");
+                }
+                let name = match b.transform_box {
+                    engine::css::TransformBox::ViewBox => "view-box",
+                    engine::css::TransformBox::ContentBox => "content-box",
+                    engine::css::TransformBox::BorderBox => "border-box",
+                    engine::css::TransformBox::FillBox => "fill-box",
+                    engine::css::TransformBox::StrokeBox => "stroke-box",
+                };
+                let _ = write!(css, ";transform-box:{name}");
             }
-            let name = match b.transform_box {
-                engine::css::TransformBox::ViewBox => "view-box",
-                engine::css::TransformBox::ContentBox => "content-box",
-                engine::css::TransformBox::BorderBox => "border-box",
-                engine::css::TransformBox::FillBox => "fill-box",
-                engine::css::TransformBox::StrokeBox => "stroke-box",
-            };
-            let _ = write!(css, ";transform-box:{name}");
         }
         let mut styled = false;
         for a in doc.attrs(n) {
