@@ -210,23 +210,20 @@ impl Scaler {
     }
 }
 
-// 色に濃さを掛ける。全部が不透明だったら true
+// 色に濃さを掛ける。全部が不透明だったら true。どの画素も同じ計算をして、まとめて（SIMD で）進められるようにする
 fn premultiply(pixels: &mut [u32]) -> bool {
-    let mut opaque = true;
+    let mut all = u32::MAX;
     for pixel in pixels {
         let alpha = *pixel >> 24;
-        if alpha == 255 {
-            continue;
-        }
-        opaque = false;
-        // (色 × 濃さ) ÷ 255 を四捨五入したもの
+        all &= *pixel;
+        // (色 × 濃さ) ÷ 255 を四捨五入したもの。濃さが 255 なら色のまま
         let scale = |colors: u32, half: u32, mask: u32| {
             let product = (colors & mask) * alpha + half;
             (product + (product >> 8 & mask)) >> 8 & mask
         };
-        *pixel = alpha << 24 | scale(*pixel, 0x80_0080, 0xFF_00FF) | scale(*pixel, 0x00_8000, 0x00_FF00);
+        *pixel = alpha << 24 | scale(*pixel, 0x80_0080, 0xFF_00FF) | scale(*pixel >> 8, 0x00_0080, 0x00_00FF) << 8;
     }
-    opaque
+    all >> 24 == 255
 }
 
 // 1行を、source の濃さを型にして color（0xAARRGGBB）で塗る

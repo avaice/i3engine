@@ -243,7 +243,16 @@ fn color(vm: &mut Vm, text: &str, context: Option<Value>) -> R<Option<[u8; 4]>> 
             [r, g, b, a]
         })
     };
+    // 図形ごとに同じ色を書くページが多い
+    let slot = text.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as usize % 8;
+    let known = &page(vm).canvas.colors[slot];
+    if known.0 == text && !text.is_empty() {
+        return Ok(Some(known.1));
+    }
     if let Some(color) = parse(text) {
+        if text.len() <= 64 {
+            page(vm).canvas.colors[slot] = (text.into(), color);
+        }
         return Ok(Some(color));
     }
     if !text.trim().eq_ignore_ascii_case("currentcolor") {

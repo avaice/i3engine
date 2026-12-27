@@ -149,6 +149,10 @@ impl Acc {
         if q.1 <= 0.0 || p.1 >= self.h {
             return;
         }
+        // 範囲の中に収まる線分は、切らずに足せる
+        if p.1 >= 0.0 && q.1 <= self.h && p.0.min(q.0) >= 0.0 && p.0.max(q.0) <= self.w {
+            return self.seg(p.0, p.1, q.0, q.1, dir);
+        }
         let dxdy = (q.0 - p.0) / (q.1 - p.1);
         if p.1 < 0.0 {
             p.0 -= p.1 * dxdy;
@@ -193,6 +197,18 @@ impl Acc {
 
     // 0 <= x <= w、0 <= y <= h、y0 < y1 の線分を足し込む
     fn seg(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, dir: f32) {
+        // 1 つの画素に収まる
+        let (xi, yi) = (down(x0), down(y0));
+        if yi < self.rows.len() && down(x1) == xi && y1 <= (yi + 1) as f64 {
+            let d = (y1 - y0) as f32 * dir;
+            let part = (0.5 * (x0 + x1) - xi as f64) as f32;
+            let row = &mut self.rows[yi];
+            *row = (row.0.min(xi), row.1.max(xi + 1));
+            let cells = &mut self.a[yi * self.stride + xi..][..2];
+            cells[0] += d - d * part;
+            cells[1] += d * part;
+            return;
+        }
         let dxdy = (x1 - x0) / (y1 - y0);
         let mut x = x0;
         let ystart = down(y0);
@@ -530,12 +546,25 @@ pub fn stroke(subs: &[Sub], st: &Stroke, tol: f64) -> Vec<Sub> {
             if kind(i) != 1 && kind(i + 1) == 1 && i + 1 < segs && d.0 * dirs[i + 1].0 + d.1 * dirs[i + 1].1 > 0.0 { rot(d, d, dirs[i + 1], -1.0) } else { d }
         };
         let normal = |d: (f64, f64)| (-d.1 * hw, d.0 * hw);
+        // 継ぎ目なくつながる四角形は、1 つの帯にまとめる（間の辺は、足しても打ち消し合う）
+        let (mut left, mut right, mut positive) = (Vec::new(), Vec::new(), false);
         for i in 0..segs {
             let (p, q) = (pts[i], pts[(i + 1) % n]);
             let a = smooth(i).unwrap_or_else(|| normal(start_tan(i)));
             let b = smooth((i + 1) % n).unwrap_or_else(|| normal(end_tan(i)));
-            out.push(poly(&[(p.0 + a.0, p.1 + a.1), (q.0 + b.0, q.1 + b.1), (q.0 - b.0, q.1 - b.1), (p.0 - a.0, p.1 - a.1)]));
+            let quad = [(p.0 + a.0, p.1 + a.1), (q.0 + b.0, q.1 + b.1), (q.0 - b.0, q.1 - b.1), (p.0 - a.0, p.1 - a.1)];
+            // 太い線の急な曲がりでは、四角形が裏返る
+            let sign = area(&quad) >= 0.0;
+            if i == 0 || smooth(i).is_none() || sign != positive {
+                strip(&mut out, &mut left, &mut right);
+                left.push(quad[0]);
+                right.push(quad[3]);
+                positive = sign;
+            }
+            left.push(quad[1]);
+            right.push(quad[2]);
         }
+        strip(&mut out, &mut left, &mut right);
         let joins = if closed { 0..n } else { 1..n - 1 };
         for i in joins {
             if smooth(i).is_some() {
@@ -592,16 +621,30 @@ fn join(out: &mut Vec<Sub>, v: (f64, f64), d0: (f64, f64), d1: (f64, f64), st: &
     }
 }
 
+// 帯の左右の端から、1 つの部分経路を作る
+fn strip(out: &mut Vec<Sub>, left: &mut Vec<(f64, f64)>, right: &mut Vec<(f64, f64)>) {
+    if !left.is_empty() {
+        let mut pts = core::mem::take(left);
+        pts.extend(right.drain(..).rev());
+        out.push(Sub { pts, kind: Vec::new(), closed: true });
+    }
+}
+
+// 符号つきの面積の 2 倍
+fn area(pts: &[(f64, f64)]) -> f64 {
+    let Some(mut p) = pts.last().copied() else { return 0.0 };
+    let mut sum = 0.0;
+    for &q in pts {
+        sum += p.0 * q.1 - q.0 * p.1;
+        p = q;
+    }
+    sum
+}
+
 /// 向きを正にそろえる
 pub fn orient(subs: &mut [Sub]) {
     for s in subs {
-        let n = s.pts.len();
-        let mut area = 0.0;
-        for i in 0..n {
-            let (p, q) = (s.pts[i], s.pts[(i + 1) % n]);
-            area += p.0 * q.1 - q.0 * p.1;
-        }
-        if area < 0.0 {
+        if area(&s.pts) < 0.0 {
             s.pts.reverse();
         }
     }

@@ -365,11 +365,8 @@ fn assign(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
             if vm.is_private_symbol(k) {
                 continue;
             }
-            if let Some(d) = vm.get_own_property(from, k)? {
-                if d.enumerable == Some(true) {
-                    let v = vm.get(from, k, from)?;
-                    set_strict(vm, to, k, v)?;
-                }
+            if let Some(v) = vm.enumerable_value(from, k)? {
+                set_strict(vm, to, k, v)?;
             }
         }
     }

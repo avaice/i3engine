@@ -3886,11 +3886,8 @@ impl Vm {
             if self.is_private_symbol(k) {
                 continue;
             }
-            if let Some(d) = self.get_own_property(from, k)? {
-                if d.enumerable == Some(true) {
-                    let v = self.get(from, k, from)?;
-                    self.create_data_property_or_throw(target, k, v)?;
-                }
+            if let Some(v) = self.enumerable_value(from, k)? {
+                self.create_data_property_or_throw(target, k, v)?;
             }
         }
         self.roots.truncate(n);
