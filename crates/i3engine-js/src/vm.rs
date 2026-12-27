@@ -62,6 +62,8 @@ pub(crate) const GUARDS: usize = 256;
 pub(crate) const CHAIN: usize = 6;
 /// chains の数の上限
 pub(crate) const CHAINS: usize = 1 << 14;
+/// next_cache の数（2 の累乗）
+pub(crate) const NEXT_CACHE: usize = 256;
 /// prop_cache の数（2 の累乗）
 pub(crate) const PROP_CACHE: usize = 512;
 /// lookup_cache の数（2 の累乗）
@@ -244,6 +246,8 @@ pub struct Vm {
     pub(crate) pulse: i32,
     /// root_shape の速い表 (proto, kind << 8 | inline, 形)
     shape_cache: [(u32, u32, u32); SHAPE_CACHE],
+    /// (形, キー) → 属性が DEFAULT のプロパティを足した形。GC で空にする
+    pub(crate) next_cache: Vec<(u32, u32, Value)>,
     /// 形とキーから引く、プロパティの読み取りの表 (キー, IC)。GC で空にする
     pub(crate) prop_cache: Vec<(u32, crate::bytecode::Ic)>,
     /// 書き込みの、形とキーで引く表。GC で空にする
@@ -376,6 +380,7 @@ impl Vm {
             depth: 0,
             pulse: jsparse::pulse::WORK,
             shape_cache: [(0, 0, 0); SHAPE_CACHE],
+            next_cache: alloc::vec![(0, 0, Value(0)); NEXT_CACHE],
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
             set_cache: alloc::vec![Default::default(); PROP_CACHE],
             guards: alloc::vec![0; GUARDS + 1],
@@ -869,6 +874,7 @@ impl Vm {
             }
         }
         self.shape_cache = [(0, 0, 0); SHAPE_CACHE];
+        self.next_cache.fill((0, 0, Value(0)));
         self.prop_cache.fill(Default::default());
         self.set_cache.fill(Default::default());
         self.chains.clear();
