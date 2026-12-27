@@ -2104,8 +2104,8 @@ fn ta_to_reversed(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let dv = view(vm, a);
     let size = SIZES[v.t as usize];
     for i in 0..v.len {
-        let b = rb::<8>(v.data + ((v.len - 1 - i) * size));
-        put_bytes(vm, dv, i, &b);
+        let src = v.data + (v.len - 1 - i) * size;
+        mem_mut(dv.data + i * size, size).copy_from_slice(mem(src, size));
     }
     Ok(a)
 }
@@ -2124,7 +2124,10 @@ fn ta_with(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
     let dv = view(vm, a);
     if v2.len >= v.len {
         copy_elems(vm, dv, v2, v.len);
-        write_num(vm, dv, k as usize, &n);
+        // 引数の変換でバッファが伸びると、k が結果の長さを超えることがある
+        if (k as usize) < v.len {
+            write_num(vm, dv, k as usize, &n);
+        }
         return Ok(a);
     }
     // 縮んだ分は undefined を書く（BigInt なら TypeError）
