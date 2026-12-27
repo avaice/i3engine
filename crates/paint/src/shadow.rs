@@ -91,21 +91,27 @@ pub fn blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, l: i32, r: i32, su
             *s += *v as u32;
         }
     }
+    // 窓に入る行と出る行が同じなら和は変わらず、結果も前の行と同じ
+    let mut same = false;
     for y in 0..h {
-        for (t, s) in dst[y * w..(y + 1) * w].iter_mut().zip(sums.iter()) {
-            *t = ((*s * inv + 0x8000) >> 16).min(255) as u8;
-        }
-        let add = y + r as usize + 1;
-        if add < h {
-            for (s, v) in sums.iter_mut().zip(&src[add * w..(add + 1) * w]) {
-                *s += *v as u32;
+        if same {
+            dst.copy_within((y - 1) * w..y * w, y * w);
+        } else {
+            for (t, s) in dst[y * w..(y + 1) * w].iter_mut().zip(sums.iter()) {
+                *t = ((*s * inv + 0x8000) >> 16).min(255) as u8;
             }
         }
-        if y as i32 - l >= 0 {
-            let old = y - l as usize;
-            for (s, v) in sums.iter_mut().zip(&src[old * w..(old + 1) * w]) {
-                *s -= *v as u32;
-            }
+        let add = Some(y + r as usize + 1).filter(|&i| i < h).map(|i| &src[i * w..(i + 1) * w]);
+        let old = y.checked_sub(l as usize).map(|i| &src[i * w..(i + 1) * w]);
+        same = add == old;
+        if same {
+            continue;
+        }
+        for (s, v) in sums.iter_mut().zip(add.unwrap_or_default()) {
+            *s += *v as u32;
+        }
+        for (s, v) in sums.iter_mut().zip(old.unwrap_or_default()) {
+            *s -= *v as u32;
         }
     }
 }
@@ -257,6 +263,25 @@ mod tests {
         let x = [0, 0, 85, 85, 85, 0, 0];
         let y = [0, 85, 85, 85, 0, 0, 0];
         assert_eq!(dst, [x, x, y, y, x].concat());
+    }
+
+    // 同じ行が続く所を省いても、行ごとに足し直した結果と同じ
+    #[test]
+    fn vertical_blur_repeated_rows() {
+        let (w, h) = (3, 24);
+        let src: Vec<u8> = (0..h).flat_map(|y| if (6..18).contains(&y) { [255, 128, 7] } else if y == 21 { [9, 0, 200] } else { [0; 3] }).collect();
+        for (l, r) in [(1, 1), (2, 1), (4, 4), (20, 20)] {
+            let mut dst = vec![0; src.len()];
+            blur_v(&src, &mut dst, w, h, l, r, &mut Vec::new());
+            let d = (l + r + 1) as u32;
+            for y in 0..h as i32 {
+                for x in 0..w {
+                    let sum: u32 = ((y - l).max(0)..(y + r + 1).min(h as i32)).map(|i| src[i as usize * w + x] as u32).sum();
+                    let want = ((sum * ((65536 + d / 2) / d) + 0x8000) >> 16).min(255) as u8;
+                    assert_eq!(dst[y as usize * w + x], want, "{l} {r} {x} {y}");
+                }
+            }
+        }
     }
 
     const BLACK: u32 = 0xFF00_0000;
