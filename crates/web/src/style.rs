@@ -1674,7 +1674,7 @@ fn parts_of(buf: &Buf, d: &Decl, sh: &Sh, quirks: bool) -> Option<Vec<String>> {
 fn write_prop(vm: &mut Vm, el: NodeId, target: &str, value: &str, imp: bool) {
     let q = quirks(vm);
     let mut nv = String::new();
-    if !decl_value(target, value, q, &mut nv) || accepted(target, &nv) == 0 {
+    if !decl_value(target, value, q, &mut nv) || !page(vm).accepts.settable(target, &nv) {
         return;
     }
     let tsh = shorthand(target);
@@ -2214,6 +2214,33 @@ fn accepted(name: &str, value: &str) -> i32 {
     }
 }
 
+/// 書き込めるかを調べた宣言（"名前:値" → 書き込めるか）。同じ値は何度も書き込まれる
+#[derive(Default)]
+pub(crate) struct Accepts(alloc::collections::BTreeMap<String, bool>);
+
+impl Accepts {
+    /// 覚える宣言の長さと数の上限
+    const LONGEST: usize = 64;
+    const MOST: usize = 256;
+
+    // 名前は ":" を含まないので、つなげても取り違えない
+    fn settable(&mut self, name: &str, value: &str) -> bool {
+        if name.len() + value.len() >= Self::LONGEST || name.contains(':') {
+            return accepted(name, value) != 0;
+        }
+        let key = alloc::format!("{name}:{value}");
+        if let Some(&known) = self.0.get(&key) {
+            return known;
+        }
+        let known = accepted(name, value) != 0;
+        if self.0.len() >= Self::MOST {
+            self.0.clear();
+        }
+        self.0.insert(key, known);
+        known
+    }
+}
+
 fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
     let p = vm.to_rust_string(arg(args, 0))?;
     let v = vm.to_rust_string(arg(args, 1))?;
@@ -2247,6 +2274,20 @@ pub(crate) fn init(vm: &mut Vm) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remembered_declarations_answer_the_same() {
+        let mut accepts = super::Accepts::default();
+        for round in 0..2 {
+            for (name, value, settable) in [("display", "none", true), ("display", "nope", false), ("width", "none", false), ("--x", "a:b", true), ("no-such", "1", true)] {
+                assert_eq!(accepts.settable(name, value), settable, "{round} {name}: {value}");
+            }
+            for i in 0..300 {
+                assert!(accepts.settable("width", &alloc::format!("{i}px")));
+            }
+            assert!(accepts.0.len() <= super::Accepts::MOST);
+        }
+    }
+
     #[test]
     fn tables_sorted() {
         use crate::cssprops::{ALIASES, PROPS};

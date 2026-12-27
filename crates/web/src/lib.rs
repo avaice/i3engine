@@ -355,6 +355,7 @@ pub struct Page {
     pub(crate) nonces: alloc::collections::BTreeMap<usize, alloc::string::String>,
     /// (ノードの番号, 種類) → そのノードの childNodes・classList など（弱い参照）
     pub(crate) node_cache: alloc::collections::BTreeMap<(u32, u8), Value>,
+    pub(crate) accepts: style::Accepts,
     /// 文書から外れている木の根の候補（解放の候補）
     pub(crate) orphans: Vec<NodeId>,
     /// 最上位に戻るまで解放しないノード
@@ -431,6 +432,7 @@ impl Page {
             aria_last: Default::default(),
             aria_refs: Default::default(),
             node_cache: Default::default(),
+            accepts: Default::default(),
             orphans: Vec::new(),
             fresh: Vec::new(),
             orphan_limit: 0,
