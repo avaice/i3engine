@@ -1,0 +1,15 @@
+data A1 undefined / data A2 undefined / data A3 undefined
+C A1 undefined / C A2 undefined / C A3 undefined
+data A1 found / data A2 found / data A3 found
+data B undefined / data B undefined / data B undefined
+changed A1 undefined / changed A2 undefined / changed A3 undefined
+other undefined undefined / other undefined undefined / other undefined undefined
+changed A1 proxy / changed A2 proxy / changed A3 proxy
+{"a":1,"b":2,"c":3}
+{"a":1,"log":"set 2","c":3}
+{"a":1,"b":2} fixed
+{"a":1,"b":2,"c":3}
+TypeError
+a,b,c a,c  p
+keys
+4000000001

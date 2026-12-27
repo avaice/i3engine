@@ -325,6 +325,7 @@ pub struct Ic {
     /// 見つかった所: 0 = 自分のインライン、1 = 自分の props、2 = プロトタイプ（holder）のインライン、3 = 遷移して足す、
     /// 4 = 遷移して props に足す、6 = getter（holder のインライン。holder が 0 なら自分）
     /// 7 = 配列の length、8 = 文字列のメソッド、9 = プロトタイプの鎖の終わり（holder）までどこにもない
+    /// 10, 11, 12 = 3 段以上の鎖の 2、9、6。mid は Vm::chains の番号
     pub kind: u8,
     /// インラインならオブジェクトの先頭からのバイト数、props なら番号
     pub off: u32,
@@ -596,7 +597,8 @@ impl Code {
             if ic.shape != 0 {
                 // 足すときの holder と mid は番号で、セルではない
                 let adds = matches!(ic.kind, 3 | 4);
-                let dead = !heap.is_marked(Value(ic.shape))
+                let dead = ic.kind >= 10
+                    || !heap.is_marked(Value(ic.shape))
                     || (!adds && ic.holder != 0 && !heap.is_marked(Value(ic.holder)))
                     || (ic.holder_shape != 0 && !heap.is_marked(Value(ic.holder_shape)))
                     || (!adds && ic.mid != 0 && !heap.is_marked(Value(ic.mid)));
