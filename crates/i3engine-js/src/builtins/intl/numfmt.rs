@@ -929,7 +929,7 @@ pub fn to_dec(vm: &mut Vm, v: Value) -> R<Dec> {
         return Ok(Dec::from_f64(v.as_smi() as f64));
     }
     let p = vm.to_primitive(v, crate::convert::Hint::Number)?;
-    if vm.heap.kind(p) == Kind::BigInt && p.is_ref() {
+    if p.is_ref() && vm.heap.kind(p) == Kind::BigInt {
         let s = bigint::to_string(vm, p, 10);
         let t = vm.to_rust(s);
         return Ok(Dec::parse(&t).unwrap_or_else(Dec::zero));

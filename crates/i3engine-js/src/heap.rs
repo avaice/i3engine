@@ -221,16 +221,24 @@ impl Heap {
 
     // ---- 読み書き ----
 
+    /// 領域の外を読み書きしていないか（リリース版では調べない）
+    #[inline(always)]
+    fn check(&self, off: u32, len: usize) {
+        debug_assert!(len == 0 || off as usize >= ORIGIN && len <= self.limit - off as usize, "{off:x} {len}");
+    }
+
     #[inline(always)]
     pub fn ptr(&self, off: u32) -> *mut u8 {
         self.base.wrapping_add(off as usize)
     }
     #[inline(always)]
     pub fn r32(&self, off: u32) -> u32 {
+        self.check(off, 4);
         unsafe { (self.base.wrapping_add(off as usize) as *const u32).read() }
     }
     #[inline(always)]
     pub fn w32(&mut self, off: u32, v: u32) {
+        self.check(off, 4);
         unsafe { (self.base.wrapping_add(off as usize) as *mut u32).write(v) }
     }
     #[inline(always)]
@@ -243,26 +251,32 @@ impl Heap {
     }
     #[inline(always)]
     pub fn rf64(&self, off: u32) -> f64 {
+        self.check(off, 8);
         unsafe { (self.base.wrapping_add(off as usize) as *const f64).read() }
     }
     #[inline(always)]
     pub fn wf64(&mut self, off: u32, v: f64) {
+        self.check(off, 8);
         unsafe { (self.base.wrapping_add(off as usize) as *mut f64).write(v) }
     }
     #[inline(always)]
     pub fn bytes(&self, off: u32, len: usize) -> &[u8] {
+        self.check(off, len);
         unsafe { core::slice::from_raw_parts(self.base.wrapping_add(off as usize), len) }
     }
     #[inline(always)]
     pub fn bytes_mut(&mut self, off: u32, len: usize) -> &mut [u8] {
+        self.check(off, len);
         unsafe { core::slice::from_raw_parts_mut(self.base.wrapping_add(off as usize), len) }
     }
     #[inline(always)]
     pub fn u16s(&self, off: u32, len: usize) -> &[u16] {
+        self.check(off, len * 2);
         unsafe { core::slice::from_raw_parts(self.base.wrapping_add(off as usize) as *const u16, len) }
     }
     #[inline(always)]
     pub fn u16s_mut(&mut self, off: u32, len: usize) -> &mut [u16] {
+        self.check(off, len * 2);
         unsafe { core::slice::from_raw_parts_mut(self.base.wrapping_add(off as usize) as *mut u16, len) }
     }
 
