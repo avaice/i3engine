@@ -281,17 +281,30 @@ impl Op {
     }
 
     /// 命令全体の長さ
+    #[inline(always)]
     pub fn size(self) -> usize {
-        1 + OP_ARGS[self as usize]
-            .bytes()
-            .map(|c| match c {
+        OP_SIZES[self as usize] as usize
+    }
+}
+
+const OP_SIZES: [u8; OP_COUNT] = {
+    let mut sizes = [1; OP_COUNT];
+    let mut i = 0;
+    while i < OP_COUNT {
+        let args = OP_ARGS[i].as_bytes();
+        let mut k = 0;
+        while k < args.len() {
+            sizes[i] += match args[k] {
                 b'R' | b'N' => 2,
                 b'B' => 1,
                 _ => 4,
-            })
-            .sum::<usize>()
+            };
+            k += 1;
+        }
+        i += 1;
     }
-}
+    sizes
+};
 
 /// 例外の受け手
 #[derive(Clone, Copy, Debug)]

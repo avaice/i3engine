@@ -34,7 +34,7 @@ values_struct!(Intrinsics {
     aggregate_error_proto, suppressed_error_proto, disposable_stack_proto, async_disposable_stack_proto,
     async_iterator_proto, dispose_async_impl,
     object_ctor, function_ctor, array_ctor, promise_ctor, symbol_ctor, regexp_ctor,
-    throw_type_error, array_proto_values, promise_resolve_fn, has_instance_fn, call_fn, apply_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
+    throw_type_error, array_proto_values, promise_resolve_fn, has_instance_fn, call_fn, apply_fn, has_own_fn, is_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
     // 形
     plain_shape, array_shape, function_shape, method_shape, arrow_shape, native_shape, ctor_native_shape, html_dda_shape,
     error_shape, arguments_shape, iter_result_shape, generator_shape, async_function_shape, class_ctor_shape,

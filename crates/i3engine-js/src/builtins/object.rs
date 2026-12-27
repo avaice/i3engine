@@ -29,7 +29,7 @@ pub fn init(vm: &mut Vm) {
     method(vm, c, "setPrototypeOf", 2, set_prototype_of);
     method(vm, c, "groupBy", 2, group_by);
     method(vm, c, "hasOwn", 2, has_own_static);
-    method(vm, c, "is", 2, is);
+    vm.intr.is_fn = method(vm, c, "is", 2, is);
     method(vm, c, "isExtensible", 1, is_extensible);
     method(vm, c, "isFrozen", 1, is_frozen);
     method(vm, c, "isSealed", 1, is_sealed);
@@ -38,7 +38,7 @@ pub fn init(vm: &mut Vm) {
     method(vm, c, "seal", 1, seal);
     method(vm, c, "values", 1, values);
 
-    method(vm, op, "hasOwnProperty", 1, has_own_property);
+    vm.intr.has_own_fn = method(vm, op, "hasOwnProperty", 1, has_own_property);
     method(vm, op, "isPrototypeOf", 1, is_prototype_of);
     method(vm, op, "propertyIsEnumerable", 1, property_is_enumerable);
     method(vm, op, "toString", 0, to_string);

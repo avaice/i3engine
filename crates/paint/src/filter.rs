@@ -27,9 +27,9 @@ pub fn reach(ops: &[Filter]) -> i32 {
 // 1 色の面をぼかす（sigma は 1/16 px）
 fn blur(plane: &mut Vec<u8>, spare: &mut Vec<u8>, sums: &mut Vec<u32>, w: usize, h: usize, sigma: u32) {
     for (l, r) in windows(sigma * 2) {
-        blur_h(plane, spare, w, l, r);
+        blur_h(plane, spare, w, l, r, false);
         core::mem::swap(plane, spare);
-        blur_v(plane, spare, w, h, l, r, sums);
+        blur_v(plane, spare, w, h, l, r, sums, false);
         core::mem::swap(plane, spare);
     }
 }

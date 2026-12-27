@@ -3758,6 +3758,20 @@ impl Vm {
         Ok(None)
     }
 
+    /// for_in_next のうち、一覧を作ったときの形のままで、次のキーがある場合だけ
+    #[inline(always)]
+    pub(crate) fn fast_for_in_next(&mut self, regs: *mut Value) -> Option<Value> {
+        let (o, keys, at) = unsafe { (*regs, *regs.add(1), &mut *regs.add(2)) };
+        let s = self.shape_of(o);
+        let e = &self.for_in_cache[Self::for_in_slot(s)];
+        let i = at.as_smi();
+        if e.shape != s.0 || e.keys != keys || i as u32 >= self.array_len(keys) {
+            return None;
+        }
+        *at = Value::smi(i + 1);
+        Some(self.array_get(keys, i as u32))
+    }
+
     /// o のキーが形だけで決まるなら、一覧を使い回す
     fn for_in_keys(&mut self, o: Value) -> R<Value> {
         let s = self.shape_of(o);

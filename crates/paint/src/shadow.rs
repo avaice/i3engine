@@ -54,14 +54,15 @@ pub fn windows(blur: u32) -> Vec<(i32, i32)> {
     }
 }
 
-// 横に平均する。窓は [x - l, x + r]（外は 0）
-pub fn blur_h(src: &[u8], dst: &mut [u8], w: usize, l: i32, r: i32) {
+// 横に平均する。窓は [x - l, x + r]（外は 0）。
+// skip は、同じ行の計算を省く。別のサイトの画像や iframe を含む画素では、かかる時間から中身を推測できるので、省かない
+pub fn blur_h(src: &[u8], dst: &mut [u8], w: usize, l: i32, r: i32, skip: bool) {
     let d = (l + r + 1) as u32;
     let inv = (65536 + d / 2) / d;
     // 箱の中央などで同じ行が続く間は、横のぼかしの結果も同じ。
     let mut prev: Option<(&[u8], &[u8])> = None;
     for (s, t) in src.chunks_exact(w).zip(dst.chunks_exact_mut(w)) {
-        if let Some((row, blurred)) = prev && row == s {
+        if skip && let Some((row, blurred)) = prev && row == s {
             t.copy_from_slice(blurred);
             continue;
         }
@@ -80,8 +81,9 @@ pub fn blur_h(src: &[u8], dst: &mut [u8], w: usize, l: i32, r: i32) {
     }
 }
 
-// 縦に平均する（列ごとの和を持ちながら行を進める）
-pub fn blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, l: i32, r: i32, sums: &mut Vec<u32>) {
+// 縦に平均する（列ごとの和を持ちながら行を進める）。skip は blur_h と同じ
+#[allow(clippy::too_many_arguments)]
+pub fn blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, l: i32, r: i32, sums: &mut Vec<u32>, skip: bool) {
     let d = (l + r + 1) as u32;
     let inv = (65536 + d / 2) / d;
     sums.clear();
@@ -91,21 +93,27 @@ pub fn blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, l: i32, r: i32, su
             *s += *v as u32;
         }
     }
+    // 窓に入る行と出る行が同じなら和は変わらず、結果も前の行と同じ
+    let mut same = false;
     for y in 0..h {
-        for (t, s) in dst[y * w..(y + 1) * w].iter_mut().zip(sums.iter()) {
-            *t = ((*s * inv + 0x8000) >> 16).min(255) as u8;
-        }
-        let add = y + r as usize + 1;
-        if add < h {
-            for (s, v) in sums.iter_mut().zip(&src[add * w..(add + 1) * w]) {
-                *s += *v as u32;
+        if same {
+            dst.copy_within((y - 1) * w..y * w, y * w);
+        } else {
+            for (t, s) in dst[y * w..(y + 1) * w].iter_mut().zip(sums.iter()) {
+                *t = ((*s * inv + 0x8000) >> 16).min(255) as u8;
             }
         }
-        if y as i32 - l >= 0 {
-            let old = y - l as usize;
-            for (s, v) in sums.iter_mut().zip(&src[old * w..(old + 1) * w]) {
-                *s -= *v as u32;
-            }
+        let add = Some(y + r as usize + 1).filter(|&i| i < h).map(|i| &src[i * w..(i + 1) * w]);
+        let old = y.checked_sub(l as usize).map(|i| &src[i * w..(i + 1) * w]);
+        same = skip && add == old;
+        if same {
+            continue;
+        }
+        for (s, v) in sums.iter_mut().zip(add.unwrap_or_default()) {
+            *s += *v as u32;
+        }
+        for (s, v) in sums.iter_mut().zip(old.unwrap_or_default()) {
+            *s -= *v as u32;
         }
     }
 }
@@ -128,12 +136,12 @@ fn blurred<'s>(a: &'s mut Vec<u8>, b: &'s mut Vec<u8>, sums: &mut Vec<u32>, wins
     let mut from_a = true;
     for &(l, r) in wins {
         b.resize(w * h, 0);
-        if from_a { blur_h(a, b, w, l, r) } else { blur_h(b, a, w, l, r) }
+        if from_a { blur_h(a, b, w, l, r, true) } else { blur_h(b, a, w, l, r, true) }
         from_a = !from_a;
     }
     for &(l, r) in wins {
         b.resize(w * h, 0);
-        if from_a { blur_v(a, b, w, h, l, r, sums) } else { blur_v(b, a, w, h, l, r, sums) }
+        if from_a { blur_v(a, b, w, h, l, r, sums, true) } else { blur_v(b, a, w, h, l, r, sums, true) }
         from_a = !from_a;
     }
     if from_a { a } else { b }
@@ -253,10 +261,31 @@ mod tests {
         let b = [0, 0, 255, 0, 0, 0, 0];
         let src = [a, a, b, b, a].concat();
         let mut dst = vec![0; src.len()];
-        blur_h(&src, &mut dst, a.len(), 1, 1);
+        blur_h(&src, &mut dst, a.len(), 1, 1, true);
         let x = [0, 0, 85, 85, 85, 0, 0];
         let y = [0, 85, 85, 85, 0, 0, 0];
         assert_eq!(dst, [x, x, y, y, x].concat());
+    }
+
+    // 同じ行が続く所を省いても、行ごとに足し直した結果と同じ
+    #[test]
+    fn vertical_blur_repeated_rows() {
+        let (w, h) = (3, 24);
+        let src: Vec<u8> = (0..h).flat_map(|y| if (6..18).contains(&y) { [255, 128, 7] } else if y == 21 { [9, 0, 200] } else { [0; 3] }).collect();
+        for (l, r) in [(1, 1), (2, 1), (4, 4), (20, 20)] {
+            let (mut dst, mut all) = (vec![0; src.len()], vec![0; src.len()]);
+            blur_v(&src, &mut dst, w, h, l, r, &mut Vec::new(), true);
+            blur_v(&src, &mut all, w, h, l, r, &mut Vec::new(), false);
+            assert_eq!(dst, all);
+            let d = (l + r + 1) as u32;
+            for y in 0..h as i32 {
+                for x in 0..w {
+                    let sum: u32 = ((y - l).max(0)..(y + r + 1).min(h as i32)).map(|i| src[i as usize * w + x] as u32).sum();
+                    let want = ((sum * ((65536 + d / 2) / d) + 0x8000) >> 16).min(255) as u8;
+                    assert_eq!(dst[y as usize * w + x], want, "{l} {r} {x} {y}");
+                }
+            }
+        }
     }
 
     const BLACK: u32 = 0xFF00_0000;
