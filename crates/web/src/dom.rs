@@ -1858,7 +1858,7 @@ fn replace_units(vm: &mut Vm, n: NodeId, offset: u32, count: u32, with: &str, wh
     if offset > u.len() {
         return Err(dom_error(vm, &format!("Failed to execute '{}' on 'CharacterData': The offset {} is larger than the node's length ({}).", what, offset, u.len()), "IndexSizeError"));
     }
-    let end = (offset + count as usize).min(u.len());
+    let end = offset + (count as usize).min(u.len() - offset);
     let mut out: Vec<u16> = Vec::with_capacity(u.len() + with.len());
     out.extend_from_slice(&u[..offset]);
     out.extend(with.encode_utf16());
