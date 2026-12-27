@@ -12,12 +12,16 @@ pub mod compiler;
 mod arguments;
 mod direct_eval;
 pub mod convert;
+mod codemem;
 mod decorators;
 pub mod heap;
 pub mod interp;
+#[cfg(target_arch = "x86_64")]
+mod jit;
 pub mod module;
 pub mod object;
 pub mod once;
+pub mod pile;
 pub mod realm;
 pub mod shared;
 pub mod shape;
@@ -27,6 +31,7 @@ pub mod value;
 mod with;
 pub mod vm;
 
+pub use codemem::CodeMemory;
 pub use jsparse::pulse;
 pub use object::R;
 pub use value::Value;

@@ -8,7 +8,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::any::Any;
 
-const INDEX_MASK: u32 = (1 << NATIVE_INDEX_BITS) - 1;
+pub(crate) const INDEX_MASK: u32 = (1 << NATIVE_INDEX_BITS) - 1;
 
 /// Realm の使われ方
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

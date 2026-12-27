@@ -269,6 +269,8 @@ ops! {
     UsingError = "R",
     /// 廃棄で出た例外があれば投げる
     UsingEnd = "R",
+    /// 機械語に入る。Native::steps にだけある
+    Native = "",
 }
 
 impl Op {
@@ -316,6 +318,7 @@ pub struct ThisShape {
 
 /// プロパティの IC
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 pub struct Ic {
     /// 受け手の形（0 は空）
     pub shape: u32,
@@ -502,9 +505,24 @@ pub struct Code {
     pub this_shape: ThisShape,
     /// 直接 eval の呼び出し位置ごとの、見えている名前など
     pub evals: Vec<alloc::sync::Arc<crate::compiler::EvalSite>>,
+    #[cfg(target_arch = "x86_64")]
+    pub jit: Option<alloc::boxed::Box<crate::jit::Native>>,
+    /// 呼び出しと繰り返しの多さ
+    #[cfg(target_arch = "x86_64")]
+    pub hot: u32,
 }
 
 impl Code {
+    /// インタプリタが読む命令の列
+    #[inline(always)]
+    pub fn steps(&self) -> *const u8 {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(jit) = &self.jit {
+            return jit.steps();
+        }
+        self.bytecode.as_ptr()
+    }
+
     pub fn new() -> Code {
         Code {
             cell: Value(0),
@@ -513,6 +531,10 @@ impl Code {
             ics: Vec::new(),
             nics: 0,
             calls: 0,
+            #[cfg(target_arch = "x86_64")]
+            jit: None,
+            #[cfg(target_arch = "x86_64")]
+            hot: 0,
             flushable: false,
             age: 0,
             free_at: 0,

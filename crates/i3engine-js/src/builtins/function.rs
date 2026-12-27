@@ -40,7 +40,7 @@ pub fn init(vm: &mut Vm) {
     let c = ctor(vm, "Function", 1, function_ctor, fp);
     vm.intr.function_ctor = c;
     vm.intr.call_fn = method(vm, fp, "call", 1, call);
-    method(vm, fp, "apply", 2, apply);
+    vm.intr.apply_fn = method(vm, fp, "apply", 2, apply);
     method(vm, fp, "bind", 1, bind);
     method(vm, fp, "toString", 0, to_string);
     let k = vm.atoms.sym_has_instance;

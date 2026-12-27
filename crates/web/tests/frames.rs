@@ -707,8 +707,13 @@ fn big_documents_are_freed_early() {
         let (mut outer, mut inner) = pair(&log);
         inner.run(fill);
         drop(inner);
+        let gcs = outer.vm.heap.gc_count;
         outer.run("document.querySelector('#f').remove(); 0");
         outer.run("({})");
+        assert!(outer.vm.heap.gc_count > gcs, "{fill}");
+        // その GC では、前に使った値が Rust のスタックに残っていて、生き残ることがある
+        outer.vm.stack_base = 0;
+        outer.vm.gc();
         assert_eq!(outer.vm.realm_count(), 1, "{fill}");
     }
 }

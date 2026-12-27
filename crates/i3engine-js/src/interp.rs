@@ -14,26 +14,31 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
+// 機械語が番地を計算しやすいように、大きさを 64 バイトにそろえる
+#[cfg_attr(target_arch = "x86_64", repr(C, align(64)))]
 pub struct Frame {
     pub code: Value,
     pub func: Value,
-    pub pc: u32,
-    pub base: u32,
-    pub argc: u32,
     pub this: Value,
     pub new_target: Value,
     pub env: Value,
-    pub ctx_depth: u16,
     pub acc: Value,
+    /// ジェネレータ・async のオブジェクト
+    pub genr: Value,
+    pub pc: u32,
+    pub base: u32,
+    pub argc: u32,
+    pub ctx_depth: u16,
+    /// 呼んだ側の Realm
+    pub caller_realm: u16,
     /// new で呼ばれた
     pub construct: bool,
     /// Rust から呼ばれた（返ったら run を抜ける）
     pub boundary: bool,
-    /// ジェネレータ・async のオブジェクト
-    pub genr: Value,
     pub resume_mode: u8,
-    /// 呼んだ側の Realm
-    pub caller_realm: u16,
+    /// 機械語の戻り先（0 なら、戻るときにインタプリタか Rust を通る）
+    #[cfg(target_arch = "x86_64")]
+    pub ret: usize,
 }
 
 impl Frame {
@@ -97,7 +102,7 @@ pub(crate) struct ForInKeys {
     protos: [u32; FOR_IN_PROTOS],
 }
 
-const MAX_FRAMES: usize = 10000;
+pub(crate) const MAX_FRAMES: usize = 10000;
 /// run が入れ子になって使ってよいスタックのバイト数。Kingy のアプリのスタックは 1MB
 const MAX_NATIVE_STACK: usize = 768 << 10;
 
@@ -273,6 +278,18 @@ impl Vm {
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.enter()?;
         let r = self.back_to_realm(|vm| vm.call_in(f, this, args));
+        self.leave(r)
+    }
+
+    /// Realm が 1 つのときの、組み込み関数の呼び出し
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn call_native(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
+        self.enter()?;
+        let i = self.native_enter(f, this);
+        let saved = core::mem::replace(&mut self.native_callee, f);
+        self.native_new_target = Value::UNDEFINED;
+        let r = (self.natives[i].f)(self, this, args);
+        self.native_callee = saved;
         self.leave(r)
     }
 
@@ -572,7 +589,7 @@ impl Vm {
 
     /// フレームを積む
     #[inline]
-    fn push_frame(
+    pub(crate) fn push_frame(
         &mut self,
         func: Value,
         code: Value,
@@ -601,6 +618,10 @@ impl Vm {
             }
         }
         let (nregs, nparams, flags) = (c.nregs as usize, c.nparams as usize, c.flags);
+        #[cfg(target_arch = "x86_64")]
+        if c.jit.is_none() && self.jit.is_some() {
+            self.warm(code, crate::jit::CALL_WEIGHT);
+        }
         let base = self.stack.len();
         let argc = args.len();
         debug_assert!(nparams <= nregs);
@@ -640,8 +661,68 @@ impl Vm {
             genr: Value(0),
             resume_mode: 0,
             caller_realm,
+            #[cfg(target_arch = "x86_64")]
+            ret: 0,
         });
         Ok(())
+    }
+
+    /// いちばん上のフレームを、機械語で動かせる所まで動かす
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    fn run_native(&mut self) -> R<()> {
+        let f = *self.frames.last().unwrap();
+        let code: *const Code = self.code(f.code);
+        let code = unsafe { &*code };
+        let mut cx = crate::jit::Ctx {
+            vm: self,
+            regs: unsafe { self.stack.as_mut_ptr().add(f.base as usize) },
+            ics: code.ics.as_ptr(),
+            acc: f.acc,
+            pc: 0,
+            this: f.this,
+            env: f.env,
+            func: f.func,
+            ctx_depth: f.ctx_depth as u32,
+            threw: 0,
+            error: Value(0),
+        };
+        crate::jit::enter(&mut cx, code, f.pc as usize);
+        let f = self.frames.last_mut().unwrap();
+        f.pc = cx.pc;
+        f.acc = cx.acc;
+        f.env = cx.env;
+        f.ctx_depth = cx.ctx_depth as u16;
+        let (code, pc) = (f.code, f.pc);
+        let code = self.code_mut(code);
+        if let Some(jit) = &mut code.jit {
+            jit.step(pc as usize, code.bytecode[pc as usize]);
+        }
+        if cx.threw != 0 { Err(cx.error) } else { Ok(()) }
+    }
+
+    /// 何度も動く関数を機械語にする
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    fn warm(&mut self, code: Value, n: u32) {
+        let c = self.code_mut(code);
+        c.hot += n;
+        if c.hot < crate::jit::HOT || c.hot - n >= crate::jit::HOT {
+            return;
+        }
+        // 置く場所が空いていなければ、また何度も動いてから試す
+        let len = c.bytecode.len() * crate::jit::GROWTH;
+        if !self.jit.as_ref().unwrap().space.fits(len) {
+            self.code_mut(code).hot = 0;
+            return;
+        }
+        let c = self.code_mut(code);
+        c.enable_ics();
+        let c: *const Code = c;
+        let n = crate::jit::compile(self, unsafe { &*c });
+        self.code_mut(code).jit = n.map(alloc::boxed::Box::new);
+        let index = self.code_index(code);
+        self.set_info(index);
     }
 
     /// スクリプトの最上位を実行する
@@ -798,6 +879,8 @@ impl Vm {
             genr: g,
             resume_mode: mode,
             caller_realm: self.realm as u16,
+            #[cfg(target_arch = "x86_64")]
+            ret: 0,
         });
         // yield* の途中で再開したときは、throw・return を内側へ渡すので、ここでは投げない
         let at_star = {
@@ -938,7 +1021,7 @@ impl Vm {
         if self.multi_realm {
             self.switch_realm(unsafe { &*code_ptr }.realm as u32);
         }
-        let mut bc: *const u8 = unsafe { (*code_ptr).bytecode.as_ptr() };
+        let mut bc: *const u8 = unsafe { (*code_ptr).steps() };
         let mut pc = f.pc as usize;
         let mut acc = f.acc;
         let mut base = f.base as usize;
@@ -969,7 +1052,7 @@ impl Vm {
                 if self.multi_realm {
                     self.switch_realm(unsafe { &*code_ptr }.realm as u32);
                 }
-                bc = unsafe { (*code_ptr).bytecode.as_ptr() };
+                bc = unsafe { (*code_ptr).steps() };
                 pc = f.pc as usize;
                 #[allow(unused_assignments)]
                 {
@@ -1137,8 +1220,7 @@ impl Vm {
                             if op == Op::LdaGlobalTypeof {
                                 acc = Value::UNDEFINED;
                             } else {
-                                let n = self.to_rust(name);
-                                throw!(self.reference_error(&alloc::format!("{} is not defined", n)));
+                                throw!(self.not_defined(name));
                             }
                         }
                         Err(e) => throw!(e),
@@ -1799,6 +1881,11 @@ impl Vm {
                     let to = rd32(bc, pc) as usize;
                     if to < pc && self.spend(1) {
                         throw!(Value::HOLE);
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if to < pc && self.jit.is_some() && code!().jit.is_none() {
+                        self.warm(f.code, 1);
+                        bc = code!().steps();
                     }
                     pc = to;
                 }
@@ -2630,6 +2717,20 @@ impl Vm {
                         throw!(self.type_error("Iterator result is not an object"));
                     }
                 }
+                Op::Native => {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        pc = start;
+                        save!();
+                        let r = self.run_native();
+                        reload!();
+                        if let Err(e) = r {
+                            throw!(e);
+                        }
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    unreachable!();
+                }
             }
             let _ = start;
         }
@@ -2639,7 +2740,7 @@ impl Vm {
     }
 
     /// Call 命令から: 関数の種類で振り分ける（JS の関数はここに来ない場合もある）
-    fn call_value(&mut self, callee: Value, this: Value, args: &[Value], at: usize, code: *mut Code) -> R<Value> {
+    pub(crate) fn call_value(&mut self, callee: Value, this: Value, args: &[Value], at: usize, code: *mut Code) -> R<Value> {
         if !self.is_callable(callee) {
             let name = self.callee_text(code, at);
             return Err(self.type_error(&alloc::format!("{} is not a function", name)));
@@ -2672,7 +2773,7 @@ impl Vm {
         Ok(f.this)
     }
 
-    fn frame_args(&self, f: &Frame) -> Vec<Value> {
+    pub(crate) fn frame_args(&self, f: &Frame) -> Vec<Value> {
         let code = self.code(f.code);
         let nparams = code.nparams as usize;
         let nregs = code.nregs as usize;
@@ -2765,7 +2866,12 @@ impl Vm {
         unsafe { &mut *code }.set_ic(ic, e);
     }
 
-    fn global_get(&mut self, name: Value, ic: u32, code: *mut Code) -> R<Option<Value>> {
+    pub(crate) fn not_defined(&mut self, name: Value) -> Value {
+        let n = self.to_rust(name);
+        self.reference_error(&alloc::format!("{} is not defined", n))
+    }
+
+    pub(crate) fn global_get(&mut self, name: Value, ic: u32, code: *mut Code) -> R<Option<Value>> {
         if let Some(at) = self.global_ic(name, ic, code, false) {
             let v = self.heap.rv(at);
             if v != Value::HOLE {
@@ -2812,8 +2918,7 @@ impl Vm {
         }
         let g = self.global;
         if strict && !self.has_property(g, name)? {
-            let n = self.to_rust(name);
-            return Err(self.reference_error(&alloc::format!("{} is not defined", n)));
+            return Err(self.not_defined(name));
         }
         let ok = self.set(g, name, v, g)?;
         if !ok && strict {
@@ -2950,7 +3055,7 @@ impl Vm {
 
     /// 形が一致した IC から値を読む
     #[inline(always)]
-    fn ic_read(&self, obj: Value, e: &bytecode::Ic) -> Option<Value> {
+    pub(crate) fn ic_read(&self, obj: Value, e: &bytecode::Ic) -> Option<Value> {
         // HOLE はまだ作っていない関数の prototype。遅い道で作らせる
         match e.kind {
             0 => Some(self.heap.rv(obj.off() + e.off)).filter(|&v| v != Value::HOLE),
@@ -3018,7 +3123,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn get_named_slow(&mut self, obj: Value, key: Value, ic: u32, code: *mut Code) -> R<Value> {
+    pub(crate) fn get_named_slow(&mut self, obj: Value, key: Value, ic: u32, code: *mut Code) -> R<Value> {
         if !self.heap_is_object(obj) {
             if obj.is_nullish() {
                 let k = crate::builtins::object::key_text(self, key);
@@ -3055,7 +3160,7 @@ impl Vm {
     }
 
     /// 計算したキー（to_key の結果）で読む
-    fn get_by_key(&mut self, obj: Value, key: Value) -> R<Value> {
+    pub(crate) fn get_by_key(&mut self, obj: Value, key: Value) -> R<Value> {
         if key.is_smi() || !self.heap_is_object(obj) {
             return self.get_v(obj, key);
         }
@@ -3077,17 +3182,22 @@ impl Vm {
         Ok(v)
     }
 
+    /// 文字列のメソッドの IC に当たれば、その値
+    #[inline(always)]
+    pub(crate) fn ic_string_method(&self, e: &bytecode::Ic) -> Option<Value> {
+        let proto = self.intr.string_proto;
+        if e.kind != 8 || e.holder != proto.0 || e.holder_shape != self.shape_of(proto).0 {
+            return None;
+        }
+        Some(self.holder_slot(proto, e.off)).filter(|&v| v != Value::HOLE)
+    }
+
     /// 文字列のメソッド。String.prototype 自身のデータだけを IC に覚える（shape と holder_shape は String.prototype の形）
     fn get_string_method(&mut self, obj: Value, key: Value, ic: u32, code: *mut Code) -> R<Value> {
-        let proto = self.intr.string_proto;
-        let ps = self.shape_of(proto);
-        let e = unsafe { &*code }.ic(ic);
-        if e.kind == 8 && e.holder == proto.0 && e.holder_shape == ps.0 {
-            let v = self.holder_slot(proto, e.off);
-            if v != Value::HOLE {
-                return Ok(v);
-            }
+        if let Some(v) = self.ic_string_method(unsafe { &*code }.ic(ic)) {
+            return Ok(v);
         }
+        let proto = self.intr.string_proto;
         let v = self.get_v(obj, key)?;
         let ps = self.shape_of(proto);
         if !key.is_smi() && !shape::is_dict(&self.heap, ps) && !unsafe { &*code }.ics.is_empty() {
@@ -3104,7 +3214,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn prop_slot(shape: u32, key: Value) -> usize {
+    pub(crate) fn prop_slot(shape: u32, key: Value) -> usize {
         ((shape >> 3) ^ (key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16) as usize & (crate::vm::PROP_CACHE - 1)
     }
 
@@ -3182,7 +3292,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn ic_set(&mut self, obj: Value, ic: u32, v: Value, code: *mut Code) -> bool {
+    pub(crate) fn ic_set(&mut self, obj: Value, ic: u32, v: Value, code: *mut Code) -> bool {
         if !obj.is_ref() {
             return false;
         }
@@ -3231,7 +3341,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn set_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code, strict: bool) -> R<()> {
+    pub(crate) fn set_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code, strict: bool) -> R<()> {
         if !self.heap_is_object(obj) {
             return self.put_value(obj, key, v, strict);
         }
@@ -3262,7 +3372,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn define_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code) -> R<()> {
+    pub(crate) fn define_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code) -> R<()> {
         let before = self.shape_of(obj);
         if self.find_own(obj, key).is_none() && !key.is_smi() {
             self.add_property_with(obj, key, v, shape::DEFAULT, crate::object::MAX_NAMED_PROPS)?;
@@ -3352,7 +3462,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn fast_get_index(&mut self, obj: Value, key: Value) -> Option<Value> {
+    pub(crate) fn fast_get_index(&mut self, obj: Value, key: Value) -> Option<Value> {
         if !key.is_smi() || key.as_smi() < 0 || !obj.is_ref() || self.heap.r32(obj.off()) & 1 == 0 {
             return None;
         }
@@ -3378,7 +3488,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn fast_set_index(&mut self, obj: Value, key: Value, v: Value) -> bool {
+    pub(crate) fn fast_set_index(&mut self, obj: Value, key: Value, v: Value) -> bool {
         if !key.is_smi() || key.as_smi() < 0 || !obj.is_ref() || self.heap.r32(obj.off()) & 1 == 0 {
             return false;
         }
