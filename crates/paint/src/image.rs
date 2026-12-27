@@ -292,6 +292,17 @@ impl Images {
         self.pictures.iter_mut().find(|picture| picture.src == src).map_or(Vec::new(), |picture| core::mem::take(&mut picture.pixels))
     }
 
+    /// 大きさが size の不透明な絵の画素（伸び縮みさせて覚えた絵は捨てる）
+    pub fn opaque_pixels(&mut self, src: &str, size: (u32, u32)) -> Option<&mut [u32]> {
+        let picture = self.pictures.iter_mut().find(|picture| picture.src == src)?;
+        if !picture.opaque || picture.pixels.is_empty() || picture.vector.is_some() || (picture.width, picture.height) != size {
+            return None;
+        }
+        self.scaled -= picture.scaled.drain(..).map(|scaled| scaled.pixels.len() * 4).sum::<usize>();
+        picture.used = self.tick;
+        Some(&mut picture.pixels)
+    }
+
     pub fn add_vector(&mut self, src: &str, mut image: Image, vector: Option<Vector>, page: &[String]) -> bool {
         let count = (image.width as usize).checked_mul(image.height as usize);
         if count != Some(image.pixels.len()) || count == Some(0) || image.width.max(image.height) > LONGEST {

@@ -226,7 +226,7 @@ pub struct Painter {
     found: Vec<u32>,      // 探した項目の置き場（使い回す）
     shown: Option<Shown>,
     images: Images,
-    placed: Vec<(u32, Rect)>, // ページに置かれた画像の (番号, 場所)
+    placed: Vec<Placed>, // ページに置かれた画像
     stale: Vec<Bounds>,       // 次の draw で描き直す所（ページの座標）
     units: Option<Vec<diff::Unit>>, // 次のページと比べるための、今のページの要約
     backdrops: Vec<Bounds>,   // backdrop-filter の場所（ページの座標）
@@ -385,6 +385,33 @@ impl Painter {
         self.placed_image(src, |images, page| images.add_frame(src, pixels, size, natural, page))
     }
 
+    /// add_image や add_frame で渡した、大きさが size の不透明な絵の rects（絵の中の座標）だけを、change で書き換える。
+    /// 画素は 0x00RRGGBB。そのような絵がなければ、change を呼ばずに false
+    pub fn change_image(&mut self, src: &str, size: (u32, u32), rects: &[Rect], change: impl FnOnce(&mut [u32])) -> bool {
+        let Some(pixels) = self.images.opaque_pixels(src, size) else { return false };
+        change(pixels);
+        debug_assert!(pixels.iter().all(|pixel| pixel >> 24 == 0));
+        let whole = Bounds { x0: 0, y0: 0, x1: size.0 as i32, y1: size.1 as i32 };
+        let parts: Vec<Bounds> = rects.iter().map(|rect| Bounds::of(*rect).and(whole)).filter(|part| !part.is_empty()).collect();
+        for placed in &self.placed {
+            if self.list.images.get(placed.image as usize).is_none_or(|name| name != src) {
+                continue;
+            }
+            match placed.even {
+                Some((rect, around)) if (rect.w as u32, rect.h as u32) == size => {
+                    let area = Bounds::of(placed.area);
+                    self.stale.extend(parts.iter().map(|part| part.moved(rect.x as i64, rect.y as i64, Bounds::ALL).grown(around).and(area)));
+                }
+                _ if !parts.is_empty() => self.stale.push(Bounds::of(placed.area)),
+                _ => {}
+            }
+        }
+        if self.stale.len() > MANY_STALE {
+            self.shown = None;
+        }
+        true
+    }
+
     /// src の画素の入れ物を取り出す（すぐに差し替えるときに、使い回す）
     pub fn take_pixels(&mut self, src: &str) -> Vec<u32> {
         self.images.take_pixels(src)
@@ -418,8 +445,8 @@ impl Painter {
             return false;
         }
         // その画像を置いた所だけを、次の draw で描き直す
-        let shows = |placed: &&(u32, Rect)| self.list.images.get(placed.0 as usize).is_some_and(|name| name == src);
-        self.stale.extend(self.placed.iter().filter(shows).map(|placed| Bounds::of(placed.1)));
+        let shows = |placed: &&Placed| self.list.images.get(placed.image as usize).is_some_and(|name| name == src);
+        self.stale.extend(self.placed.iter().filter(shows).map(|placed| Bounds::of(placed.area)));
         if self.stale.len() > MANY_STALE {
             self.shown = None;
         }
@@ -453,8 +480,8 @@ impl Painter {
     /// 前に使ったものから画素を捨てる。keep はそのまま残す画像の src
     pub fn trim_images(&mut self, limit: usize, top: i32, bottom: i32, keep: &str) {
         let mut shown: Vec<usize> = (self.placed.iter())
-            .filter(|(_, rect)| rect.y < bottom && rect.y + rect.h > top)
-            .filter_map(|(image, _)| self.list.images.get(*image as usize).and_then(|src| self.images.index(src)))
+            .filter(|placed| placed.area.y < bottom && placed.area.y + placed.area.h > top)
+            .filter_map(|placed| self.list.images.get(placed.image as usize).and_then(|src| self.images.index(src)))
             .collect();
         shown.extend(self.images.index(keep));
         self.images.trim(limit, &shown);
@@ -783,23 +810,51 @@ impl Painter {
     }
 }
 
-// ページに置かれた画像の (番号, 場所)。変換した絵の中の画像は、その絵の場所
-fn placed(list: &DisplayList) -> Vec<(u32, Rect)> {
+// ページに置かれた画像
+struct Placed {
+    image: u32,
+    /// 描く範囲。変換した絵の中の画像は、その絵の範囲
+    area: Rect,
+    /// 平行移動だけで置いたときの、画像の場所と、端数のために広げる量
+    even: Option<(Rect, i32)>,
+}
+
+fn placed(list: &DisplayList) -> Vec<Placed> {
     let mut out = Vec::new();
-    let mut group: Option<(usize, Rect)> = None;
+    // いちばん外の変換した絵の (終わり, 範囲, 平行移動だけなら動かす量)
+    let mut group: Option<(usize, Rect, Option<(i32, i32)>)> = None;
     for (at, entry) in list.entries.iter().enumerate() {
         if group.is_some_and(|g| at > g.0) {
             group = None;
         }
         match entry.item {
-            Item::PushOpacity { transform, .. } if transform != u32::MAX && group.is_none() => {
-                group = Some((diff::close(list, at), diff::area(list, at).rect()));
-            }
-            Item::Image { rect, image, .. } | Item::Mask { rect, image, .. } => out.push((image, group.map_or(rect, |g| g.1))),
+            Item::PushOpacity { transform, .. } if transform != u32::MAX => match &mut group {
+                None => {
+                    let by = list.transforms.get(transform as usize).and_then(shift_of);
+                    group = Some((diff::close(list, at), diff::area(list, at).rect(), by));
+                }
+                Some(group) => group.2 = None,
+            },
+            Item::Image { rect, image, .. } => out.push(match group {
+                None => Placed { image, area: rect, even: Some((rect, 0)) },
+                Some((_, area, by)) => {
+                    let moved = |(x, y)| Rect { x: rect.x.saturating_add(x), y: rect.y.saturating_add(y), ..rect };
+                    Placed { image, area, even: by.map(|by| (moved(by), 2)) }
+                }
+            }),
+            Item::Mask { rect, image, .. } => out.push(Placed { image, area: group.map_or(rect, |g| g.1), even: None }),
             _ => {}
         }
     }
     out
+}
+
+// 平行移動だけの変換なら、動かす量（端数は切り捨てる）
+fn shift_of(t: &layout::Transform) -> Option<(i32, i32)> {
+    let mut m = t.m;
+    let (x, y) = (core::mem::take(&mut m[12]), core::mem::take(&mut m[13]));
+    let still = m == warp::translate(0.0, 0.0) && t.filter.1 == 0 && !t.preserve && !t.in_space && !t.in_persp;
+    (still && x.abs() < 1e6 && y.abs() < 1e6).then(|| (warp::floor(x), warp::floor(y)))
 }
 
 // 項目が描く範囲（ページの座標。字の幅は多めに見る）。何も描かなければ None
