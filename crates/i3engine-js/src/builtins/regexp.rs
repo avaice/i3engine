@@ -388,6 +388,15 @@ fn advance(vm: &mut Vm, s: Value, i: usize, unicode: bool) -> usize {
     if (0xd800..0xdc00).contains(&c.at(i)) && (0xdc00..0xe000).contains(&c.at(i + 1)) { i + 2 } else { i + 1 }
 }
 
+/// 空の文字列に合ったとき、lastIndex を次の文字に進める
+fn pass_empty(vm: &mut Vm, rx: Value, s: Value, unicode: bool) -> R<()> {
+    let i = get_last_index(vm, rx)?;
+    // lastIndex は 2^53 - 1 まであり、32 ビットの usize に収まらない
+    let next = if i < vm.str_len(s) as f64 { advance(vm, s, i as usize, unicode) as f64 } else { i + 1.0 };
+    let v = vm.number(next);
+    set_last_index_v(vm, rx, v)
+}
+
 // ---- 照合 ----
 
 /// 入力の UTF-16 版（Str2 のセル）。Latin1 は広げ、直前の 1 件を覚えておく
@@ -790,9 +799,7 @@ fn rx_match(vm: &mut Vm, this: Value, args: &[Value]) -> R<Value> {
         vm.array_push(out, m);
         n += 1;
         if vm.str_len(m) == 0 {
-            let li = get_last_index(vm, rx)? as usize;
-            let nx = advance(vm, s, li, unicode);
-            set_last_index(vm, rx, nx)?;
+            pass_empty(vm, rx, s, unicode)?;
         }
     }
     Ok(if n == 0 { Value::NULL } else { out })
@@ -858,9 +865,7 @@ fn string_iter_next(vm: &mut Vm, this: Value, _args: &[Value]) -> R<Value> {
     let z = vm.get(r, Value::smi(0), r)?;
     let m = vm.to_string(z)?;
     if vm.str_len(m) == 0 {
-        let li = get_last_index(vm, matcher)? as usize;
-        let nx = advance(vm, s, li, bits & 2 != 0);
-        set_last_index(vm, matcher, nx)?;
+        pass_empty(vm, matcher, s, bits & 2 != 0)?;
     }
     Ok(iter_result(vm, r, false))
 }
@@ -1071,9 +1076,7 @@ fn replace_generic_inner(
         let z = vm.get(r, Value::smi(0), r)?;
         let m = vm.to_string(z)?;
         if vm.str_len(m) == 0 {
-            let li = get_last_index(vm, rx)? as usize;
-            let nx = advance(vm, s, li, unicode);
-            set_last_index(vm, rx, nx)?;
+            pass_empty(vm, rx, s, unicode)?;
         }
     }
     let results: Vec<Value> = vm.roots[base..].to_vec();
