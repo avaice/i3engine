@@ -1042,20 +1042,19 @@ impl<'a> Lazy<'a> {
         ElemInfo { tag: doc.tag(id).as_u32(), flags: E_ELEMENT | ns, ..ElemInfo::default() }
     }
 
+    /// 作ってある要素の情報
+    fn cached(&self, n: u32) -> Option<ElemInfo> {
+        let dense = self.dense.borrow();
+        if !dense.is_empty() {
+            return Some(dense[n as usize]).filter(|e| e.flags != 0);
+        }
+        let (key, info) = self.first.get()?;
+        if key == n { Some(info) } else { self.map.borrow().get(&n).copied() }
+    }
+
     fn get(&self, n: u32) -> ElemInfo {
-        let many = !self.dense.borrow().is_empty();
-        if many {
-            let e = self.dense.borrow()[n as usize];
-            if e.flags != 0 {
-                return e;
-            }
-        } else if let Some((key, info)) = self.first.get() {
-            if key == n {
-                return info;
-            }
-            if let Some(i) = self.map.borrow().get(&n) {
-                return *i;
-            }
+        if let Some(e) = self.cached(n) {
+            return e;
         }
         let doc = self.doc;
         let id = NodeId(n);
@@ -1100,7 +1099,7 @@ impl<'a> Lazy<'a> {
                 e.flags |= E_LAST;
             }
         }
-        if many {
+        if !self.dense.borrow().is_empty() {
             self.dense.borrow_mut()[n as usize] = e;
         } else if self.first.get().is_none() {
             self.first.set(Some((n, e)));
@@ -1515,7 +1514,10 @@ impl<'a> Matcher<'a> {
         if el == self.host {
             return self.simple_host(c, el, scope);
         }
-        if let Info::Lazy(l) = self.info {
+        // 祖先は何度も見るので、作ってある情報があればそれを使う
+        if let Info::Lazy(l) = self.info
+            && l.cached(el).is_none()
+        {
             match c {
                 Comp::Tag { .. } | Comp::Class(_) | Comp::Id(_) => return l.plain(c, el),
                 Comp::Attr { .. } | Comp::Ns(_) | Comp::Is(_) | Comp::Not(_) | Comp::Has(_) => return self.simple_slow(c, el, scope, l.kind(el)),

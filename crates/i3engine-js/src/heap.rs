@@ -129,7 +129,11 @@ const PAGE: usize = 4096;
 /// これ以上続く空きだけ返す（システムコールを減らす）
 const MIN_DISCARD: usize = 64 << 10;
 
-const MIN_GC: usize = 8 << 20;
+const MIN_GC: usize = 4 << 20;
+/// GC を繰り返すヒープの、GC の間隔の最小
+const MIN_GC_BUSY: usize = 8 << 20;
+/// これだけ GC したら MIN_GC_BUSY にする（少ししか動かない iframe や Worker のメモリを増やさない）
+const BUSY: usize = 4;
 const MIN_GC_TIGHT: usize = 1 << 20;
 /// 未使用の所から一度に切り出す大きさ
 const REGION: usize = 32 << 10;
@@ -668,7 +672,8 @@ impl Heap {
         self.allocated = 0;
         // 生きている量と同じだけ確保したら次の GC（メモリを優先して控えめに）。
         // ヒープの残りが少ないときは早めにする（未使用の所を使い切ると、大きなセルを置けなくなる）
-        self.next_gc = used.max(MIN_GC).min(((self.limit - used) / 3).max(MIN_GC_TIGHT));
+        let min = if self.gc_count >= BUSY { MIN_GC_BUSY } else { MIN_GC };
+        self.next_gc = used.max(min).min(((self.limit - used) / 3).max(MIN_GC_TIGHT));
         self.gc_count += 1;
     }
 
