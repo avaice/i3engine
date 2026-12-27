@@ -1421,7 +1421,7 @@ impl Vm {
                             throw!(self.type_error("Cannot set properties of null or undefined"));
                         }
                         let key = tri!(self.to_key(key));
-                        tri!(self.put_value(obj, key, acc, strict));
+                        tri!(self.set_by_key(obj, key, acc, strict));
                     }
                 }
                 Op::DefineField => {
@@ -2475,43 +2475,14 @@ impl Vm {
                     let r = rd16(bc, pc);
                     pc += 2;
                     save!();
-                    let o = tri!(self.to_object(acc));
-                    let keys = tri!(self.for_in_keys(o));
-                    *reg!(r) = o;
-                    *reg!(r + 1) = keys;
-                    *reg!(r + 2) = Value::smi(0);
+                    tri!(self.for_in_prepare(acc, unsafe { regs.add(r as usize) }));
                 }
                 Op::ForInNext => {
                     let r = rd16(bc, pc);
                     let t = rd32(bc, pc + 2);
                     pc += 6;
-                    let (o, keys) = (*reg!(r), *reg!(r + 1));
-                    let mut i = (*reg!(r + 2)).as_smi() as u32;
-                    let n = self.array_len(keys);
-                    let mut found = None;
-                    // 一覧を作ったときの形のままなら、どのキーも o 自身に残っている
-                    let kept = i < n && {
-                        let s = self.shape_of(o);
-                        let e = &self.for_in_cache[Self::for_in_slot(s)];
-                        e.shape == s.0 && e.keys == keys
-                    };
-                    while i < n {
-                        let k = self.array_get(keys, i);
-                        i += 1;
-                        if kept {
-                            found = Some(k);
-                            break;
-                        }
-                        // 途中で消されたキーは飛ばす
-                        save!();
-                        let key = tri!(self.to_key(k));
-                        if tri!(self.has_property(o, key)) {
-                            found = Some(k);
-                            break;
-                        }
-                    }
-                    *reg!(r + 2) = Value::smi(i as i32);
-                    match found {
+                    save!();
+                    match tri!(self.for_in_next(unsafe { regs.add(r as usize) })) {
                         Some(k) => acc = k,
                         None => pc = t as usize,
                     }
@@ -3075,6 +3046,8 @@ impl Vm {
             7 => Some(self.fixed(obj, 0)),
             // どこにもないプロパティ
             9 => (e.holder == 0 || self.heap.r32(Value(e.holder).off()) == e.holder_shape && self.ic_mid_ok(e)).then_some(Value::UNDEFINED),
+            10 if self.chain_ok(e) => Some(self.holder_slot(Value(e.holder), e.off)).filter(|&v| v != Value::HOLE),
+            11 if self.chain_ok(e) => Some(Value::UNDEFINED),
             _ => None,
         }
     }
@@ -3099,6 +3072,19 @@ impl Vm {
         }
     }
 
+    /// 長い鎖の IC: holder までのプロトタイプの形が、どれも変わっていないか
+    fn chain_ok(&self, e: &bytecode::Ic) -> bool {
+        let mut s = e.shape;
+        for &want in self.chains[e.mid as usize].iter().take_while(|&&s| s != 0) {
+            let p = shape::proto(&self.heap, Value(s));
+            if self.heap.r32(p.off()) != want {
+                return false;
+            }
+            s = want;
+        }
+        true
+    }
+
     /// getter の IC。当たれば getter（undefined もありうる）
     #[inline(always)]
     fn ic_getter(&self, obj: Value, ic: u32, code: *mut Code) -> Option<Value> {
@@ -3112,8 +3098,11 @@ impl Vm {
     /// getter と setter の組。kind 6 の IC に当たったときだけ
     #[inline(always)]
     fn ic_accessor(&self, obj: Value, e: &bytecode::Ic) -> Option<Value> {
-        if e.kind != 6 || e.shape != self.heap.r32(obj.off()) {
+        if !matches!(e.kind, 6 | 12) || e.shape != self.heap.r32(obj.off()) {
             return None;
+        }
+        if e.kind == 12 {
+            return self.chain_ok(e).then(|| self.holder_slot(Value(e.holder), e.off));
         }
         let holder = if e.holder == 0 { obj } else { Value(e.holder) };
         if e.holder != 0 && (self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(e)) {
@@ -3142,6 +3131,11 @@ impl Vm {
             if let Some(v) = self.ic_read(obj, &e) {
                 unsafe { &mut *code }.set_ic(ic, e);
                 return Ok(v);
+            }
+            if let Some(pair) = self.ic_accessor(obj, &e) {
+                unsafe { &mut *code }.set_ic(ic, e);
+                let g = self.heap.rv(pair.off() + 4);
+                return if g == Value::UNDEFINED { Ok(Value::UNDEFINED) } else { self.call(g, obj, &[]) };
             }
         }
         if let Some(g) = self.ic_getter(obj, ic, code) {
@@ -3218,7 +3212,7 @@ impl Vm {
         ((shape >> 3) ^ (key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16) as usize & (crate::vm::PROP_CACHE - 1)
     }
 
-    /// 自身から 2 段上までのデータと getter と、どこにもないことを、IC の形にする
+    /// 自身とプロトタイプのデータと getter と、どこにもないことを、IC の形にする
     fn find_ic(&mut self, obj: Value, key: Value) -> Option<bytecode::Ic> {
         // 添字の要素があるかどうかは、形に表れない
         if key.is_smi() {
@@ -3236,7 +3230,8 @@ impl Vm {
         }
         let mut e = bytecode::Ic { shape: s.0, ..Default::default() };
         let (mut holder, mut hs) = (obj, s);
-        for depth in 0..3 {
+        let mut chain = [0; crate::vm::CHAIN];
+        for depth in 0..=crate::vm::CHAIN {
             if let Some((loc, attrs)) = self.find_own(holder, key) {
                 if attrs & shape::NATIVE != 0 {
                     e.kind = 7;
@@ -3252,14 +3247,14 @@ impl Vm {
                     e.kind = 1;
                     e.off &= !IC_OUT;
                 }
-                return Some(e);
+                return self.chained(e, depth, chain);
             }
             let p = shape::proto(&self.heap, hs);
             if p == Value::NULL {
                 e.kind = 9;
-                return Some(e);
+                return self.chained(e, depth, chain);
             }
-            if depth == 2 || !self.heap_is_object(p) {
+            if depth == crate::vm::CHAIN || !self.heap_is_object(p) {
                 return None;
             }
             let ps = self.shape_of(p);
@@ -3272,10 +3267,33 @@ impl Vm {
             if depth == 1 {
                 e.mid = hs.0;
             }
+            chain[depth] = ps.0;
             (holder, hs) = (p, ps);
             (e.holder, e.holder_shape) = (p.0, ps.0);
         }
         None
+    }
+
+    /// depth 段の鎖をたどった IC。3 段以上なら、鎖を chains に置く
+    fn chained(&mut self, mut e: bytecode::Ic, depth: usize, chain: [u32; crate::vm::CHAIN]) -> Option<bytecode::Ic> {
+        if depth > 2 {
+            e.kind = match e.kind {
+                2 => 10,
+                9 => 11,
+                _ => 12,
+            };
+            // 同じ所の並びを続けて引くことが多い
+            let at = self.chains.iter().rev().take(8).position(|c| *c == chain).map(|i| self.chains.len() - 1 - i);
+            e.mid = match at {
+                Some(i) => i as u32,
+                None if self.chains.len() < crate::vm::CHAINS => {
+                    self.chains.push(chain);
+                    self.chains.len() as u32 - 1
+                }
+                None => return None,
+            };
+        }
+        Some(e)
     }
 
     /// holder の中の位置を IC の off に（インラインはバイト数、props は IC_OUT | 番号）
@@ -3364,7 +3382,7 @@ impl Vm {
         if let Some(e) = self.learn_set(obj, key, before, ic, code, false) {
             self.set_cache[slot] = (key.0, e);
         } else if self.shape_of(obj) == before {
-            if let Some(e) = self.find_ic(obj, key).filter(|e| e.kind == 6) {
+            if let Some(e) = self.find_ic(obj, key).filter(|e| matches!(e.kind, 6 | 12)) {
                 self.set_cache[slot] = (key.0, e);
             }
         }
@@ -3383,11 +3401,36 @@ impl Vm {
         Ok(())
     }
 
+    /// 計算したキー（to_key の結果）で書く
+    pub(crate) fn set_by_key(&mut self, obj: Value, key: Value, v: Value, strict: bool) -> R<()> {
+        if key.is_smi() || !self.heap_is_object(obj) {
+            return self.put_value(obj, key, v, strict);
+        }
+        let before = self.shape_of(obj);
+        let slot = Self::prop_slot(before.0, key);
+        let (k, e) = self.set_cache[slot];
+        if k == key.0 && e.shape == before.0 && self.ic_write(obj, &e, v) {
+            return Ok(());
+        }
+        self.put_value(obj, key, v, strict)?;
+        if let Some(e) = self.find_set(obj, key, before, false) {
+            self.set_cache[slot] = (key.0, e);
+        }
+        Ok(())
+    }
+
     /// define は、プロトタイプを見ずに足したか
     fn learn_set(&mut self, obj: Value, key: Value, before: Value, ic: u32, code: *mut Code, define: bool) -> Option<bytecode::Ic> {
         if unsafe { &*code }.ics.is_empty() {
             return None;
         }
+        let e = self.find_set(obj, key, before, define)?;
+        unsafe { &mut *code }.set_ic(ic, e);
+        Some(e)
+    }
+
+    /// 形が before だった obj に key を書いた後で、その書き込みを IC の形にする
+    fn find_set(&mut self, obj: Value, key: Value, before: Value, define: bool) -> Option<bytecode::Ic> {
         let after = self.shape_of(obj);
         if shape::is_dict(&self.heap, after) || self.obj_kind(obj) == ObjKind::Proxy || key.is_smi() || self.is_exotic_host(obj) {
             return None;
@@ -3398,7 +3441,7 @@ impl Vm {
         }
         let rel = off.wrapping_sub(obj.off());
         let inline = rel < shape::instance_size(&self.heap, after) as u32;
-        let e = if before == after {
+        Some(if before == after {
             if inline {
                 bytecode::Ic { shape: after.0, kind: 0, off: rel, holder: 0, holder_shape: 0, mid: 0 }
             } else {
@@ -3417,9 +3460,7 @@ impl Vm {
             bytecode::Ic { shape: before.0, kind, off, holder: guard as u32, holder_shape: after.0, mid: self.guards[guard] }
         } else {
             return None;
-        };
-        unsafe { &mut *code }.set_ic(ic, e);
-        Some(e)
+        })
     }
 
     /// obj への代入で key を足すとき、プロトタイプのどれも（setter や書き込めないプロパティで）関わらないか
@@ -3679,6 +3720,38 @@ impl Vm {
     #[inline(always)]
     fn for_in_slot(s: Value) -> usize {
         (s.off() >> 3) as usize & (crate::vm::FOR_IN_CACHE - 1)
+    }
+
+    /// for-in を始める。regs の先頭から、対象、キーの一覧、次の番号を置く
+    pub(crate) fn for_in_prepare(&mut self, v: Value, regs: *mut Value) -> R<()> {
+        let o = self.to_object(v)?;
+        let keys = self.for_in_keys(o)?;
+        for (i, v) in [o, keys, Value::smi(0)].into_iter().enumerate() {
+            unsafe { *regs.add(i) = v };
+        }
+        Ok(())
+    }
+
+    /// for-in の次のキー
+    pub(crate) fn for_in_next(&mut self, regs: *mut Value) -> R<Option<Value>> {
+        let (o, keys, at) = unsafe { (*regs, *regs.add(1), &mut *regs.add(2)) };
+        // 一覧を作ったときの形のままなら、どのキーも o 自身に残っている
+        let s = self.shape_of(o);
+        let e = &self.for_in_cache[Self::for_in_slot(s)];
+        let kept = e.shape == s.0 && e.keys == keys;
+        for i in at.as_smi() as u32..self.array_len(keys) {
+            *at = Value::smi(i as i32 + 1);
+            let k = self.array_get(keys, i);
+            if kept {
+                return Ok(Some(k));
+            }
+            // 途中で消されたキーは飛ばす
+            let key = self.to_key(k)?;
+            if self.has_property(o, key)? {
+                return Ok(Some(k));
+            }
+        }
+        Ok(None)
     }
 
     /// o のキーが形だけで決まるなら、一覧を使い回す

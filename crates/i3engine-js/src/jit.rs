@@ -282,14 +282,23 @@ extern "sysv64" fn h_set_ic(cx: &mut Ctx, obj: Value, ic: u32, v: Value, key: Va
     0
 }
 
+impl Vm {
+    /// シンボルか、キーの形になっている文字列
+    fn is_named(&self, key: Value) -> bool {
+        key.is_ref() && key.off() >= Value::FIXED_END && {
+            let k = self.heap.r32(key.off());
+            k & 0xff == header(Kind::Symbol, 0) || k & 0xff <= header(Kind::Str2, 0) && k & 0xff >= header(Kind::Str1, 0) && k >> 8 & 3 == crate::string::INTERNED
+        }
+    }
+}
+
 extern "sysv64" fn h_get_index(cx: &mut Ctx, obj: Value, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
-    let v = if key.is_ref() && key.off() >= Value::FIXED_END && vm.heap.is_object(obj) {
-        // 形とキーで引く表。文字列は、キーの形になっているものだけ
-        let (h, k) = (vm.heap.r32(obj.off()), vm.heap.r32(key.off()));
-        let named = k & 0xff == header(Kind::Symbol, 0) || k & 0xff <= header(Kind::Str2, 0) && k & 0xff >= header(Kind::Str1, 0) && k >> 8 & 3 == crate::string::INTERNED;
+    let v = if vm.is_named(key) && vm.heap.is_object(obj) {
+        // 形とキーで引く表
+        let h = vm.heap.r32(obj.off());
         let (at, e) = vm.prop_cache[Vm::prop_slot(h, key)];
-        if named && at == key.0 && e.shape == h { vm.ic_read(obj, &e) } else { None }
+        if at == key.0 && e.shape == h { vm.ic_read(obj, &e) } else { None }
     } else {
         vm.fast_get_index(obj, key)
     };
@@ -298,7 +307,13 @@ extern "sysv64" fn h_get_index(cx: &mut Ctx, obj: Value, key: Value) -> u32 {
 
 extern "sysv64" fn h_set_index(cx: &mut Ctx, obj: Value, key: Value, v: Value) -> u32 {
     cx.acc = v;
-    unsafe { &mut *cx.vm }.fast_set_index(obj, key, v) as u32
+    let vm = unsafe { &mut *cx.vm };
+    if !vm.is_named(key) || !vm.heap.is_object(obj) {
+        return vm.fast_set_index(obj, key, v) as u32;
+    }
+    let h = vm.heap.r32(obj.off());
+    let (at, e) = vm.set_cache[Vm::prop_slot(h, key)];
+    (at == key.0 && e.shape == h && vm.ic_write(obj, &e, v)) as u32
 }
 
 extern "sysv64" fn h_strict_eq(cx: &mut Ctx, a: Value, b: Value) -> u32 {
@@ -397,7 +412,7 @@ fn handled(op: Op) -> bool {
             | Op::ArrayPush | Op::ArrayPushHole | Op::ToKeyOf | Op::ToKey | Op::ToNumeric | Op::InstanceOf | Op::Add | Op::Sub | Op::Mul
             | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Eq | Op::NotEq
             | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::GetNamed | Op::GetNamedAcc | Op::SetNamed | Op::DefineNamed | Op::GetKeyed
-            | Op::SetKeyed | Op::LdaGlobal | Op::Call
+            | Op::SetKeyed | Op::LdaGlobal | Op::Call | Op::ForInPrepare | Op::ForInNext | Op::ToStringOp
     )
 }
 
@@ -475,6 +490,13 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
         Op::Le => Value::bool(vm.less_than(acc, reg(0), false)?.map(|b| !b).unwrap_or(false)),
         Op::Gt => Value::bool(vm.less_than(acc, reg(0), false)?.unwrap_or(false)),
         Op::Ge => Value::bool(vm.less_than(reg(0), acc, true)?.map(|b| !b).unwrap_or(false)),
+        Op::ForInPrepare => {
+            vm.for_in_prepare(acc, unsafe { regs.add(r16(0) as usize) })?;
+            acc
+        }
+        // 終わりは HOLE
+        Op::ForInNext => vm.for_in_next(unsafe { regs.add(r16(0) as usize) })?.unwrap_or(Value::HOLE),
+        Op::ToStringOp => vm.to_string(acc)?,
         Op::GetNamed => vm.get_named_slow(reg(0), c.consts[r32(2) as usize], r32(6), code)?,
         Op::GetNamedAcc => vm.get_named_slow(acc, c.consts[r32(0) as usize], r32(4), code)?,
         Op::SetNamed => {
@@ -497,7 +519,7 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
                 return Ok(false);
             }
             let key = vm.to_key(reg(2))?;
-            vm.put_value(reg(0), key, acc, c.flags & bytecode::STRICT != 0)?;
+            vm.set_by_key(reg(0), key, acc, c.flags & bytecode::STRICT != 0)?;
             acc
         }
         Op::LdaGlobal => match vm.global_get(c.consts[r32(0) as usize], r32(4), code)? {
@@ -2088,6 +2110,25 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 if op == Op::ArrayPush { j.a.store(m, ACC) } else { j.a.store_imm(m, Value::HOLE.0) }
                 j.a.alu_imm(0, DX, 2);
                 j.a.store(cell(AX, shape::fixed_offset(0)), DX);
+            }
+            Op::ForInNext => {
+                j.a.imm(SI, pc as u32);
+                j.a.call_label(op_stub);
+                j.a.alu_imm(7, ACC, Value::HOLE.0 as i32);
+                j.a.jcc(NE, next);
+                j.a.imm(ACC, Value::UNDEFINED.0);
+                j.a.jmp(r32(at + 2) as usize);
+            }
+            Op::EndFinally => {
+                j.a.load(AX, reg(r16(at)));
+                j.a.alu_imm(7, AX, Value::smi(1).0 as i32);
+                j.a.jcc(E, exit);
+            }
+            Op::RequireCoercible => {
+                j.a.alu_imm(7, ACC, Value::UNDEFINED.0 as i32);
+                j.a.jcc(E, exit);
+                j.a.alu_imm(7, ACC, Value::NULL.0 as i32);
+                j.a.jcc(E, exit);
             }
             Op::Nop => {}
             _ if handled(op) => j.a.jmp(exit),

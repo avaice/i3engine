@@ -58,6 +58,10 @@ values_struct!(Atoms {
 const SHAPE_CACHE: usize = 64;
 /// guards の数（2 の累乗。末尾の 1 つを除く）
 pub(crate) const GUARDS: usize = 256;
+/// IC で扱うプロトタイプの鎖の長さ（HTML の要素が 6）
+pub(crate) const CHAIN: usize = 6;
+/// chains の数の上限
+pub(crate) const CHAINS: usize = 1 << 14;
 /// prop_cache の数（2 の累乗）
 pub(crate) const PROP_CACHE: usize = 512;
 /// lookup_cache の数（2 の累乗）
@@ -248,6 +252,8 @@ pub struct Vm {
     /// 代入でプロパティを足す IC を無効にする（プロトタイプの setter を飛ばさないように）。
     /// 末尾は、プロトタイプを見ずに足すもの（オブジェクトリテラル）用で、進まない
     pub(crate) guards: Vec<u32>,
+    /// 長いプロトタイプの鎖の IC が指す、プロトタイプの形の並び（足りない所は 0）。GC で空にする
+    pub(crate) chains: Vec<[u32; CHAIN]>,
     /// 形とキーから引く、自身のプロパティの (形, キー, (スロット番号, 属性)) の表。GC で空にする
     pub(crate) lookup_cache: Vec<(u32, u32, Option<(u32, u32)>)>,
     /// 形から引く、for-in のキーの一覧の表。GC で空にする
@@ -373,6 +379,7 @@ impl Vm {
             prop_cache: alloc::vec![Default::default(); PROP_CACHE],
             set_cache: alloc::vec![Default::default(); PROP_CACHE],
             guards: alloc::vec![0; GUARDS + 1],
+            chains: Vec::new(),
             lookup_cache: alloc::vec![Default::default(); LOOKUP_CACHE],
             for_in_cache: alloc::vec![Default::default(); FOR_IN_CACHE],
             gc_stress: 0,
@@ -864,6 +871,7 @@ impl Vm {
         self.shape_cache = [(0, 0, 0); SHAPE_CACHE];
         self.prop_cache.fill(Default::default());
         self.set_cache.fill(Default::default());
+        self.chains.clear();
         self.lookup_cache.fill(Default::default());
         self.for_in_cache.fill(Default::default());
         let heap = &self.heap;
