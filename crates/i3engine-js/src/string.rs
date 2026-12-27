@@ -23,7 +23,15 @@ pub enum Chars<'a> {
     Utf16(&'a [u16]),
 }
 
-impl Chars<'_> {
+impl<'a> Chars<'a> {
+    /// a..b の部分
+    pub fn part(&self, a: usize, b: usize) -> Chars<'a> {
+        match *self {
+            Chars::Latin1(x) => Chars::Latin1(&x[a..b]),
+            Chars::Utf16(x) => Chars::Utf16(&x[a..b]),
+        }
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         match self {
