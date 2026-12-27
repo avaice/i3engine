@@ -987,13 +987,14 @@ pub(crate) struct Lazy<'a> {
     // 1 要素だけで済むことが多い。最初の 1 件は木を確保せずに持つ。
     first: Cell<Option<(u32, ElemInfo)>>,
     map: RefCell<BTreeMap<u32, ElemInfo>>,
-    /// MANY を超える要素を見たら、番号で引く表に移す（flags が 0 ならまだ作っていない）
+    /// 文書の要素の多くを見たら、番号で引く表に移す（flags が 0 ならまだ作っていない）
     dense: RefCell<Vec<ElemInfo>>,
     pool: RefCell<Vec<u32>>,
 }
 
-/// 文書の大きさの表を作るのに見合う、見た要素の数
-const MANY: usize = 32;
+/// 見た要素がノードの数のこの割合（分の 1）を超えたら、文書の大きさの表を作る。
+/// 表を作る手間は、見た要素の数に見合う分で収まる（closest などが大きな文書で遅くならない）
+const SPARSE: usize = 64;
 
 impl<'a> Lazy<'a> {
     pub fn new(doc: &'a Document) -> Lazy<'a> {
@@ -1028,6 +1029,7 @@ impl<'a> Lazy<'a> {
     }
 
     /// 要素の情報のうち、名前と名前空間だけ
+    #[inline(always)]
     fn kind(&self, n: u32) -> ElemInfo {
         let (doc, id) = (self.doc, NodeId(n));
         if doc.kind(id) != NodeKind::Element {
@@ -1043,6 +1045,7 @@ impl<'a> Lazy<'a> {
     }
 
     /// 作ってある要素の情報
+    #[inline(always)]
     fn cached(&self, n: u32) -> Option<ElemInfo> {
         let dense = self.dense.borrow();
         if !dense.is_empty() {
@@ -1053,7 +1056,14 @@ impl<'a> Lazy<'a> {
     }
 
     fn get(&self, n: u32) -> ElemInfo {
-        if let Some(e) = self.cached(n) {
+        // 多くの要素を見るとき、ここが最も通る
+        let many = !self.dense.borrow().is_empty();
+        if many {
+            let e = self.dense.borrow()[n as usize];
+            if e.flags != 0 {
+                return e;
+            }
+        } else if let Some(e) = self.cached(n) {
             return e;
         }
         let doc = self.doc;
@@ -1099,14 +1109,14 @@ impl<'a> Lazy<'a> {
                 e.flags |= E_LAST;
             }
         }
-        if !self.dense.borrow().is_empty() {
+        if many {
             self.dense.borrow_mut()[n as usize] = e;
         } else if self.first.get().is_none() {
             self.first.set(Some((n, e)));
         } else {
             let mut map = self.map.borrow_mut();
             map.insert(n, e);
-            if map.len() > MANY {
+            if map.len() > 32.max(doc.len() / SPARSE) {
                 let mut dense = alloc::vec![ElemInfo::default(); doc.len()];
                 for (n, e) in core::mem::take(&mut *map).into_iter().chain(self.first.get()) {
                     dense[n as usize] = e;
@@ -1514,8 +1524,9 @@ impl<'a> Matcher<'a> {
         if el == self.host {
             return self.simple_host(c, el, scope);
         }
-        // 祖先は何度も見るので、作ってある情報があればそれを使う
+        // 祖先は何度も見るので、作ってある情報があればそれを使う。表があるほど多く見るときは、情報を作る方が速い
         if let Info::Lazy(l) = self.info
+            && l.dense.borrow().is_empty()
             && l.cached(el).is_none()
         {
             match c {
