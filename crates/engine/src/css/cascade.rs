@@ -1178,6 +1178,15 @@ impl Styles {
     }
 }
 
+// 行の高さ（normal は font-size の 1.2 倍とみなす）
+fn line_height(text: &TextStyle) -> i32 {
+    match text.line_height {
+        LineHeight::Normal => (text.font_size as i64 * 6 / 5) as i32,
+        LineHeight::Number(n) => value::clamp_i32((n as i64 * text.font_size as i64) >> 16),
+        LineHeight::Length(v) => v,
+    }
+}
+
 fn finish_box(mut b: BoxStyle, color: Color) -> BoxStyle {
     // 線を引かないなら色は使わないので、同じ値にそろえる（まとめやすくする）
     if b.text_decoration_line == 0 {
@@ -1215,6 +1224,29 @@ struct Matched {
     block: u32,
     important: bool,
     ua: bool,
+}
+
+/// 親のスタイルと当てはまったブロックの並びから求めた、スタイルの番号
+struct StyleResults {
+    keys: ListInterner<u64>,
+    ids: Vec<u32>,
+}
+
+impl StyleResults {
+    /// 差分更新のために覚えておく数の上限
+    const KEPT: usize = 2048;
+    /// 覚えておくキーの長さの合計の上限
+    const KEPT_LEN: usize = 1 << 16;
+
+    fn new() -> StyleResults {
+        StyleResults { keys: ListInterner::new(), ids: Vec::new() }
+    }
+
+    /// 次の差分更新に引き継ぐ。多すぎれば捨てる
+    fn keep(&mut self) -> StyleResults {
+        let kept = core::mem::replace(self, StyleResults::new());
+        if kept.ids.len() > StyleResults::KEPT || kept.keys.items.len() > StyleResults::KEPT_LEN { StyleResults::new() } else { kept }
+    }
 }
 
 /// 区別するレイヤーの数の上限
@@ -1378,8 +1410,9 @@ struct Computer<'a> {
     match_cache: MatchCache,
     // 使い回しの表。どれも、鍵の中身そのものを比べて引く（ハッシュが同じだけでは使い回さない）
     keybuf: Vec<u64>,
-    style_keys: ListInterner<u64>,
-    style_results: Vec<u32>,
+    results: StyleResults,
+    /// この計算でしか通じない宣言（style 属性など）を含むもの
+    local_results: StyleResults,
     shape_table: Table,
     shape_reps: Vec<u32>,
     chains: Interner<(u32, u32)>,
@@ -1780,8 +1813,8 @@ impl<'a> Computer<'a> {
             current: Color::BLACK,
             match_cache: MatchCache::new(),
             keybuf: Vec::new(),
-            style_keys: ListInterner::new(),
-            style_results: Vec::new(),
+            results: StyleResults::new(),
+            local_results: StyleResults::new(),
             shape_table: Table::new(),
             shape_reps: Vec::new(),
             chains: Interner::new(),
@@ -2960,19 +2993,22 @@ impl<'a> Computer<'a> {
         for m in matched.iter() {
             key.push((m.block as u64) << 32 | (m.level as u64 & 0x7FFF_FFFF) << 1 | m.important as u64);
         }
-        let kid = self.style_keys.intern(&key) as usize;
+        let local = matched.iter().any(|m| m.block & LOCAL != 0);
+        let results = if local { &mut self.local_results } else { &mut self.results };
+        let kid = results.keys.intern(&key) as usize;
         self.keybuf = key;
-        if self.style_results.len() <= kid {
-            self.style_results.resize(kid + 1, NONE);
+        if results.ids.len() <= kid {
+            results.ids.resize(kid + 1, NONE);
         }
-        let known = self.style_results[kid];
+        let known = results.ids[kid];
         if known != NONE && self.plain & 4 == 0 {
             self.styles.stats.reused += 1;
             return known;
         }
         self.styles.stats.cascaded += 1;
         let id = self.cascade(matched, parent_style, pseudo);
-        self.style_results[kid] = id;
+        let results = if local { &mut self.local_results } else { &mut self.results };
+        results.ids[kid] = id;
         id
     }
 
@@ -3188,12 +3224,8 @@ impl<'a> Computer<'a> {
                 self.apply_text(&mut w.text, &d, &parent_text, &initial_text, &units);
             }
         }
-        // lh は、この要素の line-height（normal は font-size の 1.2 倍とみなす）
-        units.lh = match w.text.line_height {
-            LineHeight::Normal => (w.text.font_size as i64 * 6 / 5) as i32,
-            LineHeight::Number(n) => value::clamp_i32((n as i64 * w.text.font_size as i64) >> 16),
-            LineHeight::Length(v) => v,
-        };
+        // lh は、この要素の line-height
+        units.lh = line_height(&w.text);
         if is_root {
             units.rlh = units.lh;
             self.units.rlh = units.lh;

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::*;
 use crate::atoms_gen::atom as k;
 use crate::dom::{Changes, NONE as DNONE};
-use super::super::selector::{HasLog, NO_LIST, NthKind, Selectors};
+use super::super::selector::{HasLog, NO_LIST, NthKind, Selector, Selectors};
 
 // 要素の「文脈での役割」。セレクタの右端以外の複合セレクタが、どの要素のスタイルに影響するか
 const ANC: u8 = 1; // 子孫（左側の複合セレクタが祖先として使われる）
@@ -40,11 +40,36 @@ pub(super) struct Deps {
     first_last: bool,
     empty: bool,
     state_used: bool,
-    /// 状態・構造の擬似クラスが、どの役割の複合セレクタで使われているか
-    state_ctx: u8,
+    /// 状態の擬似クラスがある複合セレクタのうち、ほかの要素に響くもの（場所と響く範囲 → 頼る状態）
+    state_keys: BTreeMap<StateKey, u16>,
+    /// 構造の擬似クラスが、どの役割の複合セレクタで使われているか
     struct_ctx: u8,
     /// アトム（クラス・ID・属性名）ごとの、文脈での使われ方
     ctx: Vec<u8>,
+}
+
+/// 状態の擬似クラスがある複合セレクタ。名前・ID・クラスが合わない要素の状態が変わっても、当てはまり方は変わらない
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StateKey {
+    /// `Selectors::comps` の範囲。空なら、どの要素にも合うとみなす
+    start: u32,
+    end: u32,
+    cat: u8,
+}
+
+/// `state_keys` の数の上限。超えた分は、範囲を空にしてまとめる
+const STATE_KEYS: usize = 1024;
+
+impl StateKey {
+    fn matches(&self, sels: &Selectors, info: &ElemInfo, classes: &[u32]) -> bool {
+        let classes = &classes[info.class_start as usize..(info.class_start + info.class_count as u32) as usize];
+        sels.comps[self.start as usize..self.end as usize].iter().all(|k| match *k {
+            Comp::Tag { lower, exact } => info.tag == if info.flags & E_HTML != 0 { lower.as_u32() } else { exact.as_u32() },
+            Comp::Id(a) => info.id == a.as_u32(),
+            Comp::Class(a) => classes.contains(&a.as_u32()),
+            _ => true,
+        })
+    }
 }
 
 impl Deps {
@@ -67,17 +92,17 @@ impl Deps {
             first_last: false,
             empty: false,
             state_used: false,
-            state_ctx: 0,
+            state_keys: BTreeMap::new(),
             struct_ctx: 0,
             ctx: alloc::vec![0; n_atoms],
         };
         for e in entries {
             let s = &sels.sels[e as usize];
-            d.scan_sel(sels, sels.comps(s), 0, 0);
+            d.scan_sel(sels, s, 0, 0);
         }
         // @scope の根と外は、その子孫すべてに響く
         for s in ranges.flat_map(|l| sels.list(l)) {
-            d.scan_sel(sels, sels.comps(s), ANC, 0);
+            d.scan_sel(sels, s, ANC, 0);
         }
         d
     }
@@ -92,15 +117,21 @@ impl Deps {
         }
     }
 
-    fn scan_sel(&mut self, sels: &Selectors, comps: &[Comp], init: u8, depth: u32) {
+    fn scan_sel(&mut self, sels: &Selectors, sel: &Selector, init: u8, depth: u32) {
         if depth > 16 {
             self.has = true; // 深すぎるものは安全側に倒す
             return;
         }
         let sib_of = |cat: u8| SIB | if cat & (ANC | SIBF) != 0 { SIBF } else { 0 };
         let (mut cat, mut nexts) = (init, 0u8);
-        for c in comps {
-            match *c {
+        // 今の複合セレクタの始まりと、頼る状態
+        let (mut start, mut bits) = (sel.start, 0);
+        for (i, &c) in (sel.start..).zip(sels.comps(sel)) {
+            if let Comp::Comb(_) = c {
+                self.state_key(StateKey { start, end: i, cat }, core::mem::take(&mut bits));
+                start = i + 1;
+            }
+            match c {
                 Comp::Comb(Comb::Descendant | Comb::Child | Comb::Slot | Comb::Part) => cat = ANC,
                 Comp::Comb(Comb::Next) => {
                     nexts = nexts.saturating_add(1);
@@ -117,7 +148,10 @@ impl Deps {
                     self.mark(lower, cat);
                     self.mark(exact, cat);
                 }
-                Comp::Pc(pc) => self.pc(pc, cat),
+                Comp::Pc(pc) => {
+                    bits |= state_bits(pc);
+                    self.pc(pc, cat)
+                }
                 Comp::Nth { kind, of, .. } => {
                     self.struct_ctx |= cat;
                     match kind {
@@ -127,18 +161,18 @@ impl Deps {
                     if of != NO_LIST {
                         self.nth_of = true;
                         for s in sels.list(of) {
-                            self.scan_sel(sels, sels.comps(s), cat | sib_of(cat), depth + 1);
+                            self.scan_sel(sels, s, cat | sib_of(cat), depth + 1);
                         }
                     }
                 }
                 Comp::Is(l) | Comp::Not(l) | Comp::Host(l) => {
                     for s in sels.list(l) {
-                        self.scan_sel(sels, sels.comps(s), cat, depth + 1);
+                        self.scan_sel(sels, s, cat, depth + 1);
                     }
                 }
                 Comp::HostContext(l) => {
                     for s in sels.list(l) {
-                        self.scan_sel(sels, sels.comps(s), ANC, depth + 1);
+                        self.scan_sel(sels, s, ANC, depth + 1);
                     }
                 }
                 Comp::Has(l) => {
@@ -156,6 +190,7 @@ impl Deps {
                 _ => {}
             }
         }
+        self.state_key(StateKey { start, end: sel.start + sel.len, cat }, bits);
         self.next_k = self.next_k.max(nexts);
         // 兄弟の位置は、右端の要素の左側にあるものすべてに響く
         if self.later {
@@ -210,12 +245,25 @@ impl Deps {
         }
     }
 
+    // 複合セレクタが頼る状態を覚える
+    fn state_key(&mut self, mut key: StateKey, bits: u16) {
+        self.state_used |= bits != 0;
+        if bits == 0 || key.cat == 0 {
+            return;
+        }
+        if self.state_keys.len() >= STATE_KEYS && !self.state_keys.contains_key(&key) {
+            (key.start, key.end) = (0, 0);
+        }
+        *self.state_keys.entry(key).or_default() |= bits;
+    }
+
+    // info の要素の状態 bits が変わったとき、響きうる範囲
+    fn state_ctx(&self, sels: &Selectors, bits: u16, info: &ElemInfo, classes: &[u32]) -> u8 {
+        self.state_keys.iter().filter(|&(k, on)| on & bits != 0 && k.matches(sels, info, classes)).fold(0, |cat, (k, _)| cat | k.cat)
+    }
+
     fn pc(&mut self, pc: Pc, cat: u8) {
         match pc {
-            Pc::Hover | Pc::Active | Pc::Focus | Pc::FocusWithin | Pc::Target => {
-                self.state_used = true;
-                self.state_ctx |= cat;
-            }
             Pc::Empty => {
                 self.empty = true;
                 self.struct_ctx |= cat;
@@ -245,6 +293,18 @@ impl Deps {
                 }
             }
         }
+    }
+}
+
+// 擬似クラスが頼る、要素の状態の印
+fn state_bits(pc: Pc) -> u16 {
+    match pc {
+        Pc::Hover => E_HOVER,
+        Pc::Active => E_ACTIVE,
+        Pc::Focus | Pc::FocusVisible => E_FOCUS,
+        Pc::FocusWithin => E_FOCUS | E_FOCUS_WITHIN,
+        Pc::Target => E_TARGET,
+        _ => 0,
     }
 }
 
@@ -303,6 +363,7 @@ pub(super) struct Live {
     mark_cur: u32,
     explicit: Vec<u16>,
     has_log: Option<HasLog>,
+    results: StyleResults,
 }
 
 /// `Cascade::update` の結果
@@ -513,6 +574,7 @@ impl<'a> Computer<'a> {
             mark_cur: 0,
             explicit: core::mem::take(&mut self.explicit),
             has_log: self.match_cache.has_log.take(),
+            results: self.results.keep(),
         };
         let mut styles = self.styles;
         let mut live = live;
@@ -697,13 +759,14 @@ impl<'a> Computer<'a> {
     }
 
     // 祖先のブルームフィルタの印を足す・外す
-    // 全体のフォントの大きさ（rem の基準）
+    // 文書の根の要素の、フォントの大きさと行の高さ（rem と rlh の基準）
     fn root_units(&mut self) {
         if self.root != DNONE {
             let rs = self.styles.node_style[self.root as usize];
             if rs != NONE {
                 let ids = self.styles.ids.items[rs as usize];
-                self.units.rem = self.styles.text.items[ids.text as usize].font_size;
+                let text = &self.styles.text.items[ids.text as usize];
+                (self.units.rem, self.units.rlh) = (text.font_size, line_height(text));
             }
         }
     }
@@ -809,6 +872,7 @@ impl<'a> Cascade<'a> {
         c.resume = true;
         c.explicit = core::mem::take(&mut live.explicit);
         c.match_cache.has_log = live.has_log.take();
+        c.results = live.results.keep();
         if let Some(l) = &mut c.match_cache.has_log {
             l.next_pass();
         }
@@ -832,6 +896,7 @@ impl<'a> Cascade<'a> {
         };
         live.explicit = core::mem::take(&mut c.explicit);
         live.has_log = c.match_cache.has_log.take();
+        live.results = c.results.keep();
         let mut s = c.styles;
         live.info = c.info;
         live.classes = c.classes;
@@ -1112,17 +1177,17 @@ impl<'a> Cascade<'a> {
         // ---- 状態の印を付け直す ----
         c.mark_states(states);
         let new_chain = c.state_chain(states);
-        let mut state_changed: Vec<u32> = Vec::new();
+        // (要素, 変わった状態)
+        let mut state_changed: Vec<(u32, u16)> = Vec::new();
         for &(n, old) in &before {
-            if c.info[n as usize].flags & STATE_BITS != old {
-                state_changed.push(n);
-            }
+            state_changed.push((n, c.info[n as usize].flags & STATE_BITS ^ old));
         }
         for &n in &new_chain {
-            if !before.iter().any(|b| b.0 == n) && c.info[n as usize].flags & STATE_BITS != 0 {
-                state_changed.push(n);
+            if !before.iter().any(|b| b.0 == n) {
+                state_changed.push((n, c.info[n as usize].flags & STATE_BITS));
             }
         }
+        state_changed.retain(|s| s.1 != 0);
         live.state_nodes = new_chain;
 
         // ---- 計算し直す根を集める ----
@@ -1258,10 +1323,10 @@ impl<'a> Cascade<'a> {
         }
         // 状態
         if deps.state_used {
-            for &n in &state_changed {
+            for &(n, bits) in &state_changed {
                 if ok(c, NodeId(n)) {
-                    let (a, s) = (deps.state_ctx & ANC != 0, deps.state_ctx & SIB != 0);
-                    state_like(&mut plan, doc, deps, n, a, s, deps.state_ctx & SIBF != 0, false);
+                    let cat = deps.state_ctx(&self.sheets.selectors, bits, &c.info[n as usize], &c.classes);
+                    state_like(&mut plan, doc, deps, n, cat & ANC != 0, cat & SIB != 0, cat & SIBF != 0, false);
                 }
             }
         }
@@ -1287,7 +1352,7 @@ impl<'a> Cascade<'a> {
                 }
             }
             if deps.has_state {
-                has_points.extend_from_slice(&state_changed);
+                has_points.extend(state_changed.iter().map(|s| s.0));
             }
             if deps.has_estate {
                 has_points.extend(changes.states.iter().map(|n| n.0));

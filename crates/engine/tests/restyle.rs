@@ -85,7 +85,7 @@ const SELECTORS: &[&str] = &[
     ":first-child", ":last-child", ":only-child", ":nth-child(2n+1)", ":nth-child(2)", ":nth-last-child(2)",
     "li:first-child", "li:last-child", ".c1:first-child span", ".c1:nth-child(odd) .c2", "div:first-of-type",
     "p:last-of-type", ":not(.c1)", ".c2:not(.c3)", ":is(.c1, .c2) > .c3", ".c1 + .c2 .c3", ".c1 ~ .c2 span",
-    ".c1:hover", ".c1:hover .c2", ".c1:hover + .c2", ":focus-within", "a:hover span", ".c3:empty", "div:empty + p",
+    ".c1:hover", ".c1:hover .c2", ":is(.c3:hover, b) .c1", ":not(.c2:focus) > .c4", "div#i1:focus-within a", ".c1:hover + .c2", ":focus-within", "a:hover span", ".c3:empty", "div:empty + p",
     "[data-x] .c1", "[data-x=v] + li", ".c2:nth-child(2 of .c1)", "ul li:nth-child(3n) a", "section > :first-child",
     "body > div", "#i3 span", "#i4 + *", ".c1 *", ".c3 > * + *", ".c4:nth-last-child(1) .c1",
     // :has()
@@ -101,6 +101,7 @@ const DECLS: &[&str] = &[
     "width: 50%", "display: none", "display: block", "display: inline", "display: flex", "font-size: 20px",
     "font-size: 2em", "font-size: 120%", "background-color: #abcdef", "padding-top: 3px", "text-align: center",
     "color: green !important", "position: absolute", "float: left", "margin-top: 1em", "width: 3rem",
+    "width: 2rlh", "height: 1lh", "line-height: 2", "line-height: 30px",
 ];
 
 fn random_css(r: &mut Rng) -> String {
@@ -430,7 +431,7 @@ fn mutate(r: &mut Rng, d: &mut Document, log: &mut Vec<String>) {
 
 // shadow の中のスタイルシートのセレクタ
 const SHADOW_SELECTORS: &[&str] = &[
-    ":host", ":host(.c1)", ":host(:hover)", ":host(.c2) .c1", ":host > div", ":host-context(.c3) span", ":host(:not(.c4)) b",
+    ":host", ":host(.c1)", ":host(:hover)", ":host(.c3:focus) .c2", ":host(.c2) .c1", ":host > div", ":host-context(.c3) span", ":host(:not(.c4)) b",
     "::slotted(*)", "::slotted(.c1)", ".c2 ::slotted(span)", "slot::slotted(.c3)", ".c1 + slot::slotted(div)", ":host(.c1) ::slotted(p)",
     ":not(:host)", "* > *", "slot", "div slot", ":host::part(a)", ":is(:host, .c1)", "::slotted(:first-child)",
     ":host:has(.c1)", ":host(.c2):has(> .c3)", ":host:has(.c1 + .c2)",
@@ -683,4 +684,40 @@ fn stylesheet_insert_and_remove() {
     assert!(sheets.removed_rules() > 0);
     let fresh = c.compute(&d, &states);
     check(&d, &styles, &fresh, "sheets");
+}
+
+#[test]
+fn root_units_survive_partial_updates() {
+    let mut d = engine::parse(b"<!doctype html><html><body><input id=a><input id=b></body></html>");
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add("html { font-size: 20px; line-height: 2 } input:focus { padding-top: 1rlh; margin-top: 1rem }", Origin::Author, None);
+    let cascade = sheets.cascade(&Env::default());
+    let mut states = States::default();
+    let mut styles = cascade.compute_live(&d, &states);
+    for id in ["a", "b", "a"] {
+        states.focus = Some(by_id(&d, id));
+        let ch = d.take_changes();
+        let up = cascade.update(&mut styles, &d, &states, &ch);
+        assert!(!up.full, "{up:?}");
+        check(&d, &styles, &cascade.compute(&d, &states), id);
+    }
+}
+
+#[test]
+fn many_state_selectors() {
+    // 覚えておく数の上限を超えても、当てはまり方の変化を見落とさない
+    let mut css: String = (0..3000).map(|i| format!(".k{i}:hover:focus b {{ color: red }}\n")).collect();
+    css.push_str("#l2:hover b { color: blue } #l3:focus + li { color: green }");
+    let mut d = engine::parse(list_page(6).as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(&css, Origin::Author, None);
+    let cascade = sheets.cascade(&Env::default());
+    let mut states = States::default();
+    let mut styles = cascade.compute_live(&d, &states);
+    for id in ["l2", "l3", "l1", "l3"] {
+        (states.hover, states.focus) = (Some(by_id(&d, id)), Some(by_id(&d, id)));
+        let ch = d.take_changes();
+        cascade.update(&mut styles, &d, &states, &ch);
+        check(&d, &styles, &cascade.compute(&d, &states), id);
+    }
 }

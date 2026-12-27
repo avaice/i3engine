@@ -755,11 +755,27 @@ impl Settle<'_> {
     }
 
     fn order_of(&mut self, node: u32) -> u32 {
-        let (doc, styles) = (self.doc, self.styles);
+        let (doc, styles, src) = (self.doc, self.styles, self.src);
         let order = self.order.get_or_insert_with(|| {
-            // 文書順。flex / grid の子は order で並べ替えた順（order-modified document order）
+            // 文書順。flex / grid の子は order で並べ替えた順（order-modified document order）。
+            // 並べ替える箱と、その祖先だけに番号をつける
+            const WANTED: u32 = u32::MAX - 1;
             let mut v = alloc::vec![u32::MAX; doc.len()];
             let mut generated = BTreeMap::new();
+            for e in src {
+                let (Item::Layer { node, .. } | Item::Pos { node, .. }) = e.item else { continue };
+                let mut up = Some(NodeId::from_index(node as usize));
+                while let Some(c) = up {
+                    let before = match v.get_mut(c.index()) {
+                        Some(slot) => core::mem::replace(slot, WANTED),
+                        None => generated.insert(c.index() as u32, WANTED).unwrap_or(u32::MAX),
+                    };
+                    if before == WANTED {
+                        break;
+                    }
+                    up = doc.flat_parent(c);
+                }
+            }
             let mut n = 0u32;
             let mut stack = alloc::vec![doc.root()];
             let mut kids = Vec::new();
@@ -772,11 +788,8 @@ impl Settle<'_> {
                 }
                 n += 1;
                 kids.clear();
-                kids.extend(doc.flat_children(c));
-                let boxy = styles.get(c).is_some_and(|s| {
-                    s.boxs.display.is_flex() || s.boxs.display.is_grid()
-                });
-                if boxy {
+                kids.extend(doc.flat_children(c).filter(|k| v.get(k.index()).or_else(|| generated.get(&(k.index() as u32))) == Some(&WANTED)));
+                if kids.len() > 1 && styles.get(c).is_some_and(|s| s.boxs.display.is_flex() || s.boxs.display.is_grid()) {
                     // absolute / fixed の子は flex item ではないので、order は効かない
                     kids.sort_by_key(|&k| {
                         styles.get(k).map_or(0, |s| if matches!(s.boxs.position, engine::css::Position::Absolute | engine::css::Position::Fixed) { 0 } else { s.flex.order })
