@@ -765,3 +765,78 @@ fn skipping_covered_places_does_not_change_pixels() {
         assert!(draw(list) == draw(plain), "{round}");
     }
 }
+
+// 絵の一部だけを書き換えても、全体を差し替えたものと同じ画素になる
+#[test]
+fn changing_part_of_an_image_matches_replacing_it() {
+    let (w, h) = (200, 150);
+    let mut page = Page::default();
+    page.list.background = 0xFFFF_FFFF;
+    page.image("live", 30, 40, w, h);
+    page.rect(100, 60, 80, 40, 0x80FF_0000); // 上に半透明の箱
+    page.image("live", 300, 10, 311, 90); // 伸び縮み
+    page.push_clip(300, 200, 120, 60);
+    page.image("live", 280, 190, w, h);
+    page.pop_clip();
+    page.mask("live", 20, 330, 50, 50, 0xFF00_FF00);
+    // 上下と左右を返す。大きさは同じ
+    let turned = |m: &mut [f32; 16]| (m[0], m[5], m[12], m[13]) = (-1.0, -1.0, w as f32, h as f32);
+    // 端数のある平行移動。不透明なら画素に丸め、半透明なら補間して重ねる
+    let shifted = |m: &mut [f32; 16]| (m[12], m[13]) = (-60.5, 20.25);
+    let mut group = |x: i32, y: i32, alpha: u32, set: &dyn Fn(&mut [f32; 16])| {
+        let mut m = [0.0; 16];
+        (m[0], m[5], m[10], m[15]) = (1.0, 1.0, 1.0, 1.0);
+        set(&mut m);
+        let corners = [(0.0, 0.0), (w as f32, h as f32)].map(|(x, y)| (m[0] * x + m[12], m[5] * y + m[13]));
+        let ends = |a: f32, b: f32| (a.min(b).floor() as i32, a.max(b).ceil() as i32);
+        let ((x0, x1), (y0, y1)) = (ends(corners[0].0, corners[1].0), ends(corners[0].1, corners[1].1));
+        page.list.transforms.push(layout::Transform {
+            m,
+            persp: [0.0; 3],
+            preserve: false,
+            hidden_back: false,
+            in_persp: false,
+            in_space: false,
+            filter: (0, 0),
+            blend: layout::Blend::Normal,
+            isolate: false,
+            bounds: [x0, y0, x1, y1],
+        });
+        let transform = page.list.transforms.len() as u32 - 1;
+        page.list.entries.push(Entry { top: y + y0, bottom: y + y1, item: Item::PushOpacity { rect: Rect { x, y, w, h }, alpha, transform } });
+        page.image("live", x, y, w, h);
+        page.pop_clip();
+    };
+    group(420, 250, 255, &turned);
+    group(130, 300, 255, &shifted);
+    group(350, 120, 120, &shifted);
+
+    let size = (w as u32, h as u32);
+    let mut now: Vec<u32> = (0..w * h).map(|i| (i % w) as u32 * 5 << 8 | (i / w) as u32).collect();
+    let (mut painter, mut reference) = (painter(page.list.clone()), painter(page.list));
+    assert!(!painter.change_image("live", size, &[ALL], |_| panic!()));
+    painter.add_frame("live", now.clone(), size, (0, 0));
+    assert!(!painter.change_image("live", (size.1, size.0), &[ALL], |_| panic!()));
+    let mut pixels = vec![EDGE; WIDTH * HEIGHT];
+    let (mut seed, mut scroll, mut small) = (3, 0, 0);
+    for step in 0..200 {
+        let rects: Vec<Rect> = (0..random(&mut seed, 4))
+            .map(|_| Rect { x: random(&mut seed, w + 20) - 20, y: random(&mut seed, h + 20) - 20, w: random(&mut seed, 60), h: random(&mut seed, 40) })
+            .collect();
+        for (i, pixel) in (0..).zip(&mut now) {
+            let (x, y) = (i % w, i / w);
+            if rects.iter().any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                *pixel = step * 0x01_0305 + i as u32;
+            }
+        }
+        assert!(painter.change_image("live", size, &rects, |old| old.copy_from_slice(&now)));
+        reference.add_frame("live", now.clone(), size, (0, 0));
+        if random(&mut seed, 4) == 0 {
+            scroll = random(&mut seed, 100) - 50;
+        }
+        let drawn = painter.draw(&mut pixels, WIDTH, ALL, (0, scroll), None);
+        small += drawn.is_none() as i32;
+        assert!(pixels == whole(&mut reference, ALL, (0, scroll), None), "step {step}: {rects:?}");
+    }
+    assert!(small > 20, "{small}");
+}
