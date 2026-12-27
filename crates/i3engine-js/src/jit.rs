@@ -67,9 +67,11 @@ pub struct Shared {
     helpers: Vec<(usize, u32)>,
 }
 
-fn helpers() -> [usize; 11] {
+fn helpers() -> [usize; 13] {
     [
+        h_create_object as *const () as usize,
         h_eq as *const () as usize,
+        h_for_in_next as *const () as usize,
         h_get_ic as *const () as usize,
         h_get_index as *const () as usize,
         h_number as *const () as usize,
@@ -424,7 +426,7 @@ fn h_op(cx: &mut Ctx, pc: u32) -> bool {
 fn handled(op: Op) -> bool {
     matches!(
         op,
-        Op::PushCtx | Op::PopCtx | Op::CreateMappedArguments | Op::CreateArguments | Op::CreateObject | Op::CreateArray | Op::CreateClosure
+        Op::PushCtx | Op::PopCtx | Op::CreateMappedArguments | Op::CreateArguments | Op::CreateArray | Op::CreateClosure
             | Op::ArrayPush | Op::ArrayPushHole | Op::ToKeyOf | Op::ToKey | Op::ToNumeric | Op::InstanceOf | Op::Add | Op::Sub | Op::Mul
             | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Eq | Op::NotEq
             | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::GetNamed | Op::GetNamedAcc | Op::SetNamed | Op::DefineNamed | Op::GetKeyed
@@ -466,10 +468,6 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
                 let slots = vm.array_values(c.consts[r32(0) as usize]);
                 vm.create_mapped_arguments(&args, cx.func, cx.env, &slots)
             }
-        }
-        Op::CreateObject => {
-            let n = r16(0) as u32;
-            if n <= shape::INLINE_MIN { vm.new_plain() } else { vm.new_plain_with(vm.intr.object_proto, shape::inline_for(n)) }
         }
         Op::CreateArray => {
             let a = vm.new_array(r16(0) as u32);
@@ -566,6 +564,24 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
 }
 
 native! {
+fn h_create_object(cx: &mut Ctx, n: u32) -> u32 {
+    let vm = unsafe { &mut *cx.vm };
+    new_object(vm, n).0
+}
+}
+
+fn new_object(vm: &mut Vm, n: u32) -> Value {
+    if n <= shape::INLINE_MIN { vm.new_plain() } else { vm.new_plain_with(vm.intr.object_proto, shape::inline_for(n)) }
+}
+
+// 次のキー。終わりか、消されたキーがあるかもしれなければ 0
+native! {
+fn h_for_in_next(cx: &mut Ctx, regs: *mut Value) -> u32 {
+    unsafe { &mut *cx.vm }.fast_for_in_next(regs).map_or(0, found)
+}
+}
+
+native! {
 fn h_truth(cx: &mut Ctx, v: Value) -> u32 {
     unsafe { &mut *cx.vm }.to_boolean(v) as u32
 }
@@ -592,6 +608,15 @@ fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
             list = l;
             (callee, this, args) = (this, args[0], &list);
         }
+    }
+    // よく呼ばれて、JS を動かさない関数
+    if callee == vm.intr.is_fn && args.len() >= 2 {
+        cx.acc = Value::bool(vm.same_value(args[0], args[1]));
+        return ret as *const u8;
+    }
+    if callee == vm.intr.has_own_fn && !args.is_empty() && vm.is_named(args[0]) && vm.heap.is_object(this) && !matches!(vm.obj_kind(this), ObjKind::Proxy | ObjKind::Primitive | ObjKind::TypedArray | ObjKind::Host) {
+        cx.acc = Value::bool(vm.find_own(this, args[0]).is_some());
+        return ret as *const u8;
     }
     if vm.heap.is_object(callee) && vm.obj_kind(callee) == ObjKind::Native && args.len() <= 8 {
         let mut buf = [Value::UNDEFINED; 8];
@@ -1731,7 +1756,20 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.alu_imm(0, DX, 2);
                 j.a.store(cell(AX, shape::fixed_offset(0)), DX);
             }
+            Op::CreateObject => {
+                j.a.imm(SI, r16(at));
+                j.a.call(h_create_object as *const () as usize);
+                j.a.mov(ACC, AX);
+            }
             Op::ForInNext => {
+                let slow = j.a.label();
+                j.a.m(0, true, &[0x8d], SI, reg(r16(at)));
+                j.a.call(h_for_in_next as *const () as usize);
+                j.a.r(0, false, &[0x85], AX, AX);
+                j.a.jcc(E, slow);
+                j.found();
+                j.a.jmp(next);
+                j.a.bind(slow);
                 j.a.imm(SI, pc as u32);
                 j.a.call_label(op_stub);
                 j.a.alu_imm(7, ACC, Value::HOLE.0 as i32);
