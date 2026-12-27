@@ -772,7 +772,11 @@ impl Vm {
             self.to_dict(o);
             return self.add_named(o, key, v, attrs, max);
         }
-        let child = match shape::find_transition(&self.heap, s, key, attrs) {
+        // 遷移の一覧は長いことがあるので、最近たどったものを覚える
+        let at = ((s.0 >> 3) ^ ((key.0 >> 3).wrapping_mul(0x9e37_79b1) >> 16)) as usize & (crate::vm::NEXT_CACHE - 1);
+        let known = self.next_cache[at];
+        let child = if known.0 == s.0 && known.1 == key.0 && attrs == DEFAULT { Some(known.2) } else { shape::find_transition(&self.heap, s, key, attrs) };
+        let child = match child {
             Some(c) => {
                 // 同じ順に作り直すときも、途中の形に表を残さない
                 shape::pass_table(&mut self.heap, s, c);
@@ -780,6 +784,9 @@ impl Vm {
             }
             None => self.new_transition(s, key, attrs),
         };
+        if attrs == DEFAULT {
+            self.next_cache[at] = (s.0, key.0, child);
+        }
         let (_, slot) = shape::info(&self.heap, child);
         let cap = shape::inline_cap(&self.heap, s);
         if slot >= cap {

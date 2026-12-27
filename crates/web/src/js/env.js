@@ -8,13 +8,20 @@
     acc('cookie', () => N.cookieGet(), (v) => N.cookieSet(String(v)));
     acc('URL', () => N.getUrl());
     acc('documentURI', () => N.getUrl());
-    acc('domain', () => { const p = N.urlParts(N.getUrl()); return p ? p[4] : ''; });
+    acc('domain', () => { const p = curParts(); return p ? p[4] : ''; });
     acc('referrer', () => frameReferrer);
   }
 }
 
 // ---- location ----
 const curURL = () => N.getUrl();
+// 今の URL の部分。location の値は続けて読まれるので、URL が変わるまで覚える
+let partsURL, partsNow;
+function curParts() {
+  const h = curURL();
+  if (h !== partsURL) { partsNow = N.urlParts(h); partsURL = h; }
+  return partsNow;
+}
 // by は N.caller() の値。呼んだ側の文書の URL を基準にする
 function absURL(v, who, prop, by) {
   const h = N.urlParse(String(v), N.urlParse(by === undefined ? curURL() : N.callerURL(by)));
@@ -88,7 +95,7 @@ class Location {
 for (const [name, i] of [['href', -1], ['origin', 9], ['protocol', 0], ['host', 3], ['hostname', 4], ['port', 5], ['pathname', 6], ['search', 7], ['hash', 8]]) {
   Object.defineProperty(Location.prototype, name, {
     enumerable: true, configurable: true,
-    get() { if (i < 0) return curURL(); const p = N.urlParts(curURL()); return p ? p[i] : ''; },
+    get() { if (i < 0) return curURL(); const p = curParts(); return p ? p[i] : ''; },
     set(v) {
       if (i === 9) return;
       const by = N.caller();
@@ -117,7 +124,7 @@ defG('Location', Location);
 }
 
 // ---- history ----
-function sameOriginURL(h) { const a = N.urlParts(h), b = N.urlParts(curURL()); return !!a && !!b && a[9] === b[9] && (a[9] !== 'null' || noFrag(h) === noFrag(curURL())); }
+function sameOriginURL(h) { const a = N.urlParts(h), b = curParts(); return !!a && !!b && a[9] === b[9] && (a[9] !== 'null' || noFrag(h) === noFrag(curURL())); }
 function histChange(fn, state, url) {
   const st = cloneT(state, undefined, `${fn}' on 'History`);
   let h = curURL();
@@ -529,7 +536,7 @@ defG('structuredClone', function structuredClone(value, options = undefined) {
 Object.defineProperty(gl, 'origin', { get() { return N.origin(); }, set(v) { Object.defineProperty(gl, 'origin', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 Object.defineProperty(gl, 'isSecureContext', {
   get() {
-    const p = N.urlParts(curURL());
+    const p = curParts();
     if (!p) return false;
     const h = p[4];
     return p[0] === 'https:' || p[0] === 'file:' || p[0] === 'wss:' || h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '[::1]';
