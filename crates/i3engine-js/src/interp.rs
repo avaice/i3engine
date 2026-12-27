@@ -1220,8 +1220,7 @@ impl Vm {
                             if op == Op::LdaGlobalTypeof {
                                 acc = Value::UNDEFINED;
                             } else {
-                                let n = self.to_rust(name);
-                                throw!(self.reference_error(&alloc::format!("{} is not defined", n)));
+                                throw!(self.not_defined(name));
                             }
                         }
                         Err(e) => throw!(e),
@@ -2867,6 +2866,11 @@ impl Vm {
         unsafe { &mut *code }.set_ic(ic, e);
     }
 
+    pub(crate) fn not_defined(&mut self, name: Value) -> Value {
+        let n = self.to_rust(name);
+        self.reference_error(&alloc::format!("{} is not defined", n))
+    }
+
     pub(crate) fn global_get(&mut self, name: Value, ic: u32, code: *mut Code) -> R<Option<Value>> {
         if let Some(at) = self.global_ic(name, ic, code, false) {
             let v = self.heap.rv(at);
@@ -2914,8 +2918,7 @@ impl Vm {
         }
         let g = self.global;
         if strict && !self.has_property(g, name)? {
-            let n = self.to_rust(name);
-            return Err(self.reference_error(&alloc::format!("{} is not defined", n)));
+            return Err(self.not_defined(name));
         }
         let ok = self.set(g, name, v, g)?;
         if !ok && strict {

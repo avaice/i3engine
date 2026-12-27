@@ -318,6 +318,8 @@ impl Vm {
         let heap = Heap::try_new(heap_limit)?;
         let mut stack = Vec::new();
         stack.try_reserve_exact(STACK_MAX).ok()?;
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(crate::interp::MAX_FRAMES + 1).ok()?;
         let mut vm = Box::new(Vm {
             heap,
             strings: StringTable::new(),
@@ -343,7 +345,7 @@ impl Vm {
             realm_pins: Vec::new(),
             retired: 0,
             stack: crate::pile::Pile::new(stack),
-            frames: crate::pile::Pile::new(Vec::with_capacity(crate::interp::MAX_FRAMES + 1)),
+            frames: crate::pile::Pile::new(frames),
             #[cfg(target_arch = "x86_64")]
             infos: crate::pile::Pile::new(Vec::new()),
             #[cfg(target_arch = "x86_64")]

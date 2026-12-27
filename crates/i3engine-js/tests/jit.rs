@@ -80,3 +80,32 @@ fn without_memory() {
     vm.set_code_memory(CodeMemory { size: 1 << 20, reserve: |_| None, release: |_, _| false, discard: |_, _| false, executable: |_, _, _| false });
     assert_eq!(run(&mut vm, "let t = 0; for (let i = 0; i < 5000; i++) t += i; t"), "12497500");
 }
+
+// 機械語で済まない命令も、1 回だけ実行する
+#[test]
+fn global_lookup_runs_once() {
+    let mut vm = vm(1 << 20);
+    let src = r#"
+        let traps = 0, thrown = 0;
+        Object.setPrototypeOf(globalThis, new Proxy({}, { has(t, k) { traps += k === 'missing'; return false; } }));
+        function read() { return missing; }
+        for (let i = 0; i < 500; i++) {
+            try { read(); } catch (e) { thrown += e instanceof ReferenceError && e.message === 'missing is not defined'; }
+        }
+        traps + ' ' + thrown
+    "#;
+    assert_eq!(run(&mut vm, src), "500 500");
+}
+
+// 書いた整数がそのままの値になる
+#[test]
+fn integers() {
+    let mut vm = vm(1 << 20);
+    let src = r#"
+        function values() { return [0, -1, 32767, -32768, 32768, -32769, 1073741823, -1073741824, 1073741824, 2147483647]; }
+        let last;
+        for (let i = 0; i < 500; i++) last = values();
+        last.join()
+    "#;
+    assert_eq!(run(&mut vm, src), "0,-1,32767,-32768,32768,-32769,1073741823,-1073741824,1073741824,2147483647");
+}

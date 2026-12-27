@@ -135,12 +135,13 @@ pub struct Info {
     sloppy: u32,
     /// 前の GC の後に呼ばれた
     pub used: u32,
-    _pad: u64,
+    realm: u32,
+    _pad: u32,
 }
 const INFO_SHIFT: u8 = 5;
 const FRAME_SHIFT: u8 = 6;
 const _: () = assert!(size_of::<Info>() == 1 << INFO_SHIFT && size_of::<Frame>() == 1 << FRAME_SHIFT);
-const NO_INFO: Info = Info { entry: 0, nregs: 0, nparams: 0, sloppy: 0, used: 0, _pad: 0 };
+const NO_INFO: Info = Info { entry: 0, nregs: 0, nparams: 0, sloppy: 0, used: 0, realm: 0, _pad: 0 };
 
 impl Vm {
     /// Code を入れ替えたとき。どの番号でも引けるように、表を伸ばしておく
@@ -165,6 +166,7 @@ impl Vm {
             nparams: c.nparams as u32,
             sloppy: (c.flags & (bytecode::STRICT | bytecode::ARROW) == 0) as u32,
             used: 1,
+            realm: c.realm as u32,
             _pad: 0,
         };
     }
@@ -341,9 +343,11 @@ fn load(cx: &mut Ctx, vm: &mut Vm) -> *const u8 {
     c.jit.as_ref().unwrap().at(pc)
 }
 
+// 機械語を動かしている間、今の Realm は、いちばん上のフレームのコードのもの。別の Realm との行き来はインタプリタに任せる
+
 /// 続けて積めるか。だめならインタプリタに任せる
 fn can_push(vm: &Vm, c: &Code, n: usize) -> bool {
-    !vm.multi_realm
+    c.realm as u32 == vm.realm
         && !vm.aborting
         && vm.pulse > 0
         && vm.frames.len() < crate::interp::MAX_FRAMES
@@ -498,7 +502,7 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
         }
         Op::LdaGlobal => match vm.global_get(c.consts[r32(0) as usize], r32(4), code)? {
             Some(v) => v,
-            None => return Ok(false),
+            None => return Err(vm.not_defined(c.consts[r32(0) as usize])),
         },
         Op::Call => {
             let (mut f, mut this, mut first, mut n) = (reg(0), reg(2), r16(4) as usize, r16(6) as usize);
@@ -548,12 +552,13 @@ extern "sysv64" fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) 
             (callee, this, args) = (this, args[0], &list);
         }
     }
-    if vm.heap.is_object(callee) && vm.obj_kind(callee) == ObjKind::Native && args.len() <= 8 && !vm.multi_realm {
+    if vm.heap.is_object(callee) && vm.obj_kind(callee) == ObjKind::Native && args.len() <= 8 {
         let mut buf = [Value::UNDEFINED; 8];
         buf[..args.len()].copy_from_slice(args);
         let n = args.len();
         save_caller(cx, vm, next);
-        return match vm.call_native(callee, this, &buf[..n]) {
+        let r = if vm.multi_realm { vm.call(callee, this, &buf[..n]) } else { vm.call_native(callee, this, &buf[..n]) };
+        return match r {
             Ok(v) => {
                 cx.acc = v;
                 ret as *const u8
@@ -624,7 +629,7 @@ extern "sysv64" fn h_return(cx: &mut Ctx, v: Value) -> *const u8 {
     let vm = unsafe { &mut *cx.vm };
     let n = vm.frames.len();
     let f = &vm.frames[n - 1];
-    if f.boundary || vm.multi_realm {
+    if f.boundary || vm.code(vm.frames[n - 2].code).realm as u32 != vm.realm {
         return core::ptr::null();
     }
     let (base, construct) = (f.base as usize, f.construct);
@@ -1085,7 +1090,8 @@ impl Jit {
         a.m(0, true, &[0x83], 7, info(offset_of!(Info, entry)));
         a.b(&[0]);
         a.jcc(E, slow);
-        a.cmp8_m_imm(vmf(offset_of!(Vm, multi_realm)), 0);
+        a.load(ACC, info(offset_of!(Info, realm)));
+        a.cmp_m(ACC, vmf(offset_of!(Vm, realm)));
         a.jcc(NE, slow);
         a.cmp_m_imm(vmf(offset_of!(Vm, pulse)), 0);
         a.jcc(LE, slow);
@@ -1225,7 +1231,8 @@ impl Jit {
         a.load64(R11, f(offset_of!(Frame, ret)));
         a.r(0, true, &[0x85], R11, R11);
         a.jcc(E, slow);
-        a.cmp8_m_imm(vmf(offset_of!(Vm, multi_realm)), 0);
+        a.m(0, false, &[0x0f, 0xb7], CX, f(offset_of!(Frame, caller_realm)));
+        a.cmp_m(CX, vmf(offset_of!(Vm, realm)));
         a.jcc(NE, slow);
         a.cmp8_m_imm(f(offset_of!(Frame, construct)), 0);
         a.jcc(E, ok);
@@ -1565,6 +1572,13 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
             _ => None,
         };
         match op {
+            // ページが選んだビット列を、実行できるページに置かない
+            Op::LdaSmi if konst.is_some_and(|v| v.as_smi() as i16 as i32 != v.as_smi()) => {
+                j.a.b(&[0x48, 0xb8]);
+                j.a.b(&(unsafe { bc.as_ptr().add(at) } as u64).to_le_bytes());
+                j.a.load(ACC, M(AX, None, 0));
+                j.a.alu(0, ACC, ACC);
+            }
             _ if konst.is_some() => j.a.imm(ACC, konst.unwrap().0),
             Op::Ldar => j.a.load(ACC, reg(r16(at))),
             Op::Star => j.a.store(reg(r16(at)), ACC),

@@ -48,8 +48,8 @@ static ALLOCATOR: Limited = Limited;
 
 #[test]
 fn try_new_returns_none() {
-    // starts・marks・本体・stack。clean は小さい
-    for left in 0..4 {
+    // starts・marks・本体・stack・frames。clean は小さい
+    for left in 0..5 {
         let live = LIVE.load(Relaxed);
         LEFT.store(left, Relaxed);
         let vm = Vm::try_new(16 << 20);
