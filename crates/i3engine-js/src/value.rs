@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ....xxx0  小さな整数（Smi、31 ビット符号つき）
-//! ....x001  ヒープのセルへの参照（下位 3 ビットを除いたものがヒープの先頭からのバイト位置。8 バイト境界）
+//! ....x001  ヒープのセルへの参照（下位 3 ビットを除いたものが、ヒープの先頭を ORIGIN とするバイト位置。8 バイト境界）
 //! ```
 //! undefined・null・true・false・穴は、ヒープの先頭に置いた決まった位置のセル
 
@@ -14,15 +14,18 @@ pub const SMI_MAX: i32 = (1 << 30) - 1;
 pub const SMI_MIN: i32 = -(1 << 30);
 
 impl Value {
+    /// ヒープの先頭の位置。GC はスタックの語を値かもしれないと見るので、
+    /// 長さや座標などの整数、x86 のアプリの番地（0xC0000000 未満）、よくある小数の上半分と重ならない所に置く
+    pub const ORIGIN: u32 = 0xC800_0000;
     pub const EMPTY: Value = Value(0); // どこも指さない（「値なし」。JS からは見えない）
-    pub const UNDEFINED: Value = Value(8 | 1);
-    pub const NULL: Value = Value(16 | 1);
-    pub const TRUE: Value = Value(24 | 1);
-    pub const FALSE: Value = Value(32 | 1);
+    pub const UNDEFINED: Value = Value::from_off(Value::ORIGIN + 8);
+    pub const NULL: Value = Value::from_off(Value::ORIGIN + 16);
+    pub const TRUE: Value = Value::from_off(Value::ORIGIN + 24);
+    pub const FALSE: Value = Value::from_off(Value::ORIGIN + 32);
     /// 配列の穴、まだ初期化されていない let/const（TDZ）
-    pub const HOLE: Value = Value(40 | 1);
+    pub const HOLE: Value = Value::from_off(Value::ORIGIN + 40);
     /// 先頭の固定セルが終わる位置
-    pub const FIXED_END: u32 = 48;
+    pub const FIXED_END: u32 = Value::ORIGIN + 48;
 
     #[inline(always)]
     pub const fn smi(n: i32) -> Value {

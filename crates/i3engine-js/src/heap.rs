@@ -1,4 +1,4 @@
-//! ヒープ。1 つの連続した領域に 8 バイト境界でセルを置き、位置（u32）で指す
+//! ヒープ。1 つの連続した領域に 8 バイト境界でセルを置き、位置（u32。先頭は ORIGIN）で指す
 //!
 //! GC は動かさない mark-sweep。根は VM の持つもの（レジスタ、組み込みオブジェクトなど）と、
 //! ネイティブのスタックを保守的に走査して見つけたもの。だから Rust のコードは GC を気にせず Value を持てる。
@@ -78,7 +78,9 @@ pub const fn align8(n: usize) -> usize {
 }
 
 pub struct Heap {
+    /// 位置 0 に当たる番地。領域は ORIGIN から始まるので、足すまでは領域の外を指す
     base: *mut u8,
+    /// 領域の終わりの位置
     limit: usize,
     /// ここから先はまだ一度も使っていない
     bump: usize,
@@ -125,6 +127,9 @@ fn set_bit(bits: &mut [u64], i: usize) -> bool {
     new
 }
 
+const ORIGIN: usize = Value::ORIGIN as usize;
+/// 終わりの位置が u32 に収まる大きさ
+const MAX_SIZE: usize = u32::MAX as usize - ORIGIN & !(PAGE - 1);
 const PAGE: usize = 4096;
 /// これ以上続く空きだけ返す（システムコールを減らす）
 const MIN_DISCARD: usize = 64 << 10;
@@ -155,17 +160,18 @@ impl Heap {
 
     /// メモリを確保できなければ None
     pub fn try_new(limit: usize) -> Option<Heap> {
-        let limit = align8(limit.max(1 << 20)).min(u32::MAX as usize & !7);
-        let bits = limit / 8 / 64 + 1;
-        let (starts, marks, clean) = (zeros(bits)?, zeros(bits)?, zeros(limit / PAGE / 64 + 1)?);
-        let layout = core::alloc::Layout::from_size_align(limit, 4096).unwrap();
+        let size = align8(limit.max(1 << 20)).min(MAX_SIZE);
+        let bits = size / 8 / 64 + 1;
+        let (starts, marks, clean) = (zeros(bits)?, zeros(bits)?, zeros(size / PAGE / 64 + 1)?);
+        let layout = core::alloc::Layout::from_size_align(size, 4096).unwrap();
         // 中身は確保したときに 0 にする（alloc_zeroed は OS が 0 のページを渡すので触れるまで実メモリを使わない）
         let base = unsafe { alloc::alloc::alloc_zeroed(layout) };
         if base.is_null() {
             return None;
         }
+        let limit = ORIGIN + size;
         let mut heap = Heap {
-            base,
+            base: base.wrapping_sub(ORIGIN),
             limit,
             bump: Value::FIXED_END as usize,
             cur: 0,
@@ -189,7 +195,7 @@ impl Heap {
         };
         for (i, tag) in [ODDBALL_UNDEFINED, ODDBALL_NULL, ODDBALL_TRUE, ODDBALL_FALSE, ODDBALL_HOLE].into_iter().enumerate()
         {
-            let off = 8 + i as u32 * 8;
+            let off = Value::ORIGIN + 8 + i as u32 * 8;
             heap.set_start(off as usize);
             heap.w32(off, header(Kind::Oddball, 0));
             heap.w32(off + 4, tag);
@@ -207,25 +213,25 @@ impl Heap {
     pub const ALLOCATED: usize = core::mem::offset_of!(Heap, allocated);
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub const NEXT_GC: usize = core::mem::offset_of!(Heap, next_gc);
-    /// starts の先頭。Heap がある間は動かない
+    /// starts の、位置 0 に当たる番地。Heap がある間は動かない
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn starts_ptr(&self) -> *const u64 {
-        self.starts.as_ptr()
+        self.starts.as_ptr().wrapping_sub(ORIGIN / 8 / 64)
     }
 
     // ---- 読み書き ----
 
     #[inline(always)]
     pub fn ptr(&self, off: u32) -> *mut u8 {
-        unsafe { self.base.add(off as usize) }
+        self.base.wrapping_add(off as usize)
     }
     #[inline(always)]
     pub fn r32(&self, off: u32) -> u32 {
-        unsafe { (self.base.add(off as usize) as *const u32).read() }
+        unsafe { (self.base.wrapping_add(off as usize) as *const u32).read() }
     }
     #[inline(always)]
     pub fn w32(&mut self, off: u32, v: u32) {
-        unsafe { (self.base.add(off as usize) as *mut u32).write(v) }
+        unsafe { (self.base.wrapping_add(off as usize) as *mut u32).write(v) }
     }
     #[inline(always)]
     pub fn rv(&self, off: u32) -> Value {
@@ -237,27 +243,27 @@ impl Heap {
     }
     #[inline(always)]
     pub fn rf64(&self, off: u32) -> f64 {
-        unsafe { (self.base.add(off as usize) as *const f64).read() }
+        unsafe { (self.base.wrapping_add(off as usize) as *const f64).read() }
     }
     #[inline(always)]
     pub fn wf64(&mut self, off: u32, v: f64) {
-        unsafe { (self.base.add(off as usize) as *mut f64).write(v) }
+        unsafe { (self.base.wrapping_add(off as usize) as *mut f64).write(v) }
     }
     #[inline(always)]
     pub fn bytes(&self, off: u32, len: usize) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.base.add(off as usize), len) }
+        unsafe { core::slice::from_raw_parts(self.base.wrapping_add(off as usize), len) }
     }
     #[inline(always)]
     pub fn bytes_mut(&mut self, off: u32, len: usize) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.base.add(off as usize), len) }
+        unsafe { core::slice::from_raw_parts_mut(self.base.wrapping_add(off as usize), len) }
     }
     #[inline(always)]
     pub fn u16s(&self, off: u32, len: usize) -> &[u16] {
-        unsafe { core::slice::from_raw_parts(self.base.add(off as usize) as *const u16, len) }
+        unsafe { core::slice::from_raw_parts(self.base.wrapping_add(off as usize) as *const u16, len) }
     }
     #[inline(always)]
     pub fn u16s_mut(&mut self, off: u32, len: usize) -> &mut [u16] {
-        unsafe { core::slice::from_raw_parts_mut(self.base.add(off as usize) as *mut u16, len) }
+        unsafe { core::slice::from_raw_parts_mut(self.base.wrapping_add(off as usize) as *mut u16, len) }
     }
 
     /// セルの種類。オブジェクトなら Kind::Object
@@ -288,7 +294,7 @@ impl Heap {
         let off = if size >= LARGE_MIN { self.take_large(size)? } else { self.take(size)? };
         self.allocated += size;
         unsafe {
-            let p = self.base.add(off);
+            let p = self.base.wrapping_add(off);
             // よく使う大きさは、長さを決め打ちにして memset を呼ばずに済ませる
             match size {
                 16 => core::ptr::write_bytes(p, 0, 16),
@@ -358,7 +364,7 @@ impl Heap {
             self.give_back_big(off as usize + size, n as usize - size);
             return Some(off as usize);
         }
-        if self.top >= self.bump + size {
+        if self.top - self.bump >= size {
             self.top -= size;
             self.dirty(self.top, self.top + size);
             return Some(self.top);
@@ -394,9 +400,9 @@ impl Heap {
             }
         }
         // まだ使っていない所から区間を取る
-        if self.bump + size <= self.top {
+        if self.top - self.bump >= size {
             let off = self.bump;
-            let end = (off + size.max(REGION)).min(self.top);
+            let end = off + size.max(REGION).min(self.top - off);
             self.bump = end;
             self.dirty(off, end);
             self.cur = off + size;
@@ -427,7 +433,7 @@ impl Heap {
     /// off はセルのある範囲か
     #[inline(always)]
     fn in_use(&self, off: usize) -> bool {
-        off < self.bump || (off >= self.top && off < self.limit)
+        off >= ORIGIN && off < self.bump || (off >= self.top && off < self.limit)
     }
 
     /// 区間の残りを空きセルに戻す（GC の前にも呼ぶ）
@@ -474,7 +480,7 @@ impl Heap {
         if self.discard.is_none() || from >= to {
             return;
         }
-        for p in from / PAGE..to.div_ceil(PAGE) {
+        for p in (from - ORIGIN) / PAGE..(to - ORIGIN).div_ceil(PAGE) {
             self.clean[p / 64] &= !(1 << (p % 64));
         }
     }
@@ -487,12 +493,13 @@ impl Heap {
             return;
         }
         // 返し済みでないページが 1 つでもあれば呼ぶ
-        let fresh = (a / PAGE..b / PAGE).any(|p| self.clean[p / 64] & (1 << (p % 64)) == 0);
+        let pages = (a - ORIGIN) / PAGE..(b - ORIGIN) / PAGE;
+        let fresh = pages.clone().any(|p| self.clean[p / 64] & (1 << (p % 64)) == 0);
         if !fresh {
             return;
         }
-        f(unsafe { self.base.add(a) }, b - a);
-        for p in a / PAGE..b / PAGE {
+        f(self.base.wrapping_add(a), b - a);
+        for p in pages {
             self.clean[p / 64] |= 1 << (p % 64);
         }
         self.discarded += b - a;
@@ -500,43 +507,48 @@ impl Heap {
 
     // ---- ビット表 ----
 
+    /// 表の中の番号
+    #[inline(always)]
+    fn bit(off: usize) -> usize {
+        (off - ORIGIN) / 8
+    }
     #[inline(always)]
     fn set_start(&mut self, off: usize) {
-        let i = off / 8;
+        let i = Self::bit(off);
         self.starts[i / 64] |= 1 << (i % 64);
     }
     #[inline(always)]
     fn is_start(&self, off: usize) -> bool {
-        let i = off / 8;
+        let i = Self::bit(off);
         self.starts[i / 64] & (1 << (i % 64)) != 0
     }
     #[inline(always)]
     pub fn is_marked(&self, v: Value) -> bool {
-        let i = v.off() as usize / 8;
+        let i = Self::bit(v.off() as usize);
         self.marks[i / 64] & (1 << (i % 64)) != 0
     }
     /// 印をつける。前から印があれば false
     #[inline(always)]
     fn set_mark(&mut self, off: usize) -> bool {
-        set_bit(&mut self.marks, off / 8)
+        set_bit(&mut self.marks, Self::bit(off))
     }
 
     /// 本物のセルの先頭を指す参照か（保守的な走査や、壊れた値から守るため）
     pub fn is_cell(&self, v: Value) -> bool {
         let off = v.off() as usize;
-        v.is_ref() && off >= 8 && self.in_use(off) && self.is_start(off) && self.r32(off as u32) != header(Kind::Free, 0)
+        v.is_ref() && self.in_use(off) && self.is_start(off) && self.r32(off as u32) != header(Kind::Free, 0)
     }
 
     /// off を含むセルの先頭（なければ None）
     fn cell_containing(&self, off: usize) -> Option<usize> {
-        if off < 8 || !self.in_use(off) {
+        if !self.in_use(off) {
             return None;
         }
-        let mut i = off / 8;
+        let mut i = Self::bit(off);
         loop {
             let word = self.starts[i / 64] & (u64::MAX >> (63 - i % 64));
             if word != 0 {
-                let start = (i / 64 * 64 + 63 - word.leading_zeros() as usize) * 8;
+                let start = ORIGIN + (i / 64 * 64 + 63 - word.leading_zeros() as usize) * 8;
                 return (self.r32(start as u32) != header(Kind::Free, 0)).then_some(start);
             }
             if i < 64 {
@@ -561,7 +573,7 @@ impl Heap {
         // 中身を読む間も印の表を書けるように、表を借り出しておく
         let mut marks = core::mem::take(&mut self.marks);
         self.children(off, &mut |v| {
-            if v.is_ref() && v.off() >= Value::FIXED_END && set_bit(&mut marks, v.off() as usize / 8) {
+            if v.is_ref() && v.off() >= Value::FIXED_END && set_bit(&mut marks, Self::bit(v.off() as usize)) {
                 work.push(v.off());
             }
         });
@@ -584,10 +596,8 @@ impl Heap {
             }
             if p % size_of::<usize>() == 0 && p + size_of::<usize>() <= to {
                 let q = unsafe { (p as *const usize).read() };
-                if q >= base && self.in_use(q - base) {
-                    if let Some(start) = self.cell_containing(q - base) {
-                        self.mark_value(work, Value::from_off(start as u32));
-                    }
+                if let Some(start) = self.cell_containing(q.wrapping_sub(base)) {
+                    self.mark_value(work, Value::from_off(start as u32));
                 }
             }
             p += 4;
@@ -660,11 +670,11 @@ impl Heap {
         }
         self.sweep_range(Value::FIXED_END as usize, end, false);
         self.sweep_range(top, self.limit, true);
-        let words = (end / 8).div_ceil(64).min(self.marks.len());
+        let words = Self::bit(end).div_ceil(64).min(self.marks.len());
         for w in self.marks[..words].iter_mut() {
             *w = 0;
         }
-        for w in self.marks[top / 8 / 64..].iter_mut() {
+        for w in self.marks[Self::bit(top) / 64..].iter_mut() {
             *w = 0;
         }
         let used = self.used() - self.freed;
@@ -673,22 +683,24 @@ impl Heap {
         // 生きている量と同じだけ確保したら次の GC（メモリを優先して控えめに）。
         // ヒープの残りが少ないときは早めにする（未使用の所を使い切ると、大きなセルを置けなくなる）
         let min = if self.gc_count >= BUSY { MIN_GC_BUSY } else { MIN_GC };
-        self.next_gc = used.max(min).min(((self.limit - used) / 3).max(MIN_GC_TIGHT));
+        self.next_gc = used.max(min).min(((self.limit() - used) / 3).max(MIN_GC_TIGHT));
         self.gc_count += 1;
     }
 
     /// [from, end) のセルを見る。upper は大きなセルの領域
     fn sweep_range(&mut self, from: usize, end: usize, upper: bool) {
         const WORD: usize = 8 * 64;
+        let at = |wi: usize, b: u32| ORIGIN + (wi * 64 + b as usize) * 8;
+        let (first, last) = (from - ORIGIN, end - ORIGIN);
         let mut run: Option<usize> = None;
-        for wi in from / WORD..end.div_ceil(WORD) {
+        for wi in first / WORD..last.div_ceil(WORD) {
             // 範囲の外のセルには触らない
             let mut inside = u64::MAX;
-            if wi == from / WORD {
-                inside &= u64::MAX << (from % WORD / 8);
+            if wi == first / WORD {
+                inside &= u64::MAX << (first % WORD / 8);
             }
-            if wi == end / WORD {
-                inside &= (1 << (end % WORD / 8)) - 1;
+            if wi == last / WORD {
+                inside &= (1 << (last % WORD / 8)) - 1;
             }
             let starts = self.starts[wi] & inside;
             let live = starts & self.marks[wi];
@@ -702,7 +714,7 @@ impl Heap {
                         break;
                     }
                     let b = dead.trailing_zeros();
-                    run = Some((wi * 64 + b as usize) * 8);
+                    run = Some(at(wi, b));
                     left &= u64::MAX << b;
                 }
                 // 次に生きているセルまでが、ひと続きの空き
@@ -710,7 +722,7 @@ impl Heap {
                     break;
                 }
                 let b = left.trailing_zeros();
-                self.free_run(run.take().unwrap(), (wi * 64 + b as usize) * 8, upper);
+                self.free_run(run.take().unwrap(), at(wi, b), upper);
                 dead &= u64::MAX << b;
             }
         }
@@ -772,17 +784,17 @@ impl Heap {
 
     /// 使っている領域の大きさ（未使用の所を除く）
     pub fn used(&self) -> usize {
-        self.bump + (self.limit - self.top)
+        self.bump - ORIGIN + (self.limit - self.top)
     }
     pub fn limit(&self) -> usize {
-        self.limit
+        self.limit - ORIGIN
     }
 }
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        let layout = core::alloc::Layout::from_size_align(self.limit, 4096).unwrap();
-        unsafe { alloc::alloc::dealloc(self.base, layout) };
+        let layout = core::alloc::Layout::from_size_align(self.limit(), 4096).unwrap();
+        unsafe { alloc::alloc::dealloc(self.base.wrapping_add(ORIGIN), layout) };
     }
 }
 
@@ -813,4 +825,19 @@ pub fn spill_registers(buf: &mut [usize; 12]) -> usize {
         );
     }
     core::hint::black_box(buf.as_ptr() as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // スタックにある普通の整数を、セルの位置と取り違えない
+    #[test]
+    fn integers_are_not_cells() {
+        let mut heap = Heap::new(1 << 20);
+        while heap.alloc(64, header(Kind::Bytes, 0)).is_some() {}
+        for n in 0..1 << 20 {
+            assert!(!heap.is_cell(Value(n)) && heap.cell_containing(n as usize).is_none());
+        }
+    }
 }
