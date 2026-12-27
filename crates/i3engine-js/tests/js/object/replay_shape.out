@@ -1,0 +1,29 @@
+a,b,c 2 2,false,false,true,true
+5 5,false,true,true,true
+14 4 ,true,,true,true
+4
+TypeError
+8 8,false,true,true,true a,b,c
+x,z {"x":1,"z":3} x,y,z
+{"x":1,"z":3,"y":4}
+p1 p1
+p2 p1 1 4 true
+1 undefined 2 a,b,got a,b,w
+undefined undefined 1
+2 undefined
+undefined found
+a,c
+a,b
+a,c
+a,b
+16
+-4
+2 true st Sub 1 1,false,false,false,true false
+length,name,prototype,arguments,caller
+Other st function 4
+true true st
+true true
+w,1,true,[object Arguments]
+2
+5
+1 undefined p1 false

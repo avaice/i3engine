@@ -1055,6 +1055,36 @@ impl Vm {
         }
     }
 
+    /// 根 s から keys を順に足した形
+    fn replay(&mut self, mut s: Value, keys: &[(Value, u32, u32)]) -> Value {
+        for &(key, _, attrs) in keys {
+            s = match shape::find_transition(&self.heap, s, key, attrs) {
+                Some(c) => {
+                    shape::pass_table(&mut self.heap, s, c);
+                    c
+                }
+                None => self.new_transition(s, key, attrs),
+            };
+        }
+        s
+    }
+
+    /// 形をたどり直して、プロトタイプか属性の違う同じ並びの形にできるなら、その (根, プロパティ)。
+    /// スロットの番号は変わらないので、値は動かさなくてよい
+    fn replayable(&self, o: Value) -> Option<(Value, Vec<(Value, u32, u32)>)> {
+        let s = self.shape_of(o);
+        if !matches!(self.obj_kind(o), ObjKind::Plain | ObjKind::Function) || shape::is_dict(&self.heap, s) || shape::count(&self.heap, s) > MAX_REPLAY {
+            return None;
+        }
+        let mut root = s;
+        while shape::parent(&self.heap, root).0 != 0 {
+            root = shape::parent(&self.heap, root);
+        }
+        let mut keys = Vec::new();
+        shape::keys_in_order(&self.heap, s, &mut keys);
+        Some((root, keys))
+    }
+
     pub fn set_prototype_of(&mut self, o: Value, proto: Value) -> R<bool> {
         let before = shape::proto(&self.heap, self.shape_of(o));
         let done = self.set_prototype_of_new(o, proto)?;
@@ -1093,9 +1123,24 @@ impl Vm {
             }
             p = shape::proto(&self.heap, self.shape_of(p));
         }
-        self.to_dict(o);
-        let s = self.shape_of(o);
-        self.heap.wv(s.off() + 4, proto);
+        if let Some((root, keys)) = self.replayable(o) {
+            let (kind, fixed) = (self.obj_kind(o), shape::fixed(&self.heap, root));
+            let inline = shape::inline_cap(&self.heap, root);
+            let flags = shape::flags(&self.heap, root) & (shape::CALLABLE | shape::CONSTRUCTOR | shape::HTMLDDA);
+            let root = if flags == 0 && fixed == kind.fixed() {
+                self.root_shape(kind, proto, inline)
+            } else {
+                let r = self.alloc_shape();
+                shape::init_fixed(&mut self.heap, r, kind, proto, fixed, inline, flags);
+                r
+            };
+            let s = self.replay(root, &keys);
+            self.heap.wv(o.off(), s);
+        } else {
+            self.to_dict(o);
+            let s = self.shape_of(o);
+            self.heap.wv(s.off() + 4, proto);
+        }
         if proto != Value::NULL {
             self.mark_prototype(proto);
         }
@@ -1254,6 +1299,15 @@ impl Vm {
             self.heap.wv(o.off() + 8, d);
         } else {
             self.guard_attrs(key, attrs);
+            if let (Loc::Field(off), Some((root, mut keys))) = (loc, self.replayable(o)) {
+                for k in keys.iter_mut().filter(|k| k.0 == key) {
+                    k.2 = attrs;
+                }
+                let s = self.replay(root, &keys);
+                self.heap.wv(o.off(), s);
+                self.heap.wv(off, value);
+                return Ok(true);
+            }
             self.to_dict(o);
             let d = self.props(o);
             let d = self.dict_insert(d, key, value, attrs);
@@ -1745,5 +1799,7 @@ const MAX_UNCHECKED: u32 = 500;
 
 /// これより多くのプロパティを足すと辞書にする
 pub(crate) const MAX_FAST_PROPS: u32 = 128;
+/// 属性やプロトタイプを変えるとき、辞書にせず形をたどり直すプロパティの数
+const MAX_REPLAY: u32 = 64;
 /// `o.x = v` と `{ x: v }` で足すときの上限。名前がコードにあるので、キーの種類は増え続けない
 pub(crate) const MAX_NAMED_PROPS: u32 = 1020;

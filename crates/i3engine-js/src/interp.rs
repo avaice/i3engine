@@ -3000,7 +3000,13 @@ impl Vm {
         if !obj.is_ref() {
             return None;
         }
-        let e = unsafe { &*code }.ic(ic);
+        let pair = self.ic_accessor(obj, unsafe { &*code }.ic(ic))?;
+        Some(self.heap.rv(pair.off() + 4))
+    }
+
+    /// getter と setter の組。kind 6 の IC に当たったときだけ
+    #[inline(always)]
+    fn ic_accessor(&self, obj: Value, e: &bytecode::Ic) -> Option<Value> {
         if e.kind != 6 || e.shape != self.heap.r32(obj.off()) {
             return None;
         }
@@ -3008,10 +3014,10 @@ impl Vm {
         if e.holder != 0 && (self.heap.r32(holder.off()) != e.holder_shape || !self.ic_mid_ok(e)) {
             return None;
         }
-        let pair = self.holder_slot(holder, e.off);
-        Some(self.heap.rv(pair.off() + 4))
+        Some(self.holder_slot(holder, e.off))
     }
 
+    #[inline(never)]
     fn get_named_slow(&mut self, obj: Value, key: Value, ic: u32, code: *mut Code) -> R<Value> {
         if !self.heap_is_object(obj) {
             if obj.is_nullish() {
@@ -3186,6 +3192,12 @@ impl Vm {
         if e.shape != h || h & 1 == 0 {
             return false;
         }
+        self.ic_write(obj, e, v)
+    }
+
+    /// 形が一致した IC で値を書く
+    #[inline(always)]
+    pub(crate) fn ic_write(&mut self, obj: Value, e: &bytecode::Ic, v: Value) -> bool {
         match e.kind {
             0 => {
                 self.heap.wv(obj.off() + e.off, v);
@@ -3218,16 +3230,38 @@ impl Vm {
         }
     }
 
+    #[inline(never)]
     fn set_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code, strict: bool) -> R<()> {
         if !self.heap_is_object(obj) {
             return self.put_value(obj, key, v, strict);
         }
         let before = self.shape_of(obj);
+        let slot = Self::prop_slot(before.0, key);
+        let (k, e) = self.set_cache[slot];
+        if k == key.0 && e.shape == before.0 {
+            if self.ic_write(obj, &e, v) {
+                unsafe { &mut *code }.set_ic(ic, e);
+                return Ok(());
+            }
+            if let Some(pair) = self.ic_accessor(obj, &e) {
+                let f = self.heap.rv(pair.off() + 8);
+                if self.heap_is_object(f) {
+                    return self.call(f, obj, &[v]).map(|_| ());
+                }
+            }
+        }
         self.put_value_with(obj, key, v, strict, crate::object::MAX_NAMED_PROPS)?;
-        self.learn_set(obj, key, before, ic, code, false);
+        if let Some(e) = self.learn_set(obj, key, before, ic, code, false) {
+            self.set_cache[slot] = (key.0, e);
+        } else if self.shape_of(obj) == before {
+            if let Some(e) = self.find_ic(obj, key).filter(|e| e.kind == 6) {
+                self.set_cache[slot] = (key.0, e);
+            }
+        }
         Ok(())
     }
 
+    #[inline(never)]
     fn define_named_slow(&mut self, obj: Value, key: Value, v: Value, ic: u32, code: *mut Code) -> R<()> {
         let before = self.shape_of(obj);
         if self.find_own(obj, key).is_none() && !key.is_smi() {
@@ -3240,17 +3274,17 @@ impl Vm {
     }
 
     /// define は、プロトタイプを見ずに足したか
-    fn learn_set(&mut self, obj: Value, key: Value, before: Value, ic: u32, code: *mut Code, define: bool) {
+    fn learn_set(&mut self, obj: Value, key: Value, before: Value, ic: u32, code: *mut Code, define: bool) -> Option<bytecode::Ic> {
         if unsafe { &*code }.ics.is_empty() {
-            return;
+            return None;
         }
         let after = self.shape_of(obj);
         if shape::is_dict(&self.heap, after) || self.obj_kind(obj) == ObjKind::Proxy || key.is_smi() || self.is_exotic_host(obj) {
-            return;
+            return None;
         }
-        let Some((crate::object::Loc::Field(off), attrs)) = self.find_own(obj, key) else { return };
+        let Some((crate::object::Loc::Field(off), attrs)) = self.find_own(obj, key) else { return None };
         if attrs & (shape::ACCESSOR | shape::NATIVE) != 0 || attrs & shape::WRITABLE == 0 {
-            return;
+            return None;
         }
         let rel = off.wrapping_sub(obj.off());
         let inline = rel < shape::instance_size(&self.heap, after) as u32;
@@ -3267,14 +3301,15 @@ impl Vm {
             } else if self.protos_let_add(obj, key) {
                 self.guard_of(key)
             } else {
-                return;
+                return None;
             };
             let (kind, off) = if inline { (3, rel) } else { (4, (off - self.props(obj).off() - 8) / 4) };
             bytecode::Ic { shape: before.0, kind, off, holder: guard as u32, holder_shape: after.0, mid: self.guards[guard] }
         } else {
-            return;
+            return None;
         };
         unsafe { &mut *code }.set_ic(ic, e);
+        Some(e)
     }
 
     /// obj への代入で key を足すとき、プロトタイプのどれも（setter や書き込めないプロパティで）関わらないか
