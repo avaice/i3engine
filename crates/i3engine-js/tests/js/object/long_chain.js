@@ -50,3 +50,9 @@ for (let i = 0; i < 300; i++) walk({ a: 1, b: 2, c: 3 });
 console.log(walk({ a: 1, b: 2, c: 3 }), walk({ a: 1, b: 2, c: 3 }, 'b'), walk(null), walk(new Proxy({ p: 1 }, {})));
 const broken = new Proxy({}, { ownKeys() { throw new RangeError('keys'); } });
 for (let i = 0; i < 300; i++) try { walk(broken); } catch (e) { if (i === 299) console.log(e.message); }
+
+// 大きい添字
+const big = [], at = 4000000000;
+const put = (k) => { big[k] = 1; const n = big.length; delete big[k]; big.length = 0; return n; };
+for (let i = 0; i < 300; i++) made = put(at);
+console.log(made);

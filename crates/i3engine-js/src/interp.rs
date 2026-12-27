@@ -3435,6 +3435,10 @@ impl Vm {
         if shape::is_dict(&self.heap, after) || self.obj_kind(obj) == ObjKind::Proxy || key.is_smi() || self.is_exotic_host(obj) {
             return None;
         }
+        // length も増える
+        if self.obj_kind(obj) == ObjKind::Array && self.big_index(key).is_some() {
+            return None;
+        }
         let Some((crate::object::Loc::Field(off), attrs)) = self.find_own(obj, key) else { return None };
         if attrs & (shape::ACCESSOR | shape::NATIVE) != 0 || attrs & shape::WRITABLE == 0 {
             return None;
