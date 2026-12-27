@@ -682,8 +682,10 @@ pub struct Styles {
     font_units: bool,
     node_style: Vec<u32>,
     pseudo: Vec<(u32, u8, u32)>,
-    /// pseudo にある要素の印（1 要素 1 ビット）
-    has_pseudo: Vec<u64>,
+    /// pseudo にある要素の印（1 要素 1 ビット）と、それより前の印の数
+    has_pseudo: Vec<(u64, u32)>,
+    /// 印の順に並べた、pseudo の中の始まり
+    pseudo_at: Vec<u32>,
     /// `Cascade::reveal` で計算した、display: none の中の要素（と擬似要素）のスタイル
     hidden: BTreeMap<(u32, u8), u32>,
     ids: Interner<StyleIds>,
@@ -807,6 +809,7 @@ impl Styles {
             node_style: alloc::vec![NONE; nodes],
             pseudo: Vec::new(),
             has_pseudo: Vec::new(),
+            pseudo_at: Vec::new(),
             hidden: BTreeMap::new(),
             ids: Interner::new(),
             zoomed: BTreeMap::new(),
@@ -877,6 +880,12 @@ impl Styles {
     /// 要素の計算済みスタイル。要素でないノードと、display: none の中の要素は None
     pub fn get(&self, node: NodeId) -> Option<Style<'_>> {
         self.view(*self.node_style.get(node.index())?)
+    }
+
+    /// 2 つの要素のスタイルが同じか（どちらもスタイルのない要素も同じとみなす）
+    pub fn same_style(&self, a: NodeId, b: NodeId) -> bool {
+        let id = |n: NodeId| self.node_style.get(n.index()).filter(|&&id| id != NONE);
+        id(a) == id(b)
     }
 
     /// 並べるときに使うスタイル。zoom で伸ばした長さが入る
@@ -983,13 +992,27 @@ impl Styles {
         self.view(self.pseudo_id(node, which)?)
     }
 
-    fn pseudo_id(&self, node: NodeId, which: Pseudo) -> Option<u32> {
-        if self.has_pseudo.get(node.0 as usize / 64).is_none_or(|w| w >> (node.0 % 64) & 1 == 0) {
+    /// 要素の擬似要素が pseudo のどこから並んでいるか
+    #[inline]
+    fn pseudo_start(&self, node: NodeId) -> Option<usize> {
+        let &(marks, before) = self.has_pseudo.get(node.0 as usize / 64)?;
+        let bit = 1 << (node.0 % 64);
+        if marks & bit == 0 {
             return None;
         }
-        let key = (node.0, which as u8);
-        let i = self.pseudo.binary_search_by(|e| (e.0, e.1).cmp(&key)).ok()?;
-        Some(self.pseudo[i].2)
+        self.pseudo_at.get(before as usize + (marks & (bit - 1)).count_ones() as usize).map(|&at| at as usize)
+    }
+
+    /// スタイルのある擬似要素を持つか
+    #[inline]
+    pub fn has_pseudo(&self, node: NodeId) -> bool {
+        self.pseudo_start(node).is_some()
+    }
+
+    #[inline]
+    fn pseudo_id(&self, node: NodeId, which: Pseudo) -> Option<u32> {
+        let at = self.pseudo_start(node)?;
+        self.pseudo.get(at..)?.iter().take_while(|e| e.0 == node.0).find(|e| e.1 == which as u8).map(|e| e.2)
     }
 
     /// `Cascade::reveal` で計算したスタイル
@@ -999,9 +1022,19 @@ impl Styles {
 
     fn mark_pseudo(&mut self) {
         self.has_pseudo.clear();
-        self.has_pseudo.resize(self.pseudo.last().map_or(0, |e| e.0 as usize / 64 + 1), 0);
-        for e in &self.pseudo {
-            self.has_pseudo[e.0 as usize / 64] |= 1 << (e.0 % 64);
+        self.has_pseudo.resize(self.pseudo.last().map_or(0, |e| e.0 as usize / 64 + 1), (0, 0));
+        self.pseudo_at.clear();
+        let mut last = None;
+        for (i, e) in self.pseudo.iter().enumerate() {
+            if last.replace(e.0) != Some(e.0) {
+                self.has_pseudo[e.0 as usize / 64].0 |= 1 << (e.0 % 64);
+                self.pseudo_at.push(i as u32);
+            }
+        }
+        let mut before = 0;
+        for w in &mut self.has_pseudo {
+            w.1 = before;
+            before += w.0.count_ones();
         }
     }
 
@@ -1165,6 +1198,8 @@ impl Styles {
     pub fn memory(&self) -> usize {
         self.node_style.capacity() * 4
             + self.pseudo.capacity() * 12
+            + self.has_pseudo.capacity() * 16
+            + self.pseudo_at.capacity() * 4
             + self.ids.memory()
             + self.text.memory()
             + self.boxs.memory()

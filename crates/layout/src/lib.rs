@@ -514,6 +514,10 @@ pub(crate) struct Lay<'a> {
     pub marks: bool,
     /// 画像の場所から DisplayList::images の番号
     pub(crate) image_ids: BTreeMap<alloc::borrow::Cow<'a, str>, u32>,
+    /// 並べている間は動かない TextStyle の場所と向きから、フォントの番号
+    font_memo: [Option<((usize, Axes), u16)>; 32],
+    /// 近ごろ絵にしたインライン svg（要素、大きさ、画像の番号）
+    pub(crate) drawings: Vec<(NodeId, [f32; 2], u32)>,
     /// インライン svg の参照先を引く id の表（要るときに作る）
     pub(crate) svg_ids: Option<BTreeMap<(NodeId, &'a str), NodeId>>,
     /// 差分レイアウトの記録（layout では None）
@@ -682,6 +686,54 @@ struct Away {
     taken: bool,
 }
 
+/// 文書順の番号をつける箱
+struct Numbered {
+    order: u32,
+    /// 番号をつける子の数と、その 1 つ
+    kids: u32,
+    kid: NodeId,
+}
+
+/// 要素と擬似要素から Numbered を引く
+#[derive(Default)]
+struct Wanted {
+    boxes: Vec<Numbered>,
+    /// 要素の番号 → boxes の番号
+    real: Vec<u32>,
+    /// 擬似要素の種類と元の要素の番号 → boxes の番号（擬似要素が出てきたら作る）
+    generated: Vec<u32>,
+}
+
+impl Wanted {
+    fn find(&self, n: NodeId) -> Option<usize> {
+        let at = match tree::generated_box(n) {
+            Some((host, kind)) => self.generated.get(host * tree::KINDS + kind),
+            None => self.real.get(n.index()),
+        };
+        at.filter(|&&at| at != NONE).map(|&at| at as usize)
+    }
+
+    /// boxes の番号と、初めて加えたか
+    fn add(&mut self, n: NodeId, len: usize) -> (usize, bool) {
+        if let Some(at) = self.find(n) {
+            return (at, false);
+        }
+        let at = self.boxes.len();
+        self.boxes.push(Numbered { order: u32::MAX, kids: 0, kid: n });
+        let (list, i, len) = match tree::generated_box(n) {
+            Some((host, kind)) => (&mut self.generated, host * tree::KINDS + kind, len * tree::KINDS),
+            None => (&mut self.real, n.index(), len),
+        };
+        if list.is_empty() {
+            list.resize(len, NONE);
+        }
+        if let Some(slot) = list.get_mut(i) {
+            *slot = at as u32;
+        }
+        (at, true)
+    }
+}
+
 /// 印（Layer / Pos / Body）を外して、CSS 2.1 Appendix E の順に並べ替える
 struct Settle<'s> {
     src: &'s [Entry],
@@ -689,7 +741,7 @@ struct Settle<'s> {
     doc: Tree<'s>,
     styles: TreeStyles<'s>,
     /// 文書順の番号（親の並べ終わりに置いた箱を、木の順に並べるときだけ作る）
-    order: Option<(Vec<u32>, BTreeMap<u32, u32>)>,
+    order: Option<Wanted>,
     /// 切り抜きの印 (外側, 場所)
     chains: Vec<(u32, usize)>,
     /// 文脈の最後に描く outline (場所, 切り抜き)
@@ -724,7 +776,18 @@ impl Settle<'_> {
         if layers.is_empty() {
             return;
         }
+        // 要素から、その文脈（同じ要素が行ごとに分かれていれば、最初のもの）を引く
         layers.sort_unstable();
+        let mut real = alloc::vec![NONE; self.doc.len()];
+        for (k, l) in layers.iter().enumerate().rev() {
+            if let Some(slot) = real.get_mut(l.0 as usize) {
+                *slot = k as u32;
+            }
+        }
+        let find = |n: NodeId| match real.get(n.index()) {
+            Some(&k) => (k != NONE).then_some(k as usize),
+            None => Some(layers.partition_point(|l| l.0 < n.index() as u32)).filter(|&k| layers.get(k).is_some_and(|l| l.0 == n.index() as u32)),
+        };
         let mut open: Vec<(usize, bool)> = Vec::new();
         for (i, e) in self.src[..hi].iter().enumerate() {
             match e.item {
@@ -738,7 +801,7 @@ impl Settle<'_> {
                 Item::Layer { node, late: true, .. } | Item::Pos { node, late: true, .. } => {
                     let mut up = self.doc.flat_parent(NodeId::from_index(node as usize));
                     while let Some(p) = up {
-                        if let Ok(k) = layers.binary_search_by_key(&(p.index() as u32), |l| l.0) {
+                        if let Some(k) = find(p) {
                             let (owner, a, b) = layers[k];
                             if i < a || i >= b {
                                 let clips = open.iter().filter(|o| o.1).map(|o| o.0).collect();
@@ -759,20 +822,21 @@ impl Settle<'_> {
         let order = self.order.get_or_insert_with(|| {
             // 文書順。flex / grid の子は order で並べ替えた順（order-modified document order）。
             // 並べ替える箱と、その祖先だけに番号をつける
-            const WANTED: u32 = u32::MAX - 1;
-            let mut v = alloc::vec![u32::MAX; doc.len()];
-            let mut generated = BTreeMap::new();
+            let mut wanted = Wanted::default();
             for e in src {
                 let (Item::Layer { node, .. } | Item::Pos { node, .. }) = e.item else { continue };
+                let mut child = None;
                 let mut up = Some(NodeId::from_index(node as usize));
                 while let Some(c) = up {
-                    let before = match v.get_mut(c.index()) {
-                        Some(slot) => core::mem::replace(slot, WANTED),
-                        None => generated.insert(c.index() as u32, WANTED).unwrap_or(u32::MAX),
-                    };
-                    if before == WANTED {
+                    let (at, fresh) = wanted.add(c, doc.len());
+                    if let Some(k) = child {
+                        wanted.boxes[at].kids += 1;
+                        wanted.boxes[at].kid = k;
+                    }
+                    if !fresh {
                         break;
                     }
+                    child = Some(c);
                     up = doc.flat_parent(c);
                 }
             }
@@ -780,26 +844,28 @@ impl Settle<'_> {
             let mut stack = alloc::vec![doc.root()];
             let mut kids = Vec::new();
             while let Some(c) = stack.pop() {
-                match v.get_mut(c.index()) {
-                    Some(slot) => *slot = n,
-                    None => {
-                        generated.insert(c.index() as u32, n);
-                    }
-                }
+                let Some(at) = wanted.find(c) else { continue };
+                let w = &mut wanted.boxes[at];
+                w.order = n;
                 n += 1;
+                let (count, kid) = (w.kids as usize, w.kid);
+                if count <= 1 {
+                    stack.extend((count == 1).then_some(kid));
+                    continue;
+                }
                 kids.clear();
-                kids.extend(doc.flat_children(c).filter(|k| v.get(k.index()).or_else(|| generated.get(&(k.index() as u32))) == Some(&WANTED)));
-                if kids.len() > 1 && styles.get(c).is_some_and(|s| s.boxs.display.is_flex() || s.boxs.display.is_grid()) {
+                kids.extend(doc.flat_children(c).filter(|&k| wanted.find(k).is_some()).take(count));
+                if styles.get(c).is_some_and(|s| s.boxs.display.is_flex() || s.boxs.display.is_grid()) {
                     // absolute / fixed の子は flex item ではないので、order は効かない
-                    kids.sort_by_key(|&k| {
+                    kids.sort_by_cached_key(|&k| {
                         styles.get(k).map_or(0, |s| if matches!(s.boxs.position, engine::css::Position::Absolute | engine::css::Position::Fixed) { 0 } else { s.flex.order })
                     });
                 }
                 stack.extend(kids.iter().rev());
             }
-            (v, generated)
+            wanted
         });
-        order.0.get(node as usize).or_else(|| order.1.get(&node)).copied().unwrap_or(u32::MAX)
+        order.find(NodeId::from_index(node as usize)).map_or(u32::MAX, |at| order.boxes[at].order)
     }
 
     fn sort(&mut self, v: &mut [Stacked], by_z: bool) {
@@ -1136,6 +1202,8 @@ impl<'a> Lay<'a> {
             flat: false,
             marks: false,
             image_ids: BTreeMap::new(),
+            font_memo: [None; 32],
+            drawings: Vec::new(),
             svg_ids: None,
             inc: None,
             src: (NONE, 0),
@@ -1607,7 +1675,20 @@ impl<'a> Lay<'a> {
         self.font_of(spec).unwrap_or(font)
     }
 
-    pub(crate) fn font(&mut self, t: &TextStyle) -> u16 {
+    pub(crate) fn font(&mut self, t: &'a TextStyle) -> u16 {
+        let key = (core::ptr::from_ref(t) as usize, self.styles.1);
+        let at = key.0 / size_of::<TextStyle>() % self.font_memo.len();
+        if let Some((k, font)) = self.font_memo[at]
+            && k == key
+        {
+            return font;
+        }
+        let font = self.make_font(t);
+        self.font_memo[at] = Some((key, font));
+        font
+    }
+
+    fn make_font(&mut self, t: &TextStyle) -> u16 {
         let (glyphs, turn) = self.glyphs(t);
         let px = ((t.font_size.clamp(0, 1 << 20) as i64 * self.scale as i64 + 2048) >> 12).min(1000) as u16;
         let spec = FontSpec {
@@ -1994,8 +2075,12 @@ impl<'a> Lay<'a> {
             return;
         }
         let id = self.name_id(src);
+        self.place_image(id, x, y, w, h, pixelated);
+    }
+
+    pub(crate) fn place_image(&mut self, image: u32, x: i32, y: i32, w: i32, h: i32, pixelated: bool) {
         let rect = Self::px_rect(x, y, w, h);
-        self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::Image { rect, image: id, pixelated } });
+        self.out.entries.push(Entry { top: rect.y, bottom: rect.y + rect.h, item: Item::Image { rect, image, pixelated } });
     }
 
     /// リンクを作る。番号は要素の番号

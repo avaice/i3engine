@@ -16,6 +16,8 @@ const MAX_TEXT: usize = 8 << 20;
 const MAX_NODES: u32 = 8000;
 /// use などで文書の別の場所から借りる入れ子の上限
 const MAX_BORROW: u32 = 6;
+/// 同じ中身の svg を探すために覚えておく数
+const MAX_DRAWINGS: usize = 8;
 
 struct Out {
     text: String,
@@ -81,7 +83,7 @@ fn base64(bytes: &[u8]) -> String {
 /// 文書の中の svg 要素を、w x h（CSS の px）の SVG の文章にする。書いた要素の並びも返す
 pub fn svg_markup(doc: &Document, styles: &Styles, measure: &mut dyn Measure, svg: NodeId, w: f32, h: f32) -> Option<(String, Vec<NodeId>)> {
     let counters = Default::default();
-    Lay::new(doc, styles, Viewport { width: 1, height: 1, scale: 64 }, measure, &counters).svg_text(svg, w, h)
+    Lay::new(doc, styles, Viewport { width: 1, height: 1, scale: 64 }, measure, &counters).svg_text(svg, w, h).map(|(text, order, _)| (text, order))
 }
 
 impl<'a> Lay<'a> {
@@ -288,8 +290,8 @@ impl<'a> Lay<'a> {
         o.text.push('>');
     }
 
-    /// svg 要素 node を、w x h（CSS の px）の SVG の文章にする。書いた要素の並びも返す（借りたものは除く）
-    fn svg_text(&mut self, node: NodeId, w: f32, h: f32) -> Option<(String, Vec<NodeId>)> {
+    /// svg 要素 node を、w x h（CSS の px）の SVG の文章にする。書いた要素の並び（借りたものは除く）と、ほかの要素を指しているかも返す
+    fn svg_text(&mut self, node: NodeId, w: f32, h: f32) -> Option<(String, Vec<NodeId>, bool)> {
         let doc = self.doc;
         let mut o = Out { text: String::new(), nodes: 0, order: Vec::new(), defined: Vec::new(), wanted: Vec::new() };
         self.svg_write(&mut o, node, None, true, false);
@@ -303,6 +305,7 @@ impl<'a> Lay<'a> {
             let _ = write!(head, " viewBox=\"0 0 {w:.2} {h:.2}\"");
         }
         o.text.insert_str(4, &head);
+        let refers = !o.wanted.is_empty();
         // 部分木の外にある参照先（use の先、グラデーションなど）を、末尾の defs に写す
         let mut defs = Out { text: String::new(), nodes: o.nodes, order: Vec::new(), defined: core::mem::take(&mut o.defined), wanted: core::mem::take(&mut o.wanted) };
         let tree = core::iter::successors(Some(node), |&n| doc.parent(n)).last().unwrap_or(node);
@@ -317,7 +320,7 @@ impl<'a> Lay<'a> {
         if o.text.len() > MAX_TEXT {
             return None;
         }
-        Some((o.text, o.order))
+        Some((o.text, o.order, refers))
     }
 
     /// defs.wanted の id を、tree の中から defs に写す（inside_of の部分木にあるものは、すでに書いてある）
@@ -442,12 +445,63 @@ impl<'a> Lay<'a> {
         out
     }
 
-    /// svg_text の画像の場所（data: URL。is_drawing で見分ける）
-    pub(crate) fn svg_source(&mut self, node: NodeId, w: f32, h: f32) -> Option<String> {
-        let (text, _) = self.svg_text(node, w, h)?;
+    /// svg_text の画像の番号（場所は data: URL。is_drawing で見分ける）
+    pub(crate) fn svg_image(&mut self, node: NodeId, w: f32, h: f32) -> Option<u32> {
+        let size = [w, h];
+        if let Some(d) = self.drawings.iter().find(|d| d.1 == size && self.same_svg(d.0, node)) {
+            return Some(d.2);
+        }
+        let (text, _, refers) = self.svg_text(node, w, h)?;
         let mut url = String::from("data:image/svg+xml;base64,");
         url.push_str(&base64(text.as_bytes()));
-        Some(url)
+        let id = self.name_id(alloc::borrow::Cow::Owned(url));
+        if !refers {
+            if self.drawings.len() >= MAX_DRAWINGS {
+                self.drawings.remove(0);
+            }
+            self.drawings.push((node, size, id));
+        }
+        Some(id)
+    }
+
+    /// svg_write が同じ文章を書く要素か
+    fn same_svg(&self, a: NodeId, b: NodeId) -> bool {
+        let doc = self.doc;
+        let (mut x, mut y) = (a, b);
+        for _ in 0..MAX_NODES {
+            let same = doc.kind(x) == doc.kind(y)
+                && match doc.kind(x) {
+                    NodeKind::Element => {
+                        let (p, q) = (doc.attrs(x), doc.attrs(y));
+                        self.styles.same_style(x, y)
+                            && doc.namespace(x) == doc.namespace(y)
+                            && doc.tag(x) == doc.tag(y)
+                            && p.len() == q.len()
+                            && p.iter().zip(q).all(|(p, q)| p.ns == q.ns && doc.attr_serialized(p) == doc.attr_serialized(q) && doc.attr_value(p) == doc.attr_value(q))
+                    }
+                    NodeKind::Text => doc.text(x) == doc.text(y),
+                    _ => true,
+                };
+            if !same {
+                return false;
+            }
+            // 文書順に次へ進む
+            let down = (doc.first_child(x), doc.first_child(y));
+            let mut next = down;
+            while next == (None, None) {
+                if x == a || y == b {
+                    return x == a && y == b;
+                }
+                next = (doc.next_sibling(x), doc.next_sibling(y));
+                if next == (None, None) {
+                    let (Some(p), Some(q)) = (doc.parent(x), doc.parent(y)) else { return false };
+                    (x, y) = (p, q);
+                }
+            }
+            let (Some(p), Some(q)) = next else { return false };
+            (x, y) = (p, q);
+        }
+        false
     }
 
     /// 持ち主のいる文字列の画像を rect（1/64 画素）に描く

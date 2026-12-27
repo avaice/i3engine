@@ -739,10 +739,10 @@ impl<'a> Lay<'a> {
             }
             Repl::Svg => {
                 // 部分木を画像にして描く。作れなければ何も描かない
-                if self.mute == 0 {
+                if self.mute == 0 && w > 0 && h > 0 {
                     let s = one as f32;
-                    if let Some(src) = self.svg_source(node, w as f32 / s, h as f32 / s) {
-                        self.image_owned(src, x, y, w, h);
+                    if let Some(image) = self.svg_image(node, w as f32 / s, h as f32 / s) {
+                        self.place_image(image, x, y, w, h, false);
                     }
                 }
                 self.link_rect(self.cur_link, x, y, w, h);

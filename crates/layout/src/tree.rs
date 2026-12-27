@@ -36,6 +36,15 @@ pub(crate) fn host_of(i: u32) -> u32 {
     if i & GENERATED != 0 { i & HOST_MASK } else { i }
 }
 
+/// 擬似要素の箱の種類の数
+pub(crate) const KINDS: usize = 4;
+
+/// 擬似要素の箱なら、元の要素の番号と、箱の種類の番号
+pub(crate) fn generated_box(n: NodeId) -> Option<(usize, usize)> {
+    let i = n.index() as u32;
+    (i & GENERATED != 0).then_some(((i & HOST_MASK) as usize, (i >> BACKDROP.trailing_zeros()) as usize % KINDS))
+}
+
 /// (元の要素, 種類, 中身の番号 + 1)
 fn parts(n: NodeId) -> (NodeId, Pseudo, usize) {
     let i = n.index() as u32;
