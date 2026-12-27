@@ -1,8 +1,9 @@
 // スタイルシート: 規則の構造を読み取って保存する
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::props::{Decl, DeclParser, Names, Unsupported, property_code};
 use super::registered::{self, Registered};
@@ -160,8 +161,32 @@ pub struct Descriptor<'a> {
     pub value: &'a str,
 }
 
+static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+/// 当てているスタイルシートの一覧（前の計算の後に、何が変わったかを調べる）
+pub(crate) struct SheetList {
+    of: u32,
+    /// 当てる順のシートと、その範囲
+    top: Vec<(u32, u16)>,
+    imported: usize,
+    scopes: BTreeMap<u32, u16>,
+    pub(crate) atoms: usize,
+}
+
+impl SheetList {
+    // 範囲ごとのシートの並び
+    fn by_scope(&self) -> BTreeMap<u16, Vec<u32>> {
+        let mut m: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+        for &(id, scope) in &self.top {
+            m.entry(scope).or_default().push(id);
+        }
+        m
+    }
+}
+
 /// スタイルシートの集まり。同じ文書に当てるものを、当てる順に足していく
 pub struct StyleSheets {
+    id: u32,
     pub(crate) atoms: Atoms,
     pub(crate) texts: Texts,
     pub(crate) selectors: Selectors,
@@ -240,6 +265,7 @@ impl StyleSheets {
     /// 空の集まり。UA のスタイルシートは入っていない（`with_ua` を使う）
     pub fn new() -> StyleSheets {
         StyleSheets {
+            id: NEXT_ID.fetch_add(1, Relaxed),
             atoms: Atoms::new(),
             texts: Texts::new(),
             selectors: Selectors::new(),
@@ -324,6 +350,49 @@ impl StyleSheets {
     /// shadow root ごとの範囲。ここにない shadow の木には、UA のスタイルシートだけを当てる
     pub fn set_scopes(&mut self, scopes: impl IntoIterator<Item = (NodeId, u16)>) {
         self.scopes = scopes.into_iter().map(|(n, s)| (n.0, s)).collect();
+    }
+
+    pub(crate) fn sheet_list(&self) -> SheetList {
+        SheetList {
+            of: self.id,
+            top: self.top.iter().map(|&id| (id, self.sheets[id as usize].scope)).collect(),
+            imported: self.imports.iter().filter(|im| im.sheet != NONE).count(),
+            scopes: self.scopes.clone(),
+            atoms: self.atoms.len(),
+        }
+    }
+
+    /// `old` の後の変更が、shadow の木の中だけに響くなら、当てるシートの変わった shadow root を返す
+    pub(crate) fn changed_roots(&self, old: &SheetList) -> Option<Vec<u32>> {
+        let now = self.sheet_list();
+        if (old.of, old.imported) != (now.of, now.imported) {
+            return None;
+        }
+        let (before, after) = (old.by_scope(), now.by_scope());
+        let empty = Vec::new();
+        let same = |a: &u16, b: &u16| before.get(a).unwrap_or(&empty) == after.get(b).unwrap_or(&empty);
+        if !same(&0, &0) || !same(&SCOPE_ANY, &SCOPE_ANY) {
+            return None;
+        }
+        // @layer や @keyframes のように、ほかの規則の効き方を変えうるものがないこと
+        let local = |id: u32| {
+            let sheet = &self.sheets[id as usize];
+            let rules = &self.rules[sheet.rules.0 as usize..sheet.rules.1 as usize];
+            sheet.layer == NONE
+                && rules.iter().all(|r| {
+                    matches!(r.kind, RuleKind::Style { .. } | RuleKind::Media { .. } | RuleKind::Supports { .. } | RuleKind::Scope { .. } | RuleKind::Other)
+                })
+        };
+        let (was, is): (BTreeSet<_>, BTreeSet<_>) = (old.top.iter().collect(), now.top.iter().collect());
+        if !was.symmetric_difference(&is).all(|s| local(s.0)) {
+            return None;
+        }
+        let scope = |list: &SheetList, root: u32| list.scopes.get(&root).copied().unwrap_or(SCOPE_NONE);
+        let mut roots: Vec<u32> = old.scopes.keys().chain(now.scopes.keys()).copied().collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots.retain(|&r| !same(&scope(old, r), &scope(&now, r)));
+        Some(roots)
     }
 
     /// 足したスタイルシートを外す（`<style>` を消した・中身を変えたときなど）。

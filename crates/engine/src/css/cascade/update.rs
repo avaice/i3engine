@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use super::*;
 use crate::atoms_gen::atom as k;
 use crate::dom::{Changes, NONE as DNONE};
+use super::super::sheet::SheetList;
 use super::super::selector::{HasLog, NO_LIST, NthKind, Selector, Selectors};
 
 // 要素の「文脈での役割」。セレクタの右端以外の複合セレクタが、どの要素のスタイルに影響するか
@@ -364,6 +365,11 @@ pub(super) struct Live {
     explicit: Vec<u16>,
     has_log: Option<HasLog>,
     results: StyleResults,
+    /// 計算に使ったスタイルシートと環境
+    sheets: SheetList,
+    env: Env,
+    /// :has() の引数（`Deps::has_ctx` のキー）
+    has: Vec<u32>,
 }
 
 /// `Cascade::update` の結果
@@ -575,6 +581,9 @@ impl<'a> Computer<'a> {
             explicit: core::mem::take(&mut self.explicit),
             has_log: self.match_cache.has_log.take(),
             results: self.results.keep(),
+            sheets: self.sheets.sheet_list(),
+            env: self.c.env,
+            has: self.c.deps.has_ctx.keys().copied().collect(),
         };
         let mut styles = self.styles;
         let mut live = live;
@@ -677,6 +686,33 @@ impl<'a> Computer<'a> {
             }
         }
         e
+    }
+
+    // スタイルシート側の名前が増えたので、名前の対応を付け直す（印はそのまま）。
+    // 属性が変わった要素は、変わる前のものが要るので触らない（あとで `update_with` が付け直す）
+    fn translate(&mut self, changes: &Changes) {
+        let doc = self.doc;
+        for (i, x) in self.xlat.iter_mut().enumerate().filter(|(_, x)| **x == u32::MAX) {
+            *x = self.sheets.atoms.get(doc.atoms().name(Atom(STATIC_COUNT + i as u32))).map_or(u32::MAX, |a| a.as_u32());
+        }
+        let changed: alloc::collections::BTreeSet<u32> = changes.attrs.iter().map(|a| a.0.0).collect();
+        let old_classes = core::mem::take(&mut self.classes);
+        for n in 0..self.info.len() as u32 {
+            let old = self.info[n as usize];
+            if old.flags & E_ELEMENT == 0 {
+                continue;
+            }
+            let mut e = old;
+            if changed.contains(&n) || !doc.is_alive(NodeId(n)) || doc.kind(NodeId(n)) != NodeKind::Element {
+                e.class_start = self.classes.len() as u32;
+                self.classes.extend_from_slice(&old_classes[old.class_start as usize..(old.class_start + old.class_count as u32) as usize]);
+            } else if doc.tag(NodeId(n)).as_u32() >= STATIC_COUNT + self.xlat.len() as u32 {
+                e = ElemInfo::default(); // 番号が再利用された、新しい要素
+            } else {
+                e = ElemInfo { flags: old.flags, ..self.compute_info(n) };
+            }
+            self.info[n as usize] = e;
+        }
     }
 
     // 子の「最初・最後の子要素」の印を付け直す。変わった要素を flipped に入れる
@@ -855,7 +891,20 @@ impl<'a> Cascade<'a> {
         }
         let deps = &self.deps;
         let relang = deps.has_lang && changes.attrs.iter().any(|a| matches!(a.1, k::LANG | k::DIR));
-        if changes.overflow || changes.sheets || root != live.root || doc_level || deps.has || relang {
+        // スタイルシートが変わっても、shadow の木の中だけに響くなら、その host から下だけを計算し直す
+        let mut with_hosts = None;
+        if changes.sheets
+            && live.env == self.env
+            && deps.has_ctx.keys().all(|l| live.has.binary_search(l).is_ok())
+            && let Some(roots) = self.sheets.changed_roots(&live.sheets)
+        {
+            let host = |r: u32| ((r as usize) < doc.len()).then(|| doc.shadow_host(NodeId(r))).flatten();
+            let mut with = changes.clone();
+            with.hosts.extend(roots.into_iter().filter_map(host));
+            with.sheets = false;
+            with_hosts = Some(with);
+        }
+        if changes.overflow || changes.sheets && with_hosts.is_none() || root != live.root || doc_level || deps.has || relang {
             return self.recompute_all(styles, doc, states, changes);
         }
         let live = styles.live.take().unwrap_or_else(|| unreachable!());
@@ -873,6 +922,14 @@ impl<'a> Cascade<'a> {
         c.explicit = core::mem::take(&mut live.explicit);
         c.match_cache.has_log = live.has_log.take();
         c.results = live.results.keep();
+        if with_hosts.is_some() {
+            if self.sheets.atoms.len() != live.sheets.atoms {
+                c.translate(changes);
+                live.base_classes = c.classes.len();
+            }
+            live.sheets = self.sheets.sheet_list();
+            live.has = self.deps.has_ctx.keys().copied().collect();
+        }
         if let Some(l) = &mut c.match_cache.has_log {
             l.next_pass();
         }
@@ -883,6 +940,7 @@ impl<'a> Cascade<'a> {
             c.advance(&explicit, &mut soft, &mut moved);
             c.explicit = explicit;
         }
+        let changes = with_hosts.as_ref().unwrap_or(changes);
         let result = if changes.is_empty() && !state_changed && soft.is_empty() && !resized {
             let mut ds = DamageSet { layout: Vec::new(), paint: Vec::new() };
             ds.moved(&c.styles, &moved);

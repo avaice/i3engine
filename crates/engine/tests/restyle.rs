@@ -524,10 +524,11 @@ fn run(seed0: u64, rounds: u64, steps: usize, shadow: bool) -> (usize, usize) {
             sheets.set_scope(id, 1);
             sheets.set_scopes((0..4000).filter(|n| n % 5 != 0).map(|n| (NodeId::from_index(n), 1)));
         }
-        let cascade = sheets.cascade(&Env::default());
+        let mut cascade = sheets.cascade(&Env::default());
         let mut states = States::default();
         let mut styles = cascade.compute_live(&d, &states);
         let mut prev = cascade.compute(&d, &states);
+        let mut extra: Vec<SheetId> = Vec::new();
         let mut log: Vec<String> = Vec::new();
         for step in 0..steps {
             let n = 1 + r.below(3);
@@ -546,7 +547,34 @@ fn run(seed0: u64, rounds: u64, steps: usize, shadow: bool) -> (usize, usize) {
                 states.focus = if r.chance(30) { Some(*r.pick(&els)) } else { None };
                 log.push(format!("states {states:?}"));
             }
-            let changes = d.take_changes();
+            let mut changes = d.take_changes();
+            if shadow && r.chance(25) {
+                // shadow の木に当てるスタイルシートと、その範囲を変える
+                if r.chance(60) {
+                    let mut css = random_css(&mut r);
+                    for _ in 0..2 {
+                        css.push_str(&format!("{} {{ {} }}\n", r.pick(SHADOW_SELECTORS), r.pick(DECLS)));
+                    }
+                    if r.chance(10) {
+                        css.push_str("@layer x { * { color: red } }");
+                    }
+                    let id = sheets.add(&css, Origin::Author, None);
+                    let scope = 1 + r.below(3) as u16;
+                    sheets.set_scope(id, scope);
+                    extra.push(id);
+                    log.push(format!("sheet {scope} {css}"));
+                } else if let Some(id) = extra.pop() {
+                    sheets.remove(id);
+                    log.push(format!("remove {id:?}"));
+                }
+                if r.chance(50) {
+                    let k = 2 + r.below(5);
+                    sheets.set_scopes((0..4000).filter(|n| n % k != 0).map(|n| (NodeId::from_index(n), 1 + (n / k % 3) as u16)));
+                    log.push(format!("scopes {k}"));
+                }
+                cascade = sheets.cascade(&Env::default());
+                changes.sheets = true;
+            }
             let up = cascade.update(&mut styles, &d, &states, &changes);
             if up.full {
                 full_count += 1;
@@ -720,4 +748,44 @@ fn many_state_selectors() {
         cascade.update(&mut styles, &d, &states, &ch);
         check(&d, &styles, &cascade.compute(&d, &states), id);
     }
+}
+
+#[test]
+fn shadow_sheets_update_only_their_trees() {
+    let mut d = engine::parse(list_page(200).as_bytes());
+    let mut sheets = StyleSheets::with_ua();
+    sheets.add(".t { color: red }", Origin::Author, None);
+    let states = States::default();
+    let mut styles = sheets.cascade(&Env::default()).compute_live(&d, &states);
+    let li = by_id(&d, "l7");
+    let root = d.attach_shadow(li).unwrap();
+    let inner = d.parse_fragment(li, "<p class=fresh>x</p>");
+    d.append_child(root, inner);
+    let p = d.first_child(root).unwrap();
+    let add = |sheets: &mut StyleSheets, css: &str| {
+        let id = sheets.add(css, Origin::Author, None);
+        sheets.set_scope(id, 1);
+        id
+    };
+    let mut update = |sheets: &StyleSheets, d: &mut Document| {
+        let mut ch = d.take_changes();
+        ch.sheets = true;
+        let c = sheets.cascade(&Env::default());
+        let up = c.update(&mut styles, d, &states, &ch);
+        check(d, &styles, &c.compute(d, &states), "shadow sheets");
+        (up.full, up.elements, styles.get(p).unwrap().size.width)
+    };
+    update(&sheets, &mut d);
+    // 足す。前のスタイルシートになかったクラスにも当てはまる
+    let id = add(&mut sheets, ".fresh { width: 7px }");
+    sheets.set_scopes([(root, 1)]);
+    let (full, elements, width) = update(&sheets, &mut d);
+    assert!(!full && elements < 10, "{elements}");
+    // 外す
+    sheets.remove(id);
+    let (full, elements, without) = update(&sheets, &mut d);
+    assert!(!full && elements < 10 && without != width, "{elements}");
+    // レイヤーの順は全体で決まる
+    add(&mut sheets, "@layer a { .fresh { width: 8px } }");
+    assert!(update(&sheets, &mut d).0);
 }
