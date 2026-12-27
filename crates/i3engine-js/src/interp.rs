@@ -281,7 +281,7 @@ impl Vm {
         self.leave(r)
     }
 
-    /// Realm が 1 つのときの、組み込み関数の呼び出し
+    /// 今の Realm で動く組み込み関数の呼び出し（same_realm で確かめておく）
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(crate) fn call_native(&mut self, f: Value, this: Value, args: &[Value]) -> R<Value> {
         self.enter()?;
@@ -686,6 +686,8 @@ impl Vm {
             ctx_depth: f.ctx_depth as u32,
             threw: 0,
             error: Value(0),
+            #[cfg(target_arch = "x86_64")]
+            ret: 0,
         };
         crate::jit::enter(&mut cx, code, f.pc as usize);
         let f = self.frames.last_mut().unwrap();
@@ -3635,7 +3637,7 @@ impl Vm {
     }
 
     /// 組み込みの配列・文字列の反復子なら、関数を呼ばずに進める。Some(None) は終わり
-    fn fast_iterator_step(&mut self, it: Value, next: Value) -> Option<Option<Value>> {
+    pub(crate) fn fast_iterator_step(&mut self, it: Value, next: Value) -> Option<Option<Value>> {
         if !crate::builtins::iterator::is_array_iter_next(self, next) {
             return None;
         }

@@ -36,7 +36,7 @@ macro_rules! native {
 pub const HOT: u32 = if cfg!(feature = "jit-stress") { 1 } else { 1000 };
 pub const CALL_WEIGHT: u32 = 20;
 /// 機械語はバイトコードのおよそ何倍か
-pub const GROWTH: usize = 20;
+pub const GROWTH: usize = 10;
 
 /// インタプリタと機械語が受け渡す状態
 #[repr(C)]
@@ -53,27 +53,52 @@ pub struct Ctx {
     /// 例外を投げた
     pub threw: u32,
     pub error: Value,
+    /// 呼び出しから戻る番地の控え
+    #[cfg(target_arch = "x86_64")]
+    pub ret: usize,
 }
 
 /// どの関数でも同じ機械語。領域の先頭に 1 つだけ置く
 pub struct Shared {
     pub space: Arc<Space>,
-    /// 領域の先頭からの位置
-    common: u32,
-    call: u32,
-    ret: u32,
-    op: u32,
-    new_cell: u32,
+    /// 共通の機械語の、領域の先頭からの位置
+    stubs: [u32; STUBS],
     helpers: Vec<(usize, u32)>,
 }
 
-fn helpers() -> [usize; 13] {
+// 共通の機械語
+/// eax の pc でインタプリタに戻る
+const COMMON: usize = 0;
+/// 機械語どうしの呼び出しと、戻り
+const CALL: usize = 1;
+const RET: usize = 2;
+/// esi の pc の命令を Rust で
+const OP: usize = 3;
+/// 小数を新しいセルに
+const CELL: usize = 4;
+/// acc は真か。結果は eax とゼロフラグ
+const TRUTH: usize = 5;
+/// eax === acc か。結果は eax とゼロフラグ
+const STRICT: usize = 6;
+/// eax == acc か。eax と 1 を比べたフラグ（1 より大きければ、ここでは決められない）
+const LOOSE: usize = 7;
+/// IC で読む、書く。だめならゼロフラグ
+const GET: usize = 8;
+const SET: usize = 9;
+/// Rust を通る呼び出し。組み込み関数なら呼んだ所に戻り、ほかは ecx の番地に戻る
+const INVOKE: usize = 10;
+const CREATE: usize = 11;
+const STUBS: usize = 12;
+
+fn helpers() -> [usize; 15] {
     [
+        h_call as *const () as usize,
         h_create_object as *const () as usize,
         h_eq as *const () as usize,
         h_for_in_next as *const () as usize,
         h_get_ic as *const () as usize,
         h_get_index as *const () as usize,
+        h_new as *const () as usize,
         h_number as *const () as usize,
         h_op as *const () as usize,
         h_return as *const () as usize,
@@ -94,11 +119,10 @@ impl Shared {
             return None;
         }
         let space = Space::new(memory)?;
-        let mut j = Jit { a: Asm { buf: Vec::new(), labels: Vec::new(), fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, space.base) }, starts: vm.heap.starts_ptr().cast(), exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
+        let mut j = Jit { a: Asm { buf: Vec::new(), labels: Vec::new(), before: Vec::new(), fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, space.base) }, starts: vm.heap.starts_ptr().cast(), exit: 0, stubs: [0; STUBS], cold: Vec::new() };
         j.entry();
-        j.common = j.a.label();
-        let common = j.common;
-        j.a.bind(common);
+        j.stubs = core::array::from_fn(|_| j.a.label());
+        j.a.bind(j.stubs[COMMON]);
         j.leave();
         for f in helpers().into_iter().chain(arch::HELPERS.map(|f| f())) {
             let l = j.a.label();
@@ -106,23 +130,27 @@ impl Shared {
             j.a.helper(f);
             j.a.helpers.push((f, l));
         }
-        j.new_cell = j.a.label();
-        let new_cell = j.new_cell;
-        j.a.bind(new_cell);
-        j.cell_stub();
-        let (call, ret) = (j.a.label(), j.a.label());
-        j.a.bind(call);
-        j.call_stub();
-        j.a.bind(ret);
-        j.return_stub();
-        let op = j.a.label();
-        j.a.bind(op);
-        j.op_stub();
-        let [common, call, ret, op, new_cell] = [common, call, ret, op, new_cell].map(|l| j.a.labels[l]);
+        for (n, stub) in [
+            (CELL, Jit::cell_stub as fn(&mut Jit)),
+            (CALL, Jit::call_stub),
+            (RET, Jit::return_stub),
+            (OP, Jit::op_stub),
+            (TRUTH, Jit::truth_stub),
+            (STRICT, Jit::strict_stub),
+            (LOOSE, Jit::loose_stub),
+            (GET, Jit::get_stub),
+            (SET, Jit::set_stub),
+            (INVOKE, |j| j.invoke_stub(h_call as *const () as usize)),
+            (CREATE, |j| j.invoke_stub(h_new as *const () as usize)),
+        ] {
+            j.a.bind(j.stubs[n]);
+            stub(&mut j);
+        }
+        let stubs = j.stubs.map(|l| j.a.labels[l]);
         let helpers = j.a.helpers.iter().map(|&(f, l)| (f, j.a.labels[l])).collect();
         let at = space.place(j.a.buf.len(), |at| j.a.finish(at))?;
         debug_assert!(at == 0);
-        Some(Shared { space, common, call, ret, op, new_cell, helpers })
+        Some(Shared { space, stubs, helpers })
     }
 }
 
@@ -173,6 +201,8 @@ impl Vm {
     }
 }
 
+const ENTRIES: usize = 32;
+
 pub struct Native {
     space: Arc<Space>,
     /// 領域の先頭からの位置
@@ -180,8 +210,9 @@ pub struct Native {
     len: u32,
     base: usize,
     call_entry: usize,
-    /// pc から機械語の位置を引く
-    entries: Vec<u32>,
+    /// pc から機械語の位置を引く。bases は ENTRIES 個の pc ごとの始まりで、entries はそこからの差
+    bases: Vec<u32>,
+    entries: Vec<u16>,
     /// バイトコードの写し。機械語にした命令を Op::Native に置き換えてある
     steps: Vec<u8>,
     /// steps を元の命令に戻してある所
@@ -212,7 +243,9 @@ impl Native {
 
     #[inline(always)]
     fn at(&self, pc: u32) -> *const u8 {
-        (self.base + unsafe { *self.entries.get_unchecked(pc as usize) } as usize) as *const u8
+        let pc = pc as usize;
+        let to = unsafe { *self.bases.get_unchecked(pc / ENTRIES) as usize + *self.entries.get_unchecked(pc) as usize };
+        (self.base + to) as *const u8
     }
 }
 
@@ -238,9 +271,8 @@ fn found(v: Value) -> u32 {
 }
 
 native! {
-fn h_get_ic(cx: &mut Ctx, obj: Value, ic: u32, key: Value) -> u32 {
+fn h_get_ic(cx: &mut Ctx, obj: Value, slot: &mut Ic, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
-    let slot = unsafe { &mut *(cx.ics as *mut Ic).add(ic as usize) };
     if !vm.heap.is_object(obj) {
         if !vm.is_string(obj) {
             return 0;
@@ -268,12 +300,11 @@ fn h_get_ic(cx: &mut Ctx, obj: Value, ic: u32, key: Value) -> u32 {
 }
 
 native! {
-fn h_set_ic(cx: &mut Ctx, obj: Value, ic: u32, v: Value, key: Value) -> u32 {
+fn h_set_ic(cx: &mut Ctx, obj: Value, slot: &mut Ic, v: Value, key: Value) -> u32 {
     let vm = unsafe { &mut *cx.vm };
     if !vm.heap.is_object(obj) {
         return 0;
     }
-    let slot = unsafe { &mut *(cx.ics as *mut Ic).add(ic as usize) };
     let h = vm.heap.r32(obj.off());
     if slot.shape == h {
         let e = *slot;
@@ -430,7 +461,8 @@ fn handled(op: Op) -> bool {
             | Op::ArrayPush | Op::ArrayPushHole | Op::ToKeyOf | Op::ToKey | Op::ToNumeric | Op::InstanceOf | Op::Add | Op::Sub | Op::Mul
             | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Eq | Op::NotEq
             | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::GetNamed | Op::GetNamedAcc | Op::SetNamed | Op::DefineNamed | Op::GetKeyed
-            | Op::SetKeyed | Op::LdaGlobal | Op::Call | Op::ForInPrepare | Op::ForInNext | Op::ToStringOp
+            | Op::SetKeyed | Op::LdaGlobal | Op::Call | Op::ForInPrepare | Op::ForInNext | Op::ToStringOp | Op::LdaNewTarget | Op::In
+            | Op::GetIterator | Op::IteratorStep | Op::GetPrivate | Op::SetPrivate | Op::DefinePrivate
     )
 }
 
@@ -510,6 +542,36 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
         }
         // 終わりは HOLE
         Op::ForInNext => vm.for_in_next(unsafe { regs.add(r16(0) as usize) })?.unwrap_or(Value::HOLE),
+        // 終わりは HOLE
+        Op::IteratorStep => {
+            let (it, next) = unsafe { (*regs.add(r16(0) as usize), *regs.add(r16(0) as usize + 1)) };
+            let step = match vm.fast_iterator_step(it, next) {
+                Some(step) => step,
+                None => crate::builtins::iterator::step_value(vm, it, next)?,
+            };
+            step.unwrap_or(Value::HOLE)
+        }
+        Op::GetIterator => {
+            let (it, next) = vm.get_iterator(acc, unsafe { *args.add(2) } != 0)?;
+            unsafe {
+                *regs.add(r16(0) as usize) = it;
+                *regs.add(r16(0) as usize + 1) = next;
+            }
+            acc
+        }
+        Op::LdaNewTarget => vm.frames.last().unwrap().new_target,
+        Op::In => {
+            if !vm.heap.is_object(acc) {
+                return Ok(false);
+            }
+            let key = vm.to_key(reg(0))?;
+            Value::bool(vm.has_property(acc, key)?)
+        }
+        Op::GetPrivate => vm.private_get(reg(0), reg(2))?,
+        Op::SetPrivate | Op::DefinePrivate => {
+            vm.private_set(reg(0), reg(2), acc, op == Op::DefinePrivate)?;
+            acc
+        }
         Op::ToStringOp => vm.to_string(acc)?,
         Op::GetNamed => vm.get_named_slow(reg(0), c.consts[r32(2) as usize], r32(6), code)?,
         Op::GetNamedAcc => vm.get_named_slow(acc, c.consts[r32(0) as usize], r32(4), code)?,
@@ -552,7 +614,7 @@ fn slow(cx: &mut Ctx, vm: &mut Vm, op: Op, args: *const u8, code: *mut Code, pc:
             for (i, b) in buf[..n].iter_mut().enumerate() {
                 *b = unsafe { *regs.add(first + i) };
             }
-            if vm.heap.is_object(f) && vm.obj_kind(f) == ObjKind::Native && !vm.multi_realm {
+            if vm.heap.is_object(f) && vm.obj_kind(f) == ObjKind::Native && vm.same_realm(f, this) {
                 vm.call_native(f, this, &buf[..n])?
             } else {
                 vm.call_value(f, this, &buf[..n], pc as usize, code)?
@@ -589,7 +651,9 @@ fn h_truth(cx: &mut Ctx, v: Value) -> u32 {
 
 // 積んだフレームの機械語の位置。インタプリタに任せるなら null
 native! {
-fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
+fn h_call(cx: &mut Ctx, args: *const u8, pc: u32, ret: usize) -> *const u8 {
+    cx.pc = pc;
+    let next = pc + Op::Call.size() as u32;
     let vm = unsafe { &mut *cx.vm };
     let reg = |i: usize| unsafe { *cx.regs.add((args.add(i) as *const u16).read_unaligned() as usize) };
     let num = |i: usize| unsafe { (args.add(i) as *const u16).read_unaligned() as usize };
@@ -623,7 +687,7 @@ fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
         buf[..args.len()].copy_from_slice(args);
         let n = args.len();
         save_caller(cx, vm, next);
-        let r = if vm.multi_realm { vm.call(callee, this, &buf[..n]) } else { vm.call_native(callee, this, &buf[..n]) };
+        let r = if vm.same_realm(callee, this) { vm.call_native(callee, this, &buf[..n]) } else { vm.call(callee, this, &buf[..n]) };
         return match r {
             Ok(v) => {
                 cx.acc = v;
@@ -660,7 +724,9 @@ fn h_call(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
 }
 
 native! {
-fn h_new(cx: &mut Ctx, args: *const u8, next: u32, ret: usize) -> *const u8 {
+fn h_new(cx: &mut Ctx, args: *const u8, pc: u32, ret: usize) -> *const u8 {
+    cx.pc = pc;
+    let next = pc + Op::New.size() as u32;
     let vm = unsafe { &mut *cx.vm };
     let num = |i: usize| unsafe { (args.add(i) as *const u16).read_unaligned() as usize };
     let (callee, first, n) = (unsafe { *cx.regs.add(num(0)) }, num(2), num(4));
@@ -770,13 +836,27 @@ fn vmf(off: usize) -> M {
 fn ctx(off: usize) -> M {
     M(CTX, None, off as i32)
 }
+/// ic 番目の IC の off バイト目
+fn icm(ic: u32, off: usize) -> M {
+    M(ICS, None, (ic as usize * size_of::<Ic>() + off) as i32)
+}
 
 type Label = usize;
+
+struct Fix {
+    at: usize,
+    to: Label,
+    /// 短くできる分岐なら、番地の前の長さ（jmp は 1、jcc は 2）。ほかは 0
+    op: usize,
+}
 
 struct Asm {
     buf: Vec<u8>,
     labels: Vec<u32>,
-    fixes: Vec<(usize, Label)>,
+    /// ラベルの位置より前にある fixes の数
+    before: Vec<u32>,
+    /// 相対番地を書く所
+    fixes: Vec<Fix>,
     /// Rust の関数と、それを呼ぶ機械語
     helpers: Vec<(usize, Label)>,
     #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
@@ -786,10 +866,12 @@ struct Asm {
 impl Asm {
     fn label(&mut self) -> Label {
         self.labels.push(u32::MAX);
+        self.before.push(0);
         self.labels.len() - 1
     }
     fn bind(&mut self, l: Label) {
         self.labels[l] = self.buf.len() as u32;
+        self.before[l] = self.fixes.len() as u32;
     }
     fn b(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
@@ -874,18 +956,65 @@ impl Asm {
     }
     fn jmp(&mut self, l: Label) {
         self.b(&[0xe9]);
-        self.fixes.push((self.buf.len(), l));
+        self.fixes.push(Fix { at: self.buf.len(), to: l, op: 1 });
         self.i32(0);
     }
     fn call_label(&mut self, l: Label) {
         self.b(&[0xe8]);
-        self.fixes.push((self.buf.len(), l));
+        self.fixes.push(Fix { at: self.buf.len(), to: l, op: 0 });
         self.i32(0);
     }
     fn jcc(&mut self, c: u8, l: Label) {
         self.b(&[0x0f, 0x80 | c]);
-        self.fixes.push((self.buf.len(), l));
+        self.fixes.push(Fix { at: self.buf.len(), to: l, op: 2 });
         self.i32(0);
+    }
+
+    /// 近くへの分岐を 2 バイトにし、すぐ次への分岐を消す
+    fn shrink(&mut self) {
+        let fixes = core::mem::take(&mut self.fixes);
+        let inside = |to: u32| to != u32::MAX && to & OUTSIDE == 0;
+        // 縮めるほど近くなるので、一度届いた分岐は届いたまま
+        let mut size: Vec<u8> = fixes.iter().map(|f| f.op as u8 + 4).collect();
+        // cut[i]: i 番目より前の分岐で縮んだバイト数
+        let mut cut = alloc::vec![0u32; fixes.len() + 1];
+        for _ in 0..2 {
+            for (i, f) in fixes.iter().enumerate() {
+                let to = self.labels[f.to];
+                if f.op != 0 && inside(to) {
+                    let end = (f.at - f.op + size[i] as usize) as i32 - cut[i] as i32;
+                    match to as i32 - cut[self.before[f.to] as usize] as i32 - end {
+                        0 => size[i] = 0,
+                        -128..=127 => size[i] = size[i].min(2),
+                        _ => {}
+                    }
+                }
+            }
+            for (i, f) in fixes.iter().enumerate() {
+                cut[i + 1] = cut[i] + f.op as u32 + 4 - size[i] as u32;
+            }
+        }
+        for (l, &n) in self.labels.iter_mut().zip(&self.before).filter(|(l, _)| inside(**l)) {
+            *l -= cut[n as usize];
+        }
+        let mut out = Vec::with_capacity(self.buf.len() - cut[fixes.len()] as usize);
+        let mut done = 0;
+        for (i, f) in fixes.iter().enumerate() {
+            let (start, end) = (f.at - f.op, f.at + 4);
+            out.extend_from_slice(&self.buf[done..start]);
+            done = end;
+            if size[i] as usize == f.op + 4 {
+                self.fixes.push(Fix { at: out.len() + f.op, to: f.to, op: 0 });
+                out.extend_from_slice(&self.buf[start..end]);
+            } else if size[i] == 2 {
+                let to = self.labels[f.to] as i32 - (out.len() as i32 + 2);
+                out.push(if f.op == 1 { 0xeb } else { 0x70 | self.buf[start + 1] & 15 });
+                out.push(i8::try_from(to).unwrap() as u8);
+            }
+        }
+        out.extend_from_slice(&self.buf[done..]);
+        self.env.moved(&|at| at - cut[fixes.partition_point(|f| f.at < at as usize)]);
+        self.buf = out;
     }
 }
 
@@ -893,12 +1022,27 @@ struct Jit {
     a: Asm,
     /// Heap のセルの先頭の表
     starts: *const u8,
-    exits: Vec<(Label, u32)>,
     /// いまの命令の pc で戻る場所
     exit: Label,
-    common: Label,
-    /// new_cell の本体
-    new_cell: Label,
+    stubs: [Label; STUBS],
+    /// 関数の終わりに置く、あまり通らない道
+    cold: Vec<Cold>,
+}
+
+/// slow から始まり、済めば done に、だめなら exit に行く
+struct Cold {
+    slow: Label,
+    done: Label,
+    exit: Label,
+    way: Way,
+}
+
+enum Way {
+    /// IC で読む、書く
+    Get(u32, *const Value),
+    Set(u32, *const Value),
+    /// Rust を通る呼び出し。引数の番地と、命令の pc。exit は使わない
+    Invoke(usize, *const u8, u32),
 }
 
 impl Jit {
@@ -982,20 +1126,93 @@ impl Jit {
         self.a.r(0, true, &[0x85], AX, AX);
         let go = self.a.label();
         self.a.jcc(NE, go);
-        // ecx は戻る命令の pc
+        // 戻る命令の pc
         self.a.load(AX, ctx(offset_of!(Ctx, pc)));
-        let common = self.common;
+        let common = self.stubs[COMMON];
         self.a.jmp(common);
         self.a.bind(go);
         self.jump_loaded();
     }
 
-    /// 戻り値が 0 なら戻る。そうでなければ、そこへ飛ぶ
-    fn go(&mut self) {
+    fn stub(&mut self, n: usize) {
+        self.a.call_label(self.stubs[n]);
+    }
+
+    /// 組み込み関数を呼び終えていれば、呼んだ所に戻る。f の戻り値が 0 なら、その命令を Rust で実行して RET_AT へ。
+    /// ほかは、積んだフレームの機械語へ
+    fn invoke_stub(&mut self, f: usize) {
+        let (go, none) = (self.a.label(), self.a.label());
+        self.a.open();
+        self.a.store64(arch::RET_AT, CX);
+        self.a.call(f);
+        self.a.m(0, true, &[0x3b], AX, arch::RET_AT);
+        self.a.jcc(NE, go);
+        self.a.load(ACC, ctx(offset_of!(Ctx, acc)));
+        self.a.close();
+        self.a.ret();
+        self.a.bind(go);
+        self.a.leave_stub();
         self.a.r(0, true, &[0x85], AX, AX);
-        let e = self.exit;
-        self.a.jcc(E, e);
+        self.a.jcc(E, none);
         self.jump_loaded();
+        self.a.bind(none);
+        self.a.load(SI, ctx(offset_of!(Ctx, pc)));
+        self.stub(OP);
+        self.a.m(0, false, &[0xff], 4, arch::RET_AT);
+    }
+
+    /// eax が 0 かをゼロフラグに入れて戻る
+    fn answer(&mut self) {
+        self.a.close();
+        self.a.r(0, false, &[0x85], AX, AX);
+        self.a.ret();
+    }
+
+    /// eax のオブジェクト、edx の IC、ecx のキー
+    fn get_stub(&mut self) {
+        let none = self.a.label();
+        self.a.open();
+        self.a.mov(SI, AX);
+        self.a.call(h_get_ic as *const () as usize);
+        self.a.r(0, false, &[0x85], AX, AX);
+        self.a.jcc(E, none);
+        self.found();
+        self.a.bind(none);
+        self.answer();
+    }
+
+    /// eax のオブジェクト、edx の IC、acc の値、arg4 のキー
+    fn set_stub(&mut self) {
+        self.a.open();
+        self.a.mov(SI, AX);
+        self.a.mov(CX, ACC);
+        self.a.call(h_set_ic as *const () as usize);
+        self.answer();
+    }
+
+    fn cold(&mut self, c: Cold) {
+        self.a.bind(c.slow);
+        match c.way {
+            Way::Get(ic, key) => {
+                self.a.m(0, true, &[0x8d], DX, icm(ic, 0));
+                self.a.konst(CX, unsafe { &*key });
+                self.stub(GET);
+                self.a.jcc(E, c.exit);
+            }
+            Way::Set(ic, key) => {
+                self.a.m(0, true, &[0x8d], DX, icm(ic, 0));
+                self.a.arg4(unsafe { &*key });
+                self.stub(SET);
+                self.a.jcc(E, c.exit);
+            }
+            Way::Invoke(stub, args, pc) => {
+                self.a.addr(SI, args);
+                self.a.imm(DX, pc);
+                self.a.lea(CX, c.done);
+                self.stub(stub);
+            }
+        }
+        self.a.jmp(c.done);
     }
 
     /// found() の値を acc に
@@ -1006,8 +1223,8 @@ impl Jit {
     }
 
     fn get_named(&mut self, ic: u32, e: &Ic, key: &Value) {
-        let (slow, done, store) = (self.a.label(), self.a.label(), self.a.label());
-        let icm = |o: usize| M(ICS, None, (ic as usize * size_of::<Ic>() + o) as i32);
+        let (slow, done) = (self.a.label(), self.a.label());
+        let icm = |o: usize| icm(ic, o);
         self.a.test1(AX);
         let exit = self.exit;
         self.a.jcc(E, exit);
@@ -1088,23 +1305,14 @@ impl Jit {
             }
             _ => self.a.jmp(slow),
         }
-        self.a.bind(store);
         self.a.mov(ACC, CX);
-        self.a.jmp(done);
-        self.a.bind(slow);
-        self.a.mov(SI, AX);
-        self.a.imm(DX, ic);
-        self.a.konst(CX, key);
-        self.a.call(h_get_ic as *const () as usize);
-        self.a.r(0, false, &[0x85], AX, AX);
-        self.a.jcc(E, exit);
-        self.found();
         self.a.bind(done);
+        self.cold.push(Cold { slow, done, exit, way: Way::Get(ic, key) });
     }
 
     fn set_named(&mut self, ic: u32, e: &Ic, key: &Value, guards: *const u32) {
         let (slow, done) = (self.a.label(), self.a.label());
-        let icm = |o: usize| M(ICS, None, (ic as usize * size_of::<Ic>() + o) as i32);
+        let icm = |o: usize| icm(ic, o);
         let exit = self.exit;
         self.a.test1(AX);
         self.a.jcc(E, exit);
@@ -1119,7 +1327,6 @@ impl Jit {
                 self.a.load(CX, cell(AX, 4));
                 self.a.add_heap(CX);
                 self.a.store(M(CX, Some((DX, 2)), 7), ACC);
-                self.a.jmp(done);
             }
             0 | 3 => {
                 if e.kind == 3 {
@@ -1133,19 +1340,11 @@ impl Jit {
                 }
                 self.a.add_heap(DX);
                 self.a.store(M(DX, Some((AX, 0)), -1), ACC);
-                self.a.jmp(done);
             }
-            _ => {}
+            _ => self.a.jmp(slow),
         }
-        self.a.bind(slow);
-        self.a.mov(SI, AX);
-        self.a.imm(DX, ic);
-        self.a.mov(CX, ACC);
-        self.a.arg4(key);
-        self.a.call(h_set_ic as *const () as usize);
-        self.a.r(0, false, &[0x85], AX, AX);
-        self.a.jcc(E, exit);
         self.a.bind(done);
+        self.cold.push(Cold { slow, done, exit, way: Way::Set(ic, key) });
     }
 
     /// eax のオブジェクトの要素 edx（Smi のキー）の場所を rsi + 7 に。ecx は今の値
@@ -1175,22 +1374,20 @@ impl Jit {
 
     /// 真偽の値に: acc を見て yes・no へ
     fn truth(&mut self, yes: Label, no: Label) {
-        let r = self.a.label();
         self.a.alu_imm(7, ACC, Value::TRUE.0 as i32);
         self.a.jcc(E, yes);
         self.a.alu_imm(7, ACC, Value::FALSE.0 as i32);
         self.a.jcc(E, no);
+        // Smi、null・undefined、オブジェクト
+        let (cell_, other) = (self.a.label(), self.a.label());
         self.a.test1(ACC);
-        self.a.jcc(NE, r);
+        self.a.jcc(NE, cell_);
         self.a.r(0, false, &[0x85], ACC, ACC);
         self.a.jcc(NE, yes);
         self.a.jmp(no);
-        self.a.bind(r);
-        for v in [Value::UNDEFINED, Value::NULL] {
-            self.a.alu_imm(7, ACC, v.0 as i32);
-            self.a.jcc(E, no);
-        }
-        let other = self.a.label();
+        self.a.bind(cell_);
+        self.a.alu_imm(7, ACC, Value::NULL.0 as i32);
+        self.a.jcc(BE, no);
         self.a.load(CX, cell(ACC, 0));
         self.a.test1(CX);
         self.a.jcc(E, other);
@@ -1198,11 +1395,100 @@ impl Jit {
         self.a.jcc(E, yes);
         self.a.jmp(no);
         self.a.bind(other);
-        self.a.mov(SI, ACC);
-        self.a.call(h_truth as *const () as usize);
-        self.a.r(0, false, &[0x85], AX, AX);
+        self.stub(TRUTH);
         self.a.jcc(NE, yes);
         self.a.jmp(no);
+    }
+
+    /// yes・no に来たら 1・0 を答える
+    fn answers(&mut self, yes: Label, no: Label) {
+        let out = self.a.label();
+        self.a.bind(yes);
+        self.a.imm(AX, 1);
+        self.a.jmp(out);
+        self.a.bind(no);
+        self.a.imm(AX, 0);
+        self.a.bind(out);
+    }
+
+    fn truth_stub(&mut self) {
+        self.a.open();
+        self.a.mov(SI, ACC);
+        self.a.call(h_truth as *const () as usize);
+        self.answer();
+    }
+
+    fn strict_stub(&mut self) {
+        let (yes, no) = (self.a.label(), self.a.label());
+        self.a.open();
+        // オブジェクトか undefined などなら、同じ値かどうかだけ
+        for r in [AX, ACC] {
+            let (skip, same) = (self.a.label(), self.a.label());
+            self.a.test1(r);
+            self.a.jcc(E, skip);
+            self.a.load(CX, cell(r, 0));
+            self.a.test1(CX);
+            self.a.jcc(NE, same);
+            self.a.alu_imm(7, r, Value::FIXED_END as i32);
+            self.a.jcc(AE, skip);
+            self.a.bind(same);
+            self.a.alu(7, AX, ACC);
+            self.a.jcc(E, yes);
+            self.a.jmp(no);
+            self.a.bind(skip);
+        }
+        self.a.mov(SI, AX);
+        self.a.mov(DX, ACC);
+        self.a.call(h_strict_eq as *const () as usize);
+        self.a.r(0, false, &[0x85], AX, AX);
+        self.a.jcc(E, no);
+        self.answers(yes, no);
+        self.answer();
+    }
+
+    fn loose_stub(&mut self) {
+        let (yes, no, other, out) = (self.a.label(), self.a.label(), self.a.label(), self.a.label());
+        self.a.open();
+        // null・undefined との比較
+        for (r, o) in [(AX, ACC), (ACC, AX)] {
+            let (skip, nullish) = (self.a.label(), self.a.label());
+            self.a.alu_imm(7, r, Value::UNDEFINED.0 as i32);
+            self.a.jcc(E, nullish);
+            self.a.alu_imm(7, r, Value::NULL.0 as i32);
+            self.a.jcc(NE, skip);
+            self.a.bind(nullish);
+            self.a.test1(o);
+            self.a.jcc(E, no);
+            self.a.alu_imm(7, o, Value::NULL.0 as i32);
+            self.a.jcc(BE, yes);
+            self.a.load(CX, cell(o, 0));
+            self.a.test1(CX);
+            self.a.jcc(E, no);
+            self.a.test_m_imm(cell(CX, 0), shape::HTMLDDA << 8);
+            self.a.jcc(E, no);
+            self.a.jmp(yes);
+            self.a.bind(skip);
+        }
+        // オブジェクトどうし
+        for r in [AX, ACC] {
+            self.a.test1(r);
+            self.a.jcc(E, other);
+            self.a.load(CX, cell(r, 0));
+            self.a.test1(CX);
+            self.a.jcc(E, other);
+        }
+        self.a.alu(7, AX, ACC);
+        self.a.jcc(NE, no);
+        self.answers(yes, no);
+        self.a.jmp(out);
+        self.a.bind(other);
+        self.a.mov(SI, AX);
+        self.a.mov(DX, ACC);
+        self.a.call(h_eq as *const () as usize);
+        self.a.bind(out);
+        self.a.close();
+        self.a.alu_imm(7, AX, 1);
+        self.a.ret();
     }
 }
 
@@ -1240,18 +1526,18 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
         return None;
     }
     let shared = vm.jit.as_ref()?;
-    let mut j = Jit { a: Asm { buf: Vec::with_capacity(bc.len() * 24), labels: alloc::vec![u32::MAX; bc.len() + 1], fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, shared.space.base).with_ics(code) }, starts: vm.heap.starts_ptr().cast(), exits: Vec::new(), exit: 0, common: 0, new_cell: 0 };
-    let mut entries = alloc::vec![0; bc.len() + 1];
+    let mut j = Jit { a: Asm { buf: Vec::with_capacity(bc.len() * 16), labels: alloc::vec![u32::MAX; bc.len() + 1], before: alloc::vec![0; bc.len() + 1], fixes: Vec::new(), helpers: Vec::new(), env: Env::new(vm, shared.space.base).with_ics(code) }, starts: vm.heap.starts_ptr().cast(), exit: 0, stubs: [0; STUBS], cold: Vec::new() };
     let mut steps = bc.to_vec();
+    let mut exits: Vec<(Label, u32)> = Vec::new();
     let mut outside = |at: u32| {
         j.a.labels.push(OUTSIDE | at);
+        j.a.before.push(0);
         j.a.labels.len() - 1
     };
-    let [common, call, ret, op_stub, new_cell] = [shared.common, shared.call, shared.ret, shared.op, shared.new_cell].map(&mut outside);
+    let stubs = shared.stubs.map(&mut outside);
     let helpers = shared.helpers.iter().map(|&(f, at)| (f, outside(at))).collect();
-    j.new_cell = new_cell;
     j.a.helpers = helpers;
-    j.common = common;
+    j.stubs = stubs;
     let call_entry = j.a.buf.len();
     j.set_ics(code);
     j.a.jmp(0);
@@ -1264,11 +1550,10 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
         let at = pc + 1;
         let next = pc + op.size();
         j.a.bind(pc);
-        entries[pc] = j.a.buf.len() as u32;
         steps[pc] = Op::Native as u8;
         j.exit = j.a.label();
         let exit = j.exit;
-        j.exits.push((exit, pc as u32));
+        exits.push((exit, pc as u32));
         let konst = match op {
             Op::LdaUndefined => Some(Value::UNDEFINED),
             Op::LdaNull => Some(Value::NULL),
@@ -1599,69 +1884,24 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.jmp(no);
                 j.a.bind(other);
                 if matches!(op, Op::StrictEq | Op::StrictNotEq) {
-                    // オブジェクトか undefined などなら、同じ値かどうかだけ
-                    for r in [AX, ACC] {
-                        let (skip, same) = (j.a.label(), j.a.label());
-                        j.a.test1(r);
-                        j.a.jcc(E, skip);
-                        j.a.load(CX, cell(r, 0));
-                        j.a.test1(CX);
-                        j.a.jcc(NE, same);
-                        j.a.alu_imm(7, r, Value::FIXED_END as i32);
-                        j.a.jcc(AE, skip);
-                        j.a.bind(same);
-                        j.a.alu(7, AX, ACC);
-                        j.a.jcc(E, yes);
-                        j.a.jmp(no);
-                        j.a.bind(skip);
-                    }
-                    j.a.mov(SI, AX);
-                    j.a.mov(DX, ACC);
-                    j.a.call(h_strict_eq as *const () as usize);
-                    j.a.r(0, false, &[0x85], AX, AX);
-                    j.a.jcc(NE, yes);
-                    j.a.jmp(no);
-                } else {
-                    // null・undefined との比較
-                    for (r, o) in [(AX, ACC), (ACC, AX)] {
-                        let (skip, nullish) = (j.a.label(), j.a.label());
-                        j.a.alu_imm(7, r, Value::UNDEFINED.0 as i32);
-                        j.a.jcc(E, nullish);
-                        j.a.alu_imm(7, r, Value::NULL.0 as i32);
-                        j.a.jcc(NE, skip);
-                        j.a.bind(nullish);
-                        j.a.test1(o);
-                        j.a.jcc(E, no);
-                        j.a.alu_imm(7, o, Value::NULL.0 as i32);
-                        j.a.jcc(BE, yes);
-                        j.a.load(CX, cell(o, 0));
-                        j.a.test1(CX);
-                        j.a.jcc(E, no);
-                        j.a.test_m_imm(cell(CX, 0), shape::HTMLDDA << 8);
-                        j.a.jcc(E, no);
-                        j.a.jmp(yes);
-                        j.a.bind(skip);
-                    }
-                    // オブジェクトどうし
+                    // 右が undefined・null・真偽値なら、同じ値かどうかだけ
                     let other = j.a.label();
-                    for r in [AX, ACC] {
-                        j.a.test1(r);
-                        j.a.jcc(E, other);
-                        j.a.load(CX, cell(r, 0));
-                        j.a.test1(CX);
-                        j.a.jcc(E, other);
-                    }
+                    j.a.test1(ACC);
+                    j.a.jcc(E, other);
+                    j.a.alu_imm(7, ACC, Value::FIXED_END as i32);
+                    j.a.jcc(AE, other);
                     j.a.alu(7, AX, ACC);
                     j.a.jcc(E, yes);
                     j.a.jmp(no);
                     j.a.bind(other);
-                    j.a.mov(SI, AX);
-                    j.a.mov(DX, ACC);
-                    j.a.call(h_eq as *const () as usize);
-                    j.a.alu_imm(7, AX, 1);
+                    j.stub(STRICT);
+                    j.a.jcc(NE, yes);
+                    j.a.jmp(no);
+                } else {
+                    j.stub(LOOSE);
                     j.a.jcc(E, yes);
-                    j.a.jcc(B, no);
-                    j.a.jmp(exit);
+                    j.a.jcc(A, exit);
+                    j.a.jmp(no);
                 }
                 if matches!(op, Op::StrictEq | Op::Eq) {
                     j.compared(yes, no, code, next)
@@ -1705,21 +1945,19 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                     j.a.imm(DI, r16(at + 6));
                     j.a.imm(CX, next as u32);
                     j.a.returns(ret, slow);
-                    j.a.jmp(call);
+                    j.a.jmp(j.stubs[CALL]);
+                } else {
+                    j.a.jmp(slow);
                 }
-                j.a.bind(slow);
-                j.a.addr(SI, unsafe { bc.as_ptr().add(at) });
-                j.a.imm(DX, next as u32);
-                j.a.lea(CX, ret);
-                j.a.call(if op == Op::Call { h_call as *const () as usize } else { h_new as *const () as usize });
-                j.go();
                 j.a.bind(ret);
                 j.set_ics(code);
+                let stub = if op == Op::Call { INVOKE } else { CREATE };
+                j.cold.push(Cold { slow, done: ret, exit, way: Way::Invoke(stub, unsafe { bc.as_ptr().add(at) }, pc as u32) });
             }
             Op::Return => {
                 j.a.imm(CX, pc as u32);
                 j.a.store(ctx(offset_of!(Ctx, pc)), CX);
-                j.a.jmp(ret);
+                j.a.jmp(j.stubs[RET]);
             }
             Op::PopCtx => {
                 j.a.load(AX, ctx(offset_of!(Ctx, env)));
@@ -1771,7 +2009,15 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.jmp(next);
                 j.a.bind(slow);
                 j.a.imm(SI, pc as u32);
-                j.a.call_label(op_stub);
+                j.stub(OP);
+                j.a.alu_imm(7, ACC, Value::HOLE.0 as i32);
+                j.a.jcc(NE, next);
+                j.a.imm(ACC, Value::UNDEFINED.0);
+                j.a.jmp(r32(at + 2) as usize);
+            }
+            Op::IteratorStep => {
+                j.a.imm(SI, pc as u32);
+                j.stub(OP);
                 j.a.alu_imm(7, ACC, Value::HOLE.0 as i32);
                 j.a.jcc(NE, next);
                 j.a.imm(ACC, Value::UNDEFINED.0);
@@ -1789,7 +2035,10 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
                 j.a.jcc(E, exit);
             }
             Op::Nop => {}
-            _ if handled(op) => j.a.jmp(exit),
+            _ if handled(op) => {
+                j.a.imm(SI, pc as u32);
+                j.stub(OP);
+            }
             _ => {
                 j.a.jmp(exit);
                 steps[pc] = bc[pc];
@@ -1797,19 +2046,36 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
         }
         pc = next;
     }
-    for (l, pc) in core::mem::take(&mut j.exits) {
+    for c in core::mem::take(&mut j.cold) {
+        j.cold(c);
+    }
+    let mut used = alloc::vec![false; j.a.labels.len()];
+    for f in &j.a.fixes {
+        used[f.to] = true;
+    }
+    for (l, pc) in exits.into_iter().filter(|e| used[e.0]) {
         j.a.bind(l);
         let op = Op::from(bc[pc as usize]);
         if handled(op) {
             j.a.imm(SI, pc);
-            j.a.call_label(op_stub);
+            j.stub(OP);
             j.a.jmp(pc as usize + op.size());
             continue;
         }
         j.a.imm(AX, pc);
-        j.a.jmp(common);
+        j.a.jmp(j.stubs[COMMON]);
+    }
+    j.a.shrink();
+    let (mut bases, mut entries) = (Vec::with_capacity(bc.len() / ENTRIES + 1), Vec::with_capacity(bc.len()));
+    for ats in j.a.labels[..bc.len()].chunks(ENTRIES) {
+        // 命令の途中の pc には位置がない
+        let base = ats.iter().copied().min().unwrap();
+        bases.push(base);
+        for &at in ats {
+            entries.push(if at == u32::MAX { 0 } else { u16::try_from(at - base).ok()? });
+        }
     }
     let len = j.a.buf.len();
     let at = shared.space.place(len, |at| j.a.finish(at))?;
-    Some(Native { space: shared.space.clone(), at, len: len as u32, base: shared.space.base + at as usize, call_entry, entries, steps, opened: None })
+    Some(Native { space: shared.space.clone(), at, len: len as u32, base: shared.space.base + at as usize, call_entry, bases, entries, steps, opened: None })
 }

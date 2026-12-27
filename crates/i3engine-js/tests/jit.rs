@@ -119,6 +119,24 @@ fn integers() {
     assert_eq!(run(&mut vm, src), "0,-1,32767,-32768,32768,-32769,1073741823,-1073741824,1073741824,2147483647,abc3,1000000");
 }
 
+// 分岐の長さによらず、正しい所に飛ぶ
+#[test]
+fn branches_of_any_length() {
+    let mut vm = vm(4 << 20);
+    let src = r#"
+        const wrong = [];
+        for (let n = 0; n < 80; n++) {
+            const body = 't += 1; '.repeat(n);
+            const f = new Function('a', `let t = 0; for (let i = 0; i < 300; i++) { if (a[i & 3]) { ${body} } else { t += 1000; } } for (const x of a) { if (x === null) continue; ${body} } return t;`);
+            let last;
+            for (let k = 0; k < 6; k++) last = f([1, 0, null, {}]);
+            if (last !== 150 * n + 150000 + 3 * n) wrong.push(n + ':' + last);
+        }
+        wrong.join() || 'ok'
+    "#;
+    assert_eq!(run(&mut vm, src), "ok");
+}
+
 // 番号の大きい Realm の関数を呼んでいる間に GC が動いてもよい
 #[test]
 fn calls_across_realms() {
