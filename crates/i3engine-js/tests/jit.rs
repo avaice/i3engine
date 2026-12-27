@@ -2,11 +2,13 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use i3engine_js::{CodeMemory, Vm};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::cell::Cell;
 
-static WRITES: AtomicUsize = AtomicUsize::new(0);
-static DISCARDED: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static WRITES: Cell<usize> = const { Cell::new(0) };
+    static DISCARDED: Cell<usize> = const { Cell::new(0) };
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+}
 
 unsafe extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
@@ -20,20 +22,20 @@ fn vm(size: usize) -> Box<Vm> {
     vm.set_code_memory(CodeMemory {
         size,
         reserve: |len| {
-            LIVE.fetch_add(1, Relaxed);
+            LIVE.set(LIVE.get() + 1);
             let p = unsafe { mmap(core::ptr::null_mut(), len, 3, 0x22, -1, 0) };
             (p as isize != -1).then_some(p as usize)
         },
         release: |at, len| {
-            LIVE.fetch_sub(1, Relaxed);
+            LIVE.set(LIVE.get() - 1);
             unsafe { munmap(at as *mut u8, len) == 0 }
         },
         discard: |at, len| {
-            DISCARDED.fetch_add(len, Relaxed);
+            DISCARDED.set(DISCARDED.get() + len);
             unsafe { madvise(at as *mut u8, len, 4) == 0 }
         },
         executable: |at, len, on| {
-            WRITES.fetch_add(!on as usize, Relaxed);
+            WRITES.set(WRITES.get() + !on as usize);
             unsafe { mprotect(at as *mut u8, len, if on { 5 } else { 3 }) == 0 }
         },
     });
@@ -50,7 +52,7 @@ fn run(vm: &mut Vm, src: &str) -> String {
 #[test]
 fn fills_and_reuses() {
     let mut vm = vm(64 << 10);
-    let first = WRITES.load(Relaxed);
+    let first = WRITES.get();
     let src = r#"
         var sum = 0;
         for (let n = 0; n < 200; n++) {
@@ -61,16 +63,16 @@ fn fills_and_reuses() {
     "#;
     let expected = (0..200u64).map(|n| (0..1500).map(|i| (n + i) % (n + 2)).sum::<u64>()).sum::<u64>().to_string();
     assert_eq!(run(&mut vm, src), expected);
-    let full = WRITES.load(Relaxed) - first;
+    let full = WRITES.get() - first;
     assert!(full > 1);
     for _ in 0..20 {
         vm.gc();
     }
-    assert!(DISCARDED.load(Relaxed) > 0);
+    assert!(DISCARDED.get() > 0);
     assert_eq!(run(&mut vm, src), expected);
-    assert!(WRITES.load(Relaxed) - first > full);
+    assert!(WRITES.get() - first > full);
     drop(vm);
-    assert_eq!(LIVE.load(Relaxed), 0);
+    assert_eq!(LIVE.get(), 0);
 }
 
 // 予約できなければ、機械語にせずに動く
@@ -103,9 +105,29 @@ fn integers() {
     let mut vm = vm(1 << 20);
     let src = r#"
         function values() { return [0, -1, 32767, -32768, 32768, -32769, 1073741823, -1073741824, 1073741824, 2147483647]; }
+        const o = { 1073741823: 'a', 40000: 'b', 7: 'c' };
+        function keys() { const { 1073741823: a, 40000: b, 7: c } = o; class C { static 1000000() {} static 3() {} } return a + b + c + Object.getOwnPropertyNames(C).slice(0, 2); }
         let last;
-        for (let i = 0; i < 500; i++) last = values();
+        for (let i = 0; i < 500; i++) last = values().concat(keys());
         last.join()
     "#;
-    assert_eq!(run(&mut vm, src), "0,-1,32767,-32768,32768,-32769,1073741823,-1073741824,1073741824,2147483647");
+    assert_eq!(run(&mut vm, src), "0,-1,32767,-32768,32768,-32769,1073741823,-1073741824,1073741824,2147483647,abc3,1000000");
+}
+
+// 番号の大きい Realm の関数を呼んでいる間に GC が動いてもよい
+#[test]
+fn calls_across_realms() {
+    let mut vm = vm(1 << 20);
+    vm.eval_script("function call(f, n) { return f(n); } 0", "t").unwrap();
+    for _ in 0..60 {
+        let realm = vm.create_page_realm().unwrap();
+        let src = "function f(n) { let last = 0; for (let i = 0; i < n; i++) last = { i }.i; return last; } for (let i = 0; i < 500; i++) f(0); f";
+        let f = vm.eval_script_in(realm, src, "t").unwrap();
+        let (key, global) = (vm.key_from_str("f"), vm.global);
+        vm.put(global, key, f, i3engine_js::shape::WRITABLE | i3engine_js::shape::CONFIGURABLE);
+        vm.eval_script("for (let i = 0; i < 500; i++) call(() => i); 0", "t").unwrap();
+        vm.gc_stress = 50;
+        assert_eq!(run(&mut vm, "call(f, 100)"), "99");
+        vm.gc_stress = 0;
+    }
 }

@@ -807,6 +807,7 @@ impl Vm {
         }
         for f in self.frames.iter() {
             for v in f.roots() {
+                debug_assert!(!v.is_ref() || v.off() < Value::FIXED_END || v.off() % 8 == 0 && self.heap.is_cell(v), "{}", v.0);
                 self.heap.mark_value(&mut work, v);
             }
         }

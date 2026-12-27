@@ -792,6 +792,18 @@ impl Asm {
         self.b(&[0xb8 | d & 7]);
         self.i32(v as i32);
     }
+    /// 定数。ページが選べる大きい整数は、実行できるページに書かずに at から読む
+    fn konst(&mut self, d: u8, at: &Value) {
+        if !at.is_smi() || i16::try_from(at.as_smi()).is_ok() {
+            return self.imm(d, at.0);
+        }
+        self.peek(d, (at as *const Value).cast());
+    }
+    fn peek(&mut self, d: u8, at: *const u8) {
+        self.b(&[0x48 | d >> 3, 0xb8 | d & 7]);
+        self.b(&(at as u64).to_le_bytes());
+        self.load(d, M(d, None, 0));
+    }
     /// n: 0 add、1 or、4 and、5 sub、6 xor、7 cmp
     fn alu(&mut self, n: u8, d: u8, s: u8) {
         self.r(0, false, &[n << 3 | 3], d, s);
@@ -1194,6 +1206,8 @@ impl Jit {
         a.mov(ACC, CX);
         a.m(0, false, &[0xff], 4, info(offset_of!(Info, entry)));
         a.bind(slow);
+        // 途中で使った整数を、GC が見る acc に残さない
+        a.imm(ACC, Value::UNDEFINED.0);
         // jmp r10
         a.b(&[0x41, 0xff, 0xe2]);
     }
@@ -1295,7 +1309,7 @@ impl Jit {
         self.a.r(0, false, &[0x0f, 0x45], ACC, AX);
     }
 
-    fn get_named(&mut self, ic: u32, e: &Ic, key: Value) {
+    fn get_named(&mut self, ic: u32, e: &Ic, key: &Value) {
         let (slow, done, store) = (self.a.label(), self.a.label(), self.a.label());
         let icm = |o: usize| M(ICS, None, (ic as usize * size_of::<Ic>() + o) as i32);
         self.a.test1(AX);
@@ -1384,7 +1398,7 @@ impl Jit {
         self.a.bind(slow);
         self.a.mov(SI, AX);
         self.a.imm(DX, ic);
-        self.a.imm(CX, key.0);
+        self.a.konst(CX, key);
         self.a.call(h_get_ic as *const () as usize);
         self.a.r(0, false, &[0x85], AX, AX);
         self.a.jcc(E, exit);
@@ -1392,7 +1406,7 @@ impl Jit {
         self.a.bind(done);
     }
 
-    fn set_named(&mut self, ic: u32, e: &Ic, key: Value, guards: *const u32) {
+    fn set_named(&mut self, ic: u32, e: &Ic, key: &Value, guards: *const u32) {
         let (slow, done) = (self.a.label(), self.a.label());
         let icm = |o: usize| M(ICS, None, (ic as usize * size_of::<Ic>() + o) as i32);
         let exit = self.exit;
@@ -1432,7 +1446,7 @@ impl Jit {
         self.a.mov(SI, AX);
         self.a.imm(DX, ic);
         self.a.mov(CX, ACC);
-        self.a.imm(R8, key.0);
+        self.a.konst(R8, key);
         self.a.call(h_set_ic as *const () as usize);
         self.a.r(0, false, &[0x85], AX, AX);
         self.a.jcc(E, exit);
@@ -1568,15 +1582,12 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
             Op::LdaHole => Some(Value::HOLE),
             Op::LdaZero => Some(Value::smi(0)),
             Op::LdaSmi => Value::try_smi(r32(at) as i32 as i64),
-            Op::LdaConst => Some(code.consts[r32(at) as usize]),
             _ => None,
         };
         match op {
-            // ページが選んだビット列を、実行できるページに置かない
-            Op::LdaSmi if konst.is_some_and(|v| v.as_smi() as i16 as i32 != v.as_smi()) => {
-                j.a.b(&[0x48, 0xb8]);
-                j.a.b(&(unsafe { bc.as_ptr().add(at) } as u64).to_le_bytes());
-                j.a.load(ACC, M(AX, None, 0));
+            Op::LdaConst => j.a.konst(ACC, &code.consts[r32(at) as usize]),
+            Op::LdaSmi if konst.is_some_and(|v| i16::try_from(v.as_smi()).is_err()) => {
+                j.a.peek(ACC, unsafe { bc.as_ptr().add(at) });
                 j.a.alu(0, ACC, ACC);
             }
             _ if konst.is_some() => j.a.imm(ACC, konst.unwrap().0),
@@ -1663,18 +1674,18 @@ pub fn compile(vm: &Vm, code: &Code) -> Option<Native> {
             Op::GetNamed => {
                 j.a.load(AX, reg(r16(at)));
                 let ic = r32(at + 6);
-                j.get_named(ic, code.ic(ic), code.consts[r32(at + 2) as usize]);
+                j.get_named(ic, code.ic(ic), &code.consts[r32(at + 2) as usize]);
             }
             Op::GetNamedAcc => {
                 j.a.mov(AX, ACC);
                 let ic = r32(at + 4);
-                j.get_named(ic, code.ic(ic), code.consts[r32(at) as usize]);
+                j.get_named(ic, code.ic(ic), &code.consts[r32(at) as usize]);
             }
             Op::SetNamed | Op::DefineNamed => {
                 j.a.load(AX, reg(r16(at)));
                 let ic = r32(at + 6);
                 // 定義は、プロトタイプを見る書き込みの表を使わない
-                let key = if op == Op::SetNamed { code.consts[r32(at + 2) as usize] } else { Value(0) };
+                let key = if op == Op::SetNamed { &code.consts[r32(at + 2) as usize] } else { &Value(0) };
                 j.set_named(ic, code.ic(ic), key, vm.guards.as_ptr());
             }
             Op::GetKeyed => {
