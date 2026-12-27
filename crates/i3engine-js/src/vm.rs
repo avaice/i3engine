@@ -34,7 +34,7 @@ values_struct!(Intrinsics {
     aggregate_error_proto, suppressed_error_proto, disposable_stack_proto, async_disposable_stack_proto,
     async_iterator_proto, dispose_async_impl,
     object_ctor, function_ctor, array_ctor, promise_ctor, symbol_ctor, regexp_ctor,
-    throw_type_error, array_proto_values, promise_resolve_fn, has_instance_fn, call_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
+    throw_type_error, array_proto_values, promise_resolve_fn, has_instance_fn, call_fn, apply_fn, iterator_ctor, iterator_helper_proto, wrap_valid_proto, shadow_realm_proto,
     // 形
     plain_shape, array_shape, function_shape, method_shape, arrow_shape, native_shape, ctor_native_shape, html_dda_shape,
     error_shape, arguments_shape, iter_result_shape, generator_shape, async_function_shape, class_ctor_shape,
@@ -202,8 +202,14 @@ pub struct Vm {
     /// 使い終えたが、まだ捨てていない Realm の数
     pub(crate) retired: u32,
     /// レジスタ（フレームの中身）
-    pub stack: Vec<Value>,
-    pub frames: Vec<crate::interp::Frame>,
+    pub stack: crate::pile::Pile<Value>,
+    pub frames: crate::pile::Pile<crate::interp::Frame>,
+    /// 機械語の呼び出しで使う、Code ごとの情報（codes と同じ番号）
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) infos: crate::pile::Pile<crate::jit::Info>,
+    /// 機械語を置く場所（set_code_memory で決める）
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) jit: Option<crate::jit::Shared>,
     /// Rust のヒープに置いた値を一時的に生かす
     pub roots: Vec<Value>,
     /// 外から持ち続ける値（Persistent）。None は空き
@@ -336,8 +342,12 @@ impl Vm {
             realm_info: alloc::vec![Default::default()],
             realm_pins: Vec::new(),
             retired: 0,
-            stack,
-            frames: Vec::new(),
+            stack: crate::pile::Pile::new(stack),
+            frames: crate::pile::Pile::new(Vec::with_capacity(crate::interp::MAX_FRAMES + 1)),
+            #[cfg(target_arch = "x86_64")]
+            infos: crate::pile::Pile::new(Vec::new()),
+            #[cfg(target_arch = "x86_64")]
+            jit: None,
             roots: Vec::new(),
             persistent: Vec::new(),
             jobs: Default::default(),
@@ -394,6 +404,8 @@ impl Vm {
         crate::builtins::init(&mut vm);
         vm.building = false;
         vm.gc_enabled = true;
+        #[cfg(feature = "jit-host")]
+        vm.set_code_memory(crate::codemem::host());
         Some(vm)
     }
 
@@ -467,7 +479,7 @@ impl Vm {
     }
 
     /// Number のセルを作る
-    fn new_number(&mut self, x: f64) -> Value {
+    pub(crate) fn new_number(&mut self, x: f64) -> Value {
         if self.gc_stress == 0 {
             if let Some(v) = self.heap.alloc_number(x) {
                 return v;
@@ -610,6 +622,8 @@ impl Vm {
         code.cell = cell;
         code.realm = self.realm as u16;
         self.codes[index as usize] = Some(code);
+        #[cfg(target_arch = "x86_64")]
+        self.clear_info(index);
         cell
     }
 
@@ -709,6 +723,8 @@ impl Vm {
         code.cell = cell;
         code.realm = self.realm as u16;
         self.codes[index as usize] = Some(code);
+        #[cfg(target_arch = "x86_64")]
+        self.clear_info(index);
     }
 
     /// 関数のコードの [[Realm]]
@@ -884,6 +900,11 @@ impl Vm {
                     *slot = None;
                     self.free_codes.push(i as u32);
                 } else {
+                    #[cfg(target_arch = "x86_64")]
+                    if let Some(info) = self.infos.get_mut(i).filter(|info| info.used != 0) {
+                        info.used = 0;
+                        code.age = 0;
+                    }
                     code.clear_dead_ics(heap);
                     used[code.source as usize] = true;
                     // しばらく呼ばれていない関数は、バイトコードを捨てて記録だけにする

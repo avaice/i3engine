@@ -1299,11 +1299,15 @@ impl Vm {
             self.heap.wv(o.off() + 8, d);
         } else {
             self.guard_attrs(key, attrs);
-            if let (Loc::Field(off), Some((root, mut keys))) = (loc, self.replayable(o)) {
-                for k in keys.iter_mut().filter(|k| k.0 == key) {
-                    k.2 = attrs;
+            if let (Loc::Field(off), Some((_, mut keys))) = (loc, self.replayable(o)) {
+                // 変わるのは key を足した形から後ろだけ
+                let at = keys.iter().position(|k| k.0 == key).unwrap();
+                keys[at].2 = attrs;
+                let mut from = self.shape_of(o);
+                for _ in at..keys.len() {
+                    from = shape::parent(&self.heap, from);
                 }
-                let s = self.replay(root, &keys);
+                let s = self.replay(from, &keys[at..]);
                 self.heap.wv(o.off(), s);
                 self.heap.wv(off, value);
                 return Ok(true);

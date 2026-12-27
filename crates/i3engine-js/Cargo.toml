@@ -8,3 +8,9 @@ edition = "2024"
 jsparse = { path = "../jsparse" }
 libm = "0.2"
 regexp = { path = "../regexp" }
+
+[features]
+# テストと計測で、機械語を OS のメモリに置く
+jit-host = []
+# 確かめるため、初めて動くときから機械語にする
+jit-stress = ["jit-host"]
