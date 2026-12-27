@@ -36,6 +36,10 @@ fn hints(i: &svg::Intrinsic) -> Intrinsic {
 fn embedded(src: &str) -> Option<Intrinsic> {
     let url = fetch::Url::parse(src, None).ok()?;
     let bytes = fetch::data_url::decode(&url)?.body;
+    // 実体参照は短い中身を大きく展開できるので、並べる間には調べない
+    if bytes.windows(8).any(|part| part == b"<!ENTITY") {
+        return None;
+    }
     svg::is_svg(&bytes).then(|| svg::intrinsic(&bytes, src.split_once('#').map_or("", |p| p.1)))?.as_ref().map(hints)
 }
 

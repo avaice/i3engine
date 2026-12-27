@@ -835,6 +835,11 @@ fn placed(list: &DisplayList) -> Vec<Placed> {
         if group.is_some_and(|g| at > g.0) {
             group = None;
         }
+        // 並べる画像は、並べる範囲の全体に出る
+        let tiled = match at.checked_sub(1).map(|before| list.entries[before].item) {
+            Some(Item::Repeat { rect, .. }) => Some(rect),
+            _ => None,
+        };
         match entry.item {
             Item::PushOpacity { transform, .. } if transform != u32::MAX => match &mut group {
                 None => {
@@ -843,6 +848,9 @@ fn placed(list: &DisplayList) -> Vec<Placed> {
                 }
                 Some(group) => group.2 = None,
             },
+            Item::Image { image, .. } | Item::Mask { image, .. } if let Some(area) = tiled => {
+                out.push(Placed { image, area: group.map_or(area, |g| g.1), even: None })
+            }
             Item::Image { rect, image, .. } => out.push(match group {
                 None => Placed { image, area: rect, even: Some((rect, 0)) },
                 Some((_, area, by)) => {

@@ -10,6 +10,8 @@ fn embedded_drawings_tell_their_size_before_they_load() {
         ("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3Ii8+", true),
         ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cview id='v' viewBox='0 0 4 1'/%3E%3C/svg%3E#v", true),
         ("data:image/svg+xml,text", false),
+        ("data:image/svg+xml,<!DOCTYPE svg [<!ENTITY a '<g/>'>]><svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'>%26a;</svg>", false),
+        ("data:image/svg+xml,%3C!DOCTYPE svg [%3C!%45NTITY a '<g/>'>]><svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>", false),
         ("data:image/png;base64,iVBORw0KGgo=", false),
         ("a.svg", false),
     ];
