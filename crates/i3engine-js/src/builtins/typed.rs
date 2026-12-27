@@ -616,9 +616,9 @@ pub fn bytes_loc(vm: &Vm, v: Value) -> Option<(u32, usize)> {
     if n == 0 {
         return Some((0, 0));
     }
-    let base = vm.heap.ptr(0) as usize;
     // 共有メモリはヒープの外にあるので位置では表せない
-    (p >= base && p - base <= u32::MAX as usize).then(|| ((p - base) as u32, n))
+    let at = p.wrapping_sub(vm.heap.ptr(0) as usize);
+    (at <= u32::MAX as usize).then(|| (at as u32, n))
 }
 
 /// ArrayBuffer・TypedArray・DataView の中身（アドレスとバイト数）。範囲外・デタッチは長さ 0

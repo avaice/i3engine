@@ -31,3 +31,9 @@ show(JSON.stringify(new Intl.NumberFormat('en',{notation:'compact',compactDispla
 show(JSON.stringify(new Intl.NumberFormat('en',{notation:'scientific'}).formatToParts(-123456)));
 
 }
+{
+// 整数へ変換されるオブジェクト
+const f=new Intl.NumberFormat('en'), five={valueOf:()=>5}, big={valueOf:()=>1073741823};
+show([new Number(5),five,big,{valueOf:()=>'7'},{valueOf:()=>9n},{valueOf:()=>true},{valueOf:()=>null}].map(v=>f.format(v)).join(' ; '));
+show(f.formatToParts(five).length, f.formatRange(new Number(1),five));
+}

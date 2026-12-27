@@ -461,13 +461,15 @@ impl Vm {
 pub struct StringTable {
     slots: Vec<u32>,
     count: usize,
+    /// 消した跡の数
+    removed: usize,
 }
 
 const TOMBSTONE: u32 = 2;
 
 impl StringTable {
     pub fn new() -> StringTable {
-        StringTable { slots: alloc::vec![0; 1024], count: 0 }
+        StringTable { slots: alloc::vec![0; 1024], count: 0, removed: 0 }
     }
 
     fn hash_of(heap: &crate::heap::Heap, s: Value) -> u32 {
@@ -514,21 +516,22 @@ impl StringTable {
     }
 
     fn insert(&mut self, heap: &crate::heap::Heap, s: Value, hash: u32) {
-        if (self.count + 1) * 2 > self.slots.len() {
-            self.rehash(heap, self.slots.len() * 2);
+        if (self.count + self.removed + 1) * 2 > self.slots.len() {
+            self.rehash(heap, (self.count * 4).next_power_of_two().max(1024));
         }
         let mask = self.slots.len() - 1;
         let mut i = hash as usize & mask;
         while self.slots[i] != 0 && self.slots[i] != TOMBSTONE {
             i = (i + 1) & mask;
         }
+        self.removed -= (self.slots[i] == TOMBSTONE) as usize;
         self.slots[i] = s.0;
         self.count += 1;
     }
 
     fn rehash(&mut self, heap: &crate::heap::Heap, cap: usize) {
         let old = core::mem::replace(&mut self.slots, alloc::vec![0; cap]);
-        self.count = 0;
+        (self.count, self.removed) = (0, 0);
         for e in old {
             if e != 0 && e != TOMBSTONE {
                 let h = Self::hash_of(heap, Value(e));
@@ -539,16 +542,16 @@ impl StringTable {
 
     /// GC の印つけの後: 印のない文字列を消す
     pub fn prune(&mut self, heap: &crate::heap::Heap) {
-        let mut removed = false;
         for e in self.slots.iter_mut() {
             if *e != 0 && *e != TOMBSTONE && !heap.is_marked(Value(*e)) {
                 *e = TOMBSTONE;
                 self.count -= 1;
-                removed = true;
+                self.removed += 1;
             }
         }
-        if removed {
-            let cap = (self.count * 4).next_power_of_two().max(1024);
+        // 作り直すと、すべての文字列に触れる
+        let cap = (self.count * 4).next_power_of_two().max(1024);
+        if self.removed * 4 > self.slots.len() || cap * 2 < self.slots.len() {
             self.rehash(heap, cap);
         }
     }
