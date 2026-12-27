@@ -2,9 +2,10 @@
 
 use alloc::vec::Vec;
 
-use super::selector::{Info, Lazy, MatchCache, Matcher, NO_LIST, Namespaces, SelParser, Selectors};
+use super::selector::{Comp, Info, Lazy, MatchCache, Matcher, NO_LIST, Namespaces, SelParser, Selectors};
 use super::syntax::Texts;
 use super::token::Tokens;
+use crate::atom::Atom;
 use crate::dom::{Document, NONE, NodeId, NodeKind};
 
 /// 解析済みのセレクタ。文書のアトムで作ってあるので、解析した文書にだけ使える（同じ文書なら何度でも使える）
@@ -89,15 +90,30 @@ impl SelectorList {
         });
     }
 
+    // 当てはまる要素が必ず持つ属性の名前（HTML の要素と、そのほかの要素）
+    fn needed_attr(&self) -> Option<[Atom; 2]> {
+        let [only] = self.sels.list(self.list) else { return None };
+        // 照合順に並ぶので、最初の結合子までが、当てはまる要素そのものの条件
+        self.sels.comps(only).iter().take_while(|c| !matches!(c, Comp::Comb(_))).find_map(|c| match *c {
+            Comp::Attr { lower, exact, .. } => Some([lower, exact]),
+            _ => None,
+        })
+    }
+
     // 当てはまる要素ごとに f を呼ぶ。f が false を返したら止める
     fn walk(&self, doc: &Document, root: NodeId, mut f: impl FnMut(NodeId) -> bool) {
         if !doc.is_alive(root) {
             return;
         }
         let scope = if doc.kind(root) == NodeKind::Element { root.0 } else { NONE };
+        let needed = self.needed_attr();
         self.with(doc, |m| {
             for n in doc.descendants(root) {
                 if doc.kind(n) != NodeKind::Element {
+                    continue;
+                }
+                // ほとんどの要素は、属性がないだけで外れる
+                if needed.is_some_and(|names| !doc.attrs_of(n.0).iter().any(|a| names.contains(&a.name))) {
                     continue;
                 }
                 m.subject = n.0;

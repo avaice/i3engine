@@ -567,6 +567,39 @@ fn selector_sparse_and_dense_agree() {
     assert_eq!(l.closest(&d, x), Some(p));
 }
 
+// 属性で絞っても、1 つずつ照合した結果と同じになる
+#[test]
+fn selector_queries_by_attribute() {
+    let mut d = doc(
+        "<div data-id=1 class=a><p data-ID=2>t</p><p title=x>u</p><input disabled></div>\
+         <svg viewBox='0 0 1 1' data-id=3><path data-id=2 /><foreignObject><i data-id=4></i></foreignObject></svg><b xml:lang=en lang=ja>v</b>",
+    );
+    let cases = [
+        ("[data-id]", 5),
+        ("[DATA-ID='2']", 1),
+        ("[viewBox]", 1),
+        ("[viewbox]", 0),
+        (".a [data-id='2']", 1),
+        ("div[data-id] > [title]", 1),
+        ("[data-id] p", 2),
+        ("[title], input", 2),
+        ("[lang=ja]", 1),
+        (":not([data-id])[title]", 1),
+        (":is([title], [disabled])", 2),
+        ("[title][data-id]", 0),
+        ("[data-id]::before", 0),
+    ];
+    for (text, count) in cases {
+        let l = sel(&mut d, text);
+        let mut found = Vec::new();
+        l.query_all(&d, d.root(), &mut found);
+        let one_by_one: Vec<_> = d.descendants(d.root()).filter(|&n| l.matches(&d, n, None)).collect();
+        assert_eq!(found, one_by_one, "{text}");
+        assert_eq!(found.len(), count, "{text}");
+        assert_eq!(l.query_first(&d, d.root()), found.first().copied(), "{text}");
+    }
+}
+
 #[test]
 fn selector_queries() {
     let mut d = doc(
