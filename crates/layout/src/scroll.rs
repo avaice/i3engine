@@ -69,6 +69,13 @@ impl Shifts {
 }
 
 impl DisplayList {
+    /// 項目 at の画像が出る縦の範囲 (top, bottom)。たくさん並べる画像は、1 枚目だけでなく、並べる範囲の全体
+    pub fn image_range(&self, at: usize) -> (i32, i32) {
+        let before = at.checked_sub(1).and_then(|before| self.entries.get(before));
+        let tiled = before.filter(|e| matches!(e.item, crate::Item::Repeat { .. }));
+        tiled.or(self.entries.get(at)).map_or((0, 0), |e| (e.top, e.bottom))
+    }
+
     pub fn shift(&mut self, shifts: &Shifts) {
         for &(a, b, dx, dy) in &shifts.entries {
             for e in self.entries.get_mut(a as usize..b as usize).unwrap_or_default() {

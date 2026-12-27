@@ -120,6 +120,7 @@ impl Faces {
 pub struct Measurer<'a> {
     faces: &'a mut Faces,
     images: &'a Images,
+    embedded: &'a mut vector::Embedded,
 }
 
 impl Measure for Measurer<'_> {
@@ -206,6 +207,10 @@ impl Measure for Measurer<'_> {
         let (w, h) = self.images.size(src)?;
         Some(layout::Intrinsic { width: Some(w), height: Some(h), ratio: (w > 0 && h > 0).then_some((w, h)) })
     }
+
+    fn image_hint(&mut self, src: &str) -> Option<layout::Intrinsic> {
+        self.image_intrinsic(src).or_else(|| self.embedded.get(src))
+    }
 }
 
 // 前に描いたときの様子
@@ -226,6 +231,7 @@ pub struct Painter {
     found: Vec<u32>,      // 探した項目の置き場（使い回す）
     shown: Option<Shown>,
     images: Images,
+    embedded: vector::Embedded,
     placed: Vec<Placed>, // ページに置かれた画像
     stale: Vec<Bounds>,       // 次の draw で描き直す所（ページの座標）
     units: Option<Vec<diff::Unit>>, // 次のページと比べるための、今のページの要約
@@ -252,6 +258,7 @@ impl Painter {
             found: Vec::new(),
             shown: None,
             images: Images::default(),
+            embedded: Default::default(),
             placed: Vec::new(),
             stale: Vec::new(),
             units: None,
@@ -472,6 +479,7 @@ impl Painter {
     /// 渡された画像を全部捨てる
     pub fn forget_images(&mut self) {
         self.images.forget();
+        self.embedded.forget();
         self.faces.pictures = Default::default();
         self.shown = None;
     }
@@ -543,7 +551,7 @@ impl Painter {
     /// layout::layout に渡す、字幅を測る口
     pub fn measure(&mut self) -> Measurer<'_> {
         self.faces.retry();
-        Measurer { faces: &mut self.faces, images: &self.images }
+        Measurer { faces: &mut self.faces, images: &self.images, embedded: &mut self.embedded }
     }
 
     /// 描くページを差し替える。前に描いたページと違う所を、次の draw で描き直す
@@ -827,6 +835,11 @@ fn placed(list: &DisplayList) -> Vec<Placed> {
         if group.is_some_and(|g| at > g.0) {
             group = None;
         }
+        // 並べる画像は、並べる範囲の全体に出る
+        let tiled = match at.checked_sub(1).map(|before| list.entries[before].item) {
+            Some(Item::Repeat { rect, .. }) => Some(rect),
+            _ => None,
+        };
         match entry.item {
             Item::PushOpacity { transform, .. } if transform != u32::MAX => match &mut group {
                 None => {
@@ -835,6 +848,9 @@ fn placed(list: &DisplayList) -> Vec<Placed> {
                 }
                 Some(group) => group.2 = None,
             },
+            Item::Image { image, .. } | Item::Mask { image, .. } if let Some(area) = tiled => {
+                out.push(Placed { image, area: group.map_or(area, |g| g.1), even: None })
+            }
             Item::Image { rect, image, .. } => out.push(match group {
                 None => Placed { image, area: rect, even: Some((rect, 0)) },
                 Some((_, area, by)) => {

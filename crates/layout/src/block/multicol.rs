@@ -340,7 +340,7 @@ impl<'a> Lay<'a> {
             let mut marks: Vec<(u32, usize)> = Vec::new();
             // 開いている切り抜き・不透明度などの組（PushText なら true, 出力の番号, 中身があるか）
             let mut opens: Vec<(bool, usize, bool)> = Vec::new();
-            let mut follow: Option<u8> = None;
+            let mut follow: Option<(u8, i32, i32)> = None;
             for (i, e) in src.iter().enumerate() {
                 while let Some(&(end, at)) = marks.last() {
                     if end > i as u32 {
@@ -401,12 +401,11 @@ impl<'a> Lay<'a> {
                     }
                     _ => {
                         // 葉。Repeat は次の項目と一緒に扱う
-                        let class = match follow.take() {
-                            Some(v) => v,
-                            None => classify(e.top, e.bottom, lo, hi),
-                        };
-                        if matches!(e.item, Item::Repeat { .. }) {
-                            follow = Some(class);
+                        let tile = follow.take();
+                        let class = tile.map_or_else(|| classify(e.top, e.bottom, lo, hi), |t| t.0);
+                        let tiled = matches!(e.item, Item::Repeat { .. });
+                        if tiled {
+                            follow = Some((class, e.top.max(lo) + dy, e.bottom.min(hi) + dy));
                         }
                         if class == 0 {
                             continue;
@@ -414,13 +413,19 @@ impl<'a> Lay<'a> {
                         if let Some(o) = opens.last_mut() {
                             o.2 = true;
                         }
-                        if class == 2 && let Some((x0, x1)) = leaf_x(&e.item) {
+                        if let Some((2, a, b)) = tile {
+                            // Repeat の切り抜きに入れたまま、閉じる
+                            out.push(ent);
+                            out.push(Entry { top: a, bottom: b, item: Item::PopClip });
+                        } else if class == 2 && let Some((x0, x1)) = leaf_x(&e.item) {
                             // 列の切れ目をまたぐ。列の範囲と重なる所に切り抜く
                             let (a, b) = (e.top.max(lo) + dy, e.bottom.min(hi) + dy);
                             let clip = Rect { x: x0 - PAD + dx, y: a, w: x1 - x0 + 2 * PAD, h: (b - a).max(0) };
                             out.push(Entry { top: a, bottom: b, item: Item::PushClip { rect: clip } });
                             out.push(ent);
-                            out.push(Entry { top: a, bottom: b, item: Item::PopClip });
+                            if !tiled {
+                                out.push(Entry { top: a, bottom: b, item: Item::PopClip });
+                            }
                         } else {
                             out.push(ent);
                         }

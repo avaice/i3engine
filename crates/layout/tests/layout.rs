@@ -929,6 +929,27 @@ fn gradients() {
 }
 
 #[test]
+fn many_tiles() {
+    // 並べる範囲の全体を、画像の出る範囲とする
+    let css = "#a { height: 400px; background: url(a.png) 0 0 / 10px 10px }";
+    let dl = lay("<div id=a></div>", css);
+    let tile = dl.entries.iter().position(|e| matches!(e.item, Item::Image { .. })).unwrap();
+    assert_eq!((dl.entries[tile].top, dl.entries[tile].bottom), (0, 10));
+    assert_eq!(dl.image_range(tile), (0, 400));
+    assert_eq!(dl.image_range(tile - 1), (0, 400));
+
+    // 段の切れ目をまたいでも、並べる項目のすぐ後に、並べる画像が来る
+    let dl = lay("<div id=m><div id=a></div></div>", &format!("{css} #m {{ columns: 2; column-gap: 0; width: 200px }}"));
+    let repeats: Vec<usize> = (0..dl.entries.len()).filter(|&i| matches!(dl.entries[i].item, Item::Repeat { .. })).collect();
+    assert_eq!(repeats.len(), 2);
+    for at in repeats {
+        assert!(matches!(dl.entries[at - 1].item, Item::PushClip { .. }));
+        assert!(matches!(dl.entries[at + 1].item, Item::Image { .. }));
+        assert!(matches!(dl.entries[at + 2].item, Item::PopClip));
+    }
+}
+
+#[test]
 fn mask_images() {
     // Wikipedia のアイコンの書き方。背景を箱いっぱいに塗る代わりに、マスクの形に塗る
     let css = "#i { display: block; width: 30px; height: 40px; color: red; background-color: currentColor;

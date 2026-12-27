@@ -840,3 +840,32 @@ fn changing_part_of_an_image_matches_replacing_it() {
     }
     assert!(small > 20, "{small}");
 }
+
+// 並べる画像が描いた後に届いても、並べる範囲の全体を描き直す
+#[test]
+fn late_tiles_cover_the_whole_background() {
+    let area = Rect { x: 0, y: 0, w: 300, h: 200 };
+    for mask in [false, true] {
+        let mut list = DisplayList { height: 200, images: vec!["late.svg".into()], ..DisplayList::default() };
+        let rect = Rect { x: 0, y: 0, w: 10, h: 10 };
+        let tile = if mask { Item::Mask { rect, image: 0, color: 0xFF00_8000 } } else { Item::Image { rect, image: 0, pixelated: false } };
+        for item in [Item::Repeat { rect: area, step: [640, 640], count: [30, 20] }, tile] {
+            list.entries.push(Entry { top: 0, bottom: 200, item });
+        }
+        let mut painter = Painter::new();
+        painter.set_page(list.clone());
+        let mut pixels = vec![EDGE; WIDTH * HEIGHT];
+        let mut draw = |painter: &mut Painter| {
+            painter.draw(&mut pixels, WIDTH, area, (0, 0), None);
+            pixels.clone()
+        };
+        draw(&mut painter);
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='green'/></svg>";
+        let plan = paint::vector::plan(svg, "", None, 64, 800).unwrap();
+        assert_eq!(painter.add_svg("late.svg", svg, &plan, 0xFF00_0000), Some(true));
+        let late = draw(&mut painter);
+        for (x, y) in [(5, 5), (155, 105), (295, 195)] {
+            assert_eq!(at(&late, x, y), 0x00_8000, "({x}, {y})");
+        }
+    }
+}
