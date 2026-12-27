@@ -4,7 +4,7 @@
 //! （書き込めて列挙しない）。素の RegExp（形が標準で prototype の exec が元のまま）は、exec の結果の
 //! オブジェクトを作らずに直接回す。
 //!
-//! regexp_ctor の data（固定フィールド 1）に Array を持つ: `[コンパイル済みの表, 直前の入力, その UTF-16 版, "exec", exec]`。
+//! regexp_ctor の data（固定フィールド 1）に Array を持つ: `[コンパイル済みの表, "exec", exec, 旧式の静的プロパティの入力, 当てはまった所]`。
 //! 表は null プロトタイプの辞書で、キーは "フラグ/パターン"、値は vm.regexps の番号。
 
 use super::string::{Sb, get_method, is_regexp, substitute};

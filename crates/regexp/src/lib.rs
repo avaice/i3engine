@@ -134,7 +134,7 @@ impl Regex {
         }
         let p = &self.prog;
         if let Some(c) = p.required {
-            if !input[start..].iter().any(|u| u.code() == c as u32) {
+            if !U::has(&input[start..], c) {
                 return Some(false);
             }
         }

@@ -56,6 +56,9 @@ impl Scratch {
 pub trait Unit: Copy + PartialEq {
     fn code(self) -> u32;
 
+    /// text に字 c があるか
+    fn has(text: &[Self], c: u16) -> bool;
+
     /// 同じ長さの text と lit が同じ字の並びか
     fn same(text: &[Self], lit: &[u16]) -> bool {
         text.iter().zip(lit).all(|(t, &l)| t.code() == l as u32)
@@ -67,12 +70,20 @@ impl Unit for u8 {
     fn code(self) -> u32 {
         self as u32
     }
+
+    fn has(text: &[u8], c: u16) -> bool {
+        u8::try_from(c).is_ok_and(|c| text.contains(&c))
+    }
 }
 
 impl Unit for u16 {
     #[inline(always)]
     fn code(self) -> u32 {
         self as u32
+    }
+
+    fn has(text: &[u16], c: u16) -> bool {
+        text.contains(&c)
     }
 
     #[inline(always)]
