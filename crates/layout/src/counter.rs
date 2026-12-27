@@ -136,7 +136,9 @@ impl<'a> Walk<'a> {
             let Some(node) = next else {
                 let Some((top, len, contents)) = frames.pop() else { break };
                 self.depth = boxes;
-                self.pseudo(top, Pseudo::After);
+                if self.styles.has_pseudo(top) {
+                    self.pseudo(top, Pseudo::After);
+                }
                 if !contents {
                     boxes -= 1;
                     self.insts.truncate(len);
@@ -160,9 +162,11 @@ impl<'a> Walk<'a> {
             }
             frames.push((node, self.insts.len(), contents));
             self.depth = boxes;
-            self.pseudo(node, Pseudo::Marker);
-            self.pseudo(node, Pseudo::Before);
-            self.letter(node, &st.boxs);
+            if self.styles.has_pseudo(node) {
+                self.pseudo(node, Pseudo::Marker);
+                self.pseudo(node, Pseudo::Before);
+                self.letter(node, &st.boxs);
+            }
             next = doc.flat_first_child(node);
         }
     }

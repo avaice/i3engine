@@ -1157,6 +1157,37 @@ fn b64_decode(s: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
+// 中身の同じ svg は絵を使い回し、少しでも違えば別の絵にする
+#[test]
+fn inline_svgs_share_a_drawing_only_when_they_are_the_same() {
+    let icons = [
+        "<svg width=10 height=10><g><path d='M0 0h5'/></g><path d='M0 0h6'/></svg>",
+        "<svg width=10 height=10><g><path d='M0 0h5'/><path d='M0 0h6'/></g></svg>",
+        "<svg width=10 height=10><g><path d='M0 0h5'/></g><path d='M0 0h7'/></svg>",
+        "<svg width=10 height=10><g><path d='M0 0h5'/></g></svg>",
+        "<svg width=12 height=10><g><path d='M0 0h5'/></g><path d='M0 0h6'/></svg>",
+        "<svg width=10 height=10><g><path d='M0 0h5'/></g><path d='M0 0h6' class=s /></svg>",
+        "<svg width=10 height=10><g><path d='M0 0h5'/></g><path d='M0 0h6' class=h /></svg>",
+        "<b><svg width=10 height=10><g><path d='M0 0h5'/></g><path d='M0 0h6'/></svg></b>",
+        "<svg width=10 height=10><text>a</text></svg>",
+        "<svg width=10 height=10><text>b</text></svg>",
+        "<svg width=10 height=10><rect fill='url(#p)'/></svg>",
+        "<svg width=10 height=10></svg>",
+    ];
+    let css = "svg { display: block; fill: currentColor } b { color: red } .s { stroke: blue } .h { display: none }";
+    let alone: Vec<String> = icons.iter().map(|i| svg_text(&lay(i, css))).collect();
+    let html: String = icons.iter().chain(&icons[..4]).chain(icons.iter().rev()).copied().collect();
+    let dl = lay(&html, css);
+    let drawn: Vec<String> = dl
+        .entries
+        .iter()
+        .filter_map(|e| if let Item::Image { image, .. } = e.item { dl.images[image as usize].strip_prefix("data:image/svg+xml;base64,").map(b64_decode) } else { None })
+        .collect();
+    let want: Vec<String> = alone.iter().chain(&alone[..4]).chain(alone.iter().rev()).cloned().collect();
+    assert_eq!(drawn, want);
+    assert_eq!(dl.images.len(), icons.len());
+}
+
 #[test]
 fn svg_use_with_xlink_href() {
     let html = "<svg width=10 height=10><use xlink:href='#a'></use></svg><svg style='display:none'><symbol id=a><path d='M0 0h9v9z'/></symbol></svg>";
