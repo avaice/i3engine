@@ -35,6 +35,7 @@ const SOURCE: &str = concat!(
     include_str!("js/geometry.js"),
     include_str!("js/svg.js"),
     include_str!("js/canvas.js"),
+    include_str!("js/credentials.js"),
     "\n})"
 );
 
@@ -69,6 +70,7 @@ pub(crate) fn init(vm: &mut Vm) {
     crate::canvas::natives(vm, n);
     crate::img::natives(vm, n);
     crate::geometry::natives(vm, n);
+    crate::credentials::natives(vm, n);
     let r = match crate::jscache::run(vm, crate::jscache::Slot::Prelude, SOURCE, "web-prelude", n) {
         Ok(r) => r,
         Err(e) => {

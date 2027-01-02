@@ -870,6 +870,9 @@ impl web::Embedder for Host {
             }
         }
     }
+    fn has_credentials(&mut self) -> bool {
+        true
+    }
     fn now(&mut self) -> f64 {
         self.clock.get()
     }

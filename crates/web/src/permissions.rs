@@ -8,20 +8,24 @@ use alloc::vec::Vec;
 use crate::security::source_matches;
 use crate::url::Url;
 
-/// 機能。どちらも、初めは同じ出どころの iframe にだけ使わせる（default allowlist が 'self'）
+/// 機能。どれも、初めは同じ出どころの iframe にだけ使わせる（default allowlist が 'self'）
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Feature {
     Autoplay,
     ClipboardWrite,
+    CredentialsCreate,
+    CredentialsGet,
 }
 
 impl Feature {
-    const ALL: [Feature; 2] = [Feature::Autoplay, Feature::ClipboardWrite];
+    const ALL: [Feature; 4] = [Feature::Autoplay, Feature::ClipboardWrite, Feature::CredentialsCreate, Feature::CredentialsGet];
 
     fn parse(name: &str) -> Option<Feature> {
         match name {
             "autoplay" => Some(Feature::Autoplay),
             "clipboard-write" => Some(Feature::ClipboardWrite),
+            "publickey-credentials-create" => Some(Feature::CredentialsCreate),
+            "publickey-credentials-get" => Some(Feature::CredentialsGet),
             _ => None,
         }
     }
