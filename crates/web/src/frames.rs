@@ -48,8 +48,8 @@ pub(crate) struct State {
     /// 空の iframe の、スクリプトが触っている文書
     blanks: BTreeMap<u32, NodeId>,
     inner: bool,
-    /// iframe の中なら、一番上の文書の出どころ
-    top: Option<String>,
+    /// iframe の中なら、親からの出どころ（最後が一番上の文書）
+    outer: Vec<String>,
     /// window.open で場所だけ取り、まだ URL の決まっていない新しいウィンドウがある（ためて一度に開けないよう、1 つまで）
     reserved: bool,
 }
@@ -61,7 +61,12 @@ impl State {
     }
 
     pub(crate) fn top(&self) -> Option<&str> {
-        self.top.as_deref()
+        self.outer.last().map(String::as_str)
+    }
+
+    /// 出どころが own でない文書の中にあれば、一番上の文書の出どころ
+    pub(crate) fn other_origin(&self, own: &str) -> Option<&str> {
+        self.top().filter(|_| self.outer.iter().any(|origin| origin != own))
     }
 }
 
@@ -206,7 +211,7 @@ pub fn gone(vm: &mut Vm, el: NodeId) {
 /// この文書を、iframe の中のものにする（スクリプトを動かす前に呼ぶ）。name は window.name、origins は親からの出どころ
 pub fn set_parent(vm: &mut Vm, referrer: &str, name: &str, origins: &[String]) {
     page(vm).frames.inner = true;
-    page(vm).frames.top = origins.last().cloned();
+    page(vm).frames.outer = origins.to_vec();
     let base = vm.roots.len();
     let referrer = vm.new_str(referrer);
     vm.roots.push(referrer);

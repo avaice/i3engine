@@ -211,6 +211,7 @@ function protocolHandlerArgs(name, args, scheme, url) {
 // [SecureContext]: 文書の URL が決まったときに、安全な文脈なら足す
 N.urlChanged = () => {
   if (!gl.isSecureContext || 'registerProtocolHandler' in Navigator.prototype) return;
+  exposeCredentials();
   defG('SubtleCrypto', SubtleCrypto);
   Object.defineProperty(Crypto.prototype, 'subtle', { get() { return subtle; }, enumerable: true, configurable: true });
   const def = (name, f) => Object.defineProperty(Navigator.prototype, name, { value: f, writable: true, enumerable: true, configurable: true });

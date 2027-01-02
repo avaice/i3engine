@@ -15,6 +15,7 @@ mod attrsteps;
 pub mod dir;
 pub mod binding;
 pub mod canvas;
+pub mod credentials;
 mod cssprops;
 mod custom;
 pub mod dom;
@@ -140,6 +141,20 @@ pub trait Embedder {
         alloc::string::String::new()
     }
     fn cookie_set(&mut self, _url: &str, _cookie: &str) {}
+
+    // ---- 公開鍵の資格情報（Web Authentication。結果は credentials::finished で返す） ----
+    /// ほかの機器のパスキーを使えるか。false なら、navigator.credentials をページから見えないままにする
+    fn has_credentials(&mut self) -> bool {
+        false
+    }
+    /// domain の下に、誰でも名前を取れるか（Public Suffix List）
+    fn public_suffix(&mut self, domain: &str) -> bool {
+        !domain.contains('.')
+    }
+    /// 資格情報を作るか使うように、利用者に頼む
+    fn credential_start(&mut self, _id: u32, _request: credentials::Request) {}
+    /// 中止（以後その id の結果は返さなくてよい）
+    fn credential_abort(&mut self, _id: u32) {}
 
     // ---- localStorage（origin は "https://example.com" の形） ----
     fn storage_load(&mut self, _origin: &str) -> Vec<(alloc::string::String, alloc::string::String)> {
@@ -336,6 +351,7 @@ pub struct Page {
     pub(crate) security: security::Context,
     pub(crate) net: net::NetState,
     pub(crate) sockets: websocket::State,
+    pub(crate) credentials: credentials::State,
     pub(crate) storage: storage::Stores,
     pub(crate) random: encoding::Random,
     pub(crate) zips: zip::Zips,
@@ -419,6 +435,7 @@ impl Page {
             security: Default::default(),
             net: net::NetState::new(),
             sockets: Default::default(),
+            credentials: Default::default(),
             storage: Default::default(),
             random: encoding::Random::default(),
             zips: zip::Zips::default(),
