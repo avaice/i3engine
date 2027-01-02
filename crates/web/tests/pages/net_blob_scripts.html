@@ -1,0 +1,15 @@
+<!DOCTYPE html><title>x</title><script type=module>
+const r=[];const b=(s,t='text/javascript')=>URL.createObjectURL(new Blob([s],{type:t}));
+const t=async(n,f)=>{try{r.push(n+': '+await f())}catch(e){r.push(n+' THROW '+e.name)}};
+await t('import',async()=>(await import(b('export default 7'))).default);
+await t('nested',async()=>(await import(b(`import x from "${b('export default 8')}";export default x+1`))).default);
+await t('json',async()=>(await import(b('{"a":3}','application/json'),{with:{type:'json'}})).default.a);
+await t('revoked',()=>{const u=b('1');URL.revokeObjectURL(u);return import(u)});
+await t('mime',()=>import(b('1','text/plain')));
+await t('tag',()=>new Promise((y,n)=>{const s=document.createElement('script');s.src=b('window.q=5');s.onload=()=>y(window.q);s.onerror=()=>n(new Error('err'));document.head.append(s)}));
+await t('tagrev',()=>new Promise((y,n)=>{const s=document.createElement('script');const u=s.src=b('window.q=6');s.onload=()=>y(window.q);s.onerror=()=>n(new Error('err'));document.head.append(s);URL.revokeObjectURL(u)}));
+await t('clearTimeout',()=>{const m=import(b('export default 9'));let i=setTimeout(()=>{});while(i>0)clearTimeout(i--);return m.then(x=>x.default)});
+await t('fake type',()=>{const o=new Blob(['1'],{type:'text/javascript'});Object.defineProperty(o,'type',{value:12345678});return import(URL.createObjectURL(o))});
+for(const x of r)console.log(x);
+console.log('crossOriginIsolated: '+crossOriginIsolated);
+</script>

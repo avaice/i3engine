@@ -168,6 +168,27 @@ pub fn object_url_target(vm: &mut Vm, url: &str) -> Option<Value> {
     }
 }
 
+/// blob: の URL の中身（Uint8Array）と種類（文字列）。Blob でなければ None
+pub(crate) fn blob_of(vm: &mut Vm, url: &str) -> Option<(Value, Value)> {
+    let f = page(vm).storage.blob_lookup?;
+    let u = vm.new_str(url);
+    vm.roots.push(u);
+    let r = vm.call(f, Value::UNDEFINED, &[u]);
+    vm.roots.pop();
+    let pair = r.ok().filter(|&v| vm.is_array(v))?;
+    let &[data, mime] = vm.array_values(pair).as_slice() else { return None };
+    // 種類は、ページが Blob.prototype を書き換えると文字列でなくなる
+    (bytes_of(vm, data).is_some() && vm.is_string(mime)).then_some((data, mime))
+}
+
+/// blob_of が使う JS の関数の登録（prelude から）
+fn set_blob_lookup(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let f = arg(args, 0);
+    vm.persistent.push(f);
+    page(vm).storage.blob_lookup = Some(f);
+    Ok(Value::UNDEFINED)
+}
+
 /// object URL を引く JS の関数の登録（prelude から）
 pub(crate) fn set_object_url_lookup(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let f = arg(args, 0);
@@ -298,6 +319,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "netAbort", 1, net_abort);
     builtins::method(vm, n, "netCors", 0, cors);
     builtins::method(vm, n, "setObjectURLLookup", 1, set_object_url_lookup);
+    builtins::method(vm, n, "setBlobLookup", 1, set_blob_lookup);
 }
 
 /// JS の dispatch(id, kind, a) を呼ぶ。kind: 0 応答、1 データ、2 終わり

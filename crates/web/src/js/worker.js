@@ -15,11 +15,12 @@ class Worker extends EventTarget {
     const name = options && options.name !== undefined ? String(options.name) : '';
     const parts = N.urlParts(h);
     const scheme = h.slice(0, h.indexOf(':') + 1);
-    let source = null;
+    let source = null, refused = false;
     if (scheme === 'blob:') {
       const entry = blobURLs.get(h.replace(/#.*/s, ''));
       if (!(entry instanceof Blob)) throw dom(`Failed to construct 'Worker': Script at '${h}' cannot be accessed from origin '${gl.origin}'.`, 'SecurityError');
       source = new TextDecoder().decode(entry[kBytes]);
+      refused = type === 'module' && !N.jsMime(entry.type); // モジュールは JavaScript の種類だけ
     } else if (scheme === 'data:') {
       // fetch が読む
     } else if (!parts || !N.sameOrigin(h)) {
@@ -28,7 +29,7 @@ class Worker extends EventTarget {
     const id = ++workerSeq;
     this[kWorker] = { id, closed: false };
     workerById.set(id, this);
-    if (!N.workerStart(id, h, type === 'module', name, source)) setTimeout(() => this.dispatchEvent(new Event('error')), 0);
+    if (refused || !N.workerStart(id, h, type === 'module', name, source)) setTimeout(() => this.dispatchEvent(new Event('error')), 0);
   }
   postMessage(message, transfer = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Worker': 1 argument required, but only 0 present.");
@@ -132,6 +133,7 @@ function enterWorker(name, url, module, source) {
   (async () => {
     try {
       if (module) {
+        if (source !== null) blobURLs.set(url.replace(/#.*/s, ''), new Blob([source], { type: 'text/javascript' }));
         await import(url);
         go();
         return;

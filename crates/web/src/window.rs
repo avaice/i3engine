@@ -22,6 +22,8 @@ pub(crate) struct Timer {
     pub interval: Option<f64>,
     pub callback: Value,
     pub args: Vec<Value>,
+    /// ブラウザー自身のタスク（clearTimeout で消せない）
+    pub internal: bool,
 }
 
 const TAG_WINPROPS: i32 = 50;
@@ -187,8 +189,18 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool) -> R<Value> {
         interval: if repeat { Some(delay.max(1.0)) } else { None },
         callback: f,
         args: args.iter().skip(2).copied().collect(),
+        internal: false,
     });
     Ok(Value::smi(id as i32))
+}
+
+/// ブラウザー自身のタスクを、タイマーの列に入れる
+pub(crate) fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
+    let p = page(vm);
+    let id = p.next_timer;
+    p.next_timer += 1;
+    let due = p.embedder.now();
+    p.timers.push(Timer { id, due, interval: None, callback, args, internal: true });
 }
 
 fn set_timeout(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -201,7 +213,7 @@ fn set_interval(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 fn clear_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = vm.to_number(arg(args, 0))?;
-    page(vm).timers.retain(|t| t.id as f64 != id);
+    page(vm).timers.retain(|t| t.internal || t.id as f64 != id);
     Ok(Value::UNDEFINED)
 }
 
