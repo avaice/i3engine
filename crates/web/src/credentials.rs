@@ -89,8 +89,13 @@ fn domain(host: &str) -> bool {
 }
 
 /// wanted を、host の文書が RP ID に使えるか（HTML の is a registrable domain suffix of or is equal to）
-fn covers(wanted: &str, host: &str, public: impl FnOnce(&str) -> bool) -> bool {
-    wanted == host || domain(wanted) && host.strip_suffix(wanted).is_some_and(|rest| rest.ends_with('.')) && !public(wanted)
+fn covers(wanted: &str, host: &str, mut public: impl FnMut(&str) -> bool) -> bool {
+    if wanted == host {
+        return true;
+    }
+    let Some(below) = host.strip_suffix(wanted).filter(|rest| domain(wanted) && rest.ends_with('.')) else { return false };
+    // wanted 自身が違っても、その下に公開サフィックスがあれば（*.example の規則）、ほかの持ち主と共通になる
+    !public(wanted) && !core::iter::once(0).chain(below.match_indices('.').map(|(at, _)| at + 1)).filter(|&at| at < below.len()).any(|at| public(&host[at..]))
 }
 
 // ---- client data ----
@@ -103,12 +108,26 @@ fn base64url(bytes: &[u8]) -> String {
     }).collect()
 }
 
-/// CCDToString。出どころには、引用符も制御文字も入らない
+/// CCDToString の文字列
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            '\0'..='\x1F' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// CCDToString
 fn client_data(create: bool, challenge: &[u8], origin: &str, top: Option<&str>) -> String {
     let kind = if create { "create" } else { "get" };
-    let top = top.map_or(String::new(), |top| format!(",\"topOrigin\":\"{top}\""));
+    let top = top.map_or(String::new(), |top| format!(",\"topOrigin\":{}", quoted(top)));
     let cross = !top.is_empty();
-    format!("{{\"type\":\"webauthn.{kind}\",\"challenge\":\"{}\",\"origin\":\"{origin}\",\"crossOrigin\":{cross}{top}}}", base64url(challenge))
+    format!("{{\"type\":\"webauthn.{kind}\",\"challenge\":\"{}\",\"origin\":{},\"crossOrigin\":{cross}{top}}}", base64url(challenge), quoted(origin))
 }
 
 // ---- 認証器のデータ ----
@@ -311,9 +330,41 @@ fn abort(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+// 組み込みをページが差し替えると、js/credentials.js からも思わぬ値が届く。型を確かめ、途中で JS を動かさずに読む
+
+fn wrong(vm: &mut Vm) -> Value {
+    vm.type_error("The provided value is not of the expected type.")
+}
+
+fn text(vm: &mut Vm, value: Value) -> R<String> {
+    if vm.is_string(value) { Ok(vm.to_rust(value)) } else { Err(wrong(vm)) }
+}
+
+fn number(vm: &mut Vm, value: Value) -> R<f64> {
+    if vm.is_number(value) { Ok(vm.num(value)) } else { Err(wrong(vm)) }
+}
+
+fn bytes(vm: &mut Vm, value: Value) -> R<Vec<u8>> {
+    match bytes_of(vm, value) {
+        Some(bytes) => Ok(bytes.to_vec()),
+        None => Err(wrong(vm)),
+    }
+}
+
+fn list<T>(vm: &mut Vm, value: Value, read: fn(&mut Vm, Value) -> R<T>) -> R<Vec<T>> {
+    if !vm.is_array(value) || vm.elem_dict(value) {
+        return Err(wrong(vm));
+    }
+    let elements = vm.elems(value);
+    if vm.array_length(value) > if elements.0 == 0 { 0 } else { vm.array_len(elements) } {
+        return Err(wrong(vm));
+    }
+    vm.array_values(value).into_iter().map(|item| read(vm, item)).collect()
+}
+
 /// N.credentialStart(id, RP ID, challenge, 本人の確認, 番号の配列[, RP の名前, 利用者の番号, 利用者の名前, 見せる名前, 署名の種類の配列, 名前なしで使えるか, 証明を渡すか])
 fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    let id = vm.to_number(arg(args, 0))? as u32;
+    let id = number(vm, arg(args, 0))? as u32;
     let create = args.len() > 5;
     let origin = security::origin(vm);
     let (name, feature) = if create { ("create", Feature::CredentialsCreate) } else { ("get", Feature::CredentialsGet) };
@@ -323,6 +374,14 @@ fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     if !security::context(vm).permissions.allows(feature) {
         return refused(vm, "NotAllowedError", &format!("The 'publickey-credentials-{name}' feature is not enabled in this document."));
+    }
+    // 途中の iframe が安全でも、外側が書き換えられるなら使わせない（[SecureContext]）
+    let safe = |origin: &str| Url::parse(origin, None).is_some_and(|url| security::trustworthy(&url));
+    if !safe(&origin) || !page(vm).frames.outer().iter().all(|outer| safe(outer)) {
+        return refused(vm, "NotAllowedError", "The document is not in a secure context.");
+    }
+    if page(vm).credentials.waiting.is_some() {
+        return refused(vm, "NotAllowedError", "A request is already pending.");
     }
     let activated = crate::input::active(vm);
     let top = page(vm).frames.other_origin(&origin).map(String::from);
@@ -334,32 +393,31 @@ fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let rp_id = match arg(args, 1) {
         Value::UNDEFINED => host,
         given => {
-            let given = vm.to_rust(given);
+            let given = text(vm, given)?;
             match domain_to_ascii(&given).filter(|wanted| covers(wanted, &host, |wanted| page(vm).embedder.public_suffix(wanted))) {
                 Some(wanted) => wanted,
                 None => return refused(vm, "SecurityError", "The relying party ID is not a registrable domain suffix of, nor equal to the current domain."),
             }
         }
     };
-    let bytes = |vm: &Vm, value: Value| bytes_of(vm, value).map(|bytes| bytes.to_vec()).unwrap_or_default();
-    let client_data = client_data(create, &bytes(vm, arg(args, 2)), &origin, top.as_deref()).into_bytes();
+    let client_data = client_data(create, &bytes(vm, arg(args, 2))?, &origin, top.as_deref()).into_bytes();
     let request = Request {
         origin,
         rp_id,
         client_data_hash: Sha256::digest(&client_data).into(),
-        verification: match vm.to_number(arg(args, 3))? as u32 {
+        verification: match number(vm, arg(args, 3))? as u32 {
             0 => Verification::Discouraged,
             1 => Verification::Preferred,
             _ => Verification::Required,
         },
-        credentials: vm.array_values(arg(args, 4)).into_iter().map(|id| bytes(vm, id)).collect(),
+        credentials: list(vm, arg(args, 4), bytes)?,
         create: if create {
             Some(Create {
-                rp_name: vm.to_rust(arg(args, 5)),
-                user_id: bytes(vm, arg(args, 6)),
-                user_name: vm.to_rust(arg(args, 7)),
-                user_display_name: vm.to_rust(arg(args, 8)),
-                algorithms: vm.array_values(arg(args, 9)).into_iter().map(|n| Ok(vm.to_number(n)? as i32)).collect::<R<_>>()?,
+                rp_name: text(vm, arg(args, 5))?,
+                user_id: bytes(vm, arg(args, 6))?,
+                user_name: text(vm, arg(args, 7))?,
+                user_display_name: text(vm, arg(args, 8))?,
+                algorithms: list(vm, arg(args, 9), number)?.into_iter().map(|n| n as i32).collect(),
                 discoverable: vm.to_boolean(arg(args, 10)),
             })
         } else {

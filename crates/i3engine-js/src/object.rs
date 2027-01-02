@@ -178,7 +178,7 @@ impl Vm {
         let l = self.fixed(a, 0);
         if l.is_smi() { l.as_smi() as u32 } else { self.num(l) as u32 }
     }
-    fn elem_dict(&self, o: Value) -> bool {
+    pub fn elem_dict(&self, o: Value) -> bool {
         let e = self.elems(o);
         e.0 != 0 && self.heap.flags(e) & ELEM_DICT != 0
     }

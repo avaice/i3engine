@@ -64,6 +64,11 @@ impl State {
         self.outer.last().map(String::as_str)
     }
 
+    /// iframe の中なら、親からの出どころ
+    pub(crate) fn outer(&self) -> &[String] {
+        &self.outer
+    }
+
     /// 出どころが own でない文書の中にあれば、一番上の文書の出どころ
     pub(crate) fn other_origin(&self, own: &str) -> Option<&str> {
         self.top().filter(|_| self.outer.iter().any(|origin| origin != own))

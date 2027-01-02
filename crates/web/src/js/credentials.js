@@ -124,30 +124,34 @@ const REASONS = {
   InvalidStateError: 'The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.',
   NotSupportedError: 'None of the algorithms specified in `pubKeyCredParams` are supported by this device.',
 };
-const VERIFICATION = { discouraged: 0, required: 2 }; // ほかは preferred
+const VERIFICATION = { __proto__: null, discouraged: 0, required: 2 }; // ほかは preferred
 const MIN_TIMEOUT = 300000, MAX_TIMEOUT = 600000; // ms
+const startTimer = setTimeout, stopTimer = clearTimeout; // ページが差し替える前のもの
 let asking = null; // 答えを待っている要求 { id, settle }
 let askings = 0;
 N.setCredentialHook((id, error, ...parts) => {
   if (asking === null || asking.id !== id) return;
   const { settle } = asking;
-  if (error) settle(dom(REASONS[error], error));
-  else settle(null, parts.map((part) => part instanceof Uint8Array ? sameBuf(part) : part));
+  if (error) settle(false, dom(REASONS[error], error));
+  else settle(true, parts.map((part) => part instanceof Uint8Array ? sameBuf(part) : part));
 });
 // 始めて、答えを待つ
 function askCredential(signal, timeout, ...request) {
   if (asking !== null) throw dom('A request is already pending.', 'NotAllowedError');
   const id = ++askings;
-  N.credentialStart(id, ...request);
   return new Promise((resolve, reject) => {
-    const abort = () => { N.credentialAbort(id); asking.settle(signal[kReason]); };
-    const timer = setTimeout(() => { N.credentialAbort(id); asking.settle(dom(REASONS.NotAllowedError, 'NotAllowedError')); }, Math.min(Math.max(timeout ?? MIN_TIMEOUT, MIN_TIMEOUT), MAX_TIMEOUT));
-    asking = { id, settle(error, parts) {
+    let timer;
+    const settle = (ok, value) => {
       asking = null;
-      clearTimeout(timer);
+      stopTimer(timer);
       if (signal) removeAbortAlg(signal, abort);
-      if (error !== null) reject(error); else resolve(parts);
-    } };
+      (ok ? resolve : reject)(value);
+    };
+    const stop = (reason) => { N.credentialAbort(id); settle(false, reason); };
+    const abort = () => stop(signal[kReason]);
+    asking = { id, settle };
+    try { N.credentialStart(id, ...request); } catch (e) { settle(false, e); return; }
+    timer = startTimer(() => stop(dom(REASONS.NotAllowedError, 'NotAllowedError')), Math.min(Math.max(timeout ?? MIN_TIMEOUT, MIN_TIMEOUT), MAX_TIMEOUT));
     if (signal) addAbortAlg(signal, abort);
   });
 }
@@ -161,6 +165,8 @@ async function createPublicKey(options, signal) {
   if (!algorithms.length) throw dom('None of the types specified in `pubKeyCredParams` are supported.', 'NotSupportedError');
   const wanted = ['discouraged', 'preferred', 'required'].includes(selection.residentKey) ? selection.residentKey : selection.requireResidentKey ? 'required' : 'discouraged';
   const discoverable = wanted !== 'discouraged';
+  // 使えるのは、ほかの機器だけ
+  if (selection.authenticatorAttachment === 'platform') throw dom(REASONS.NotAllowedError, 'NotAllowedError');
   const [clientDataJSON, rawId, authenticatorData, attestationObject, publicKey, publicKeyAlgorithm] = await askCredential(
     signal, options.timeout, rp.id, challenge, VERIFICATION[selection.userVerification] ?? 1, idsOf(options.excludeCredentials),
     rp.name, user.id, user.name, user.displayName, algorithms, discoverable, ['indirect', 'direct', 'enterprise'].includes(options.attestation));
@@ -168,8 +174,11 @@ async function createPublicKey(options, signal) {
   return made(rawId, response, extensions.credProps ? { credProps: { rk: discoverable } } : {});
 }
 async function getPublicKey(options, signal) {
+  const allowed = idsOf(options.allowCredentials);
+  // 知らない種類だけなら、何でもよいという意味にはしない
+  if (!allowed.length && options.allowCredentials.length) throw dom(REASONS.NotAllowedError, 'NotAllowedError');
   const [clientDataJSON, rawId, authenticatorData, signature, userHandle] = await askCredential(
-    signal, options.timeout, options.rpId, options.challenge, VERIFICATION[options.userVerification] ?? 1, idsOf(options.allowCredentials));
+    signal, options.timeout, options.rpId, options.challenge, VERIFICATION[options.userVerification] ?? 1, allowed);
   return made(rawId, new AuthenticatorAssertionResponse(tok, { clientDataJSON, authenticatorData, signature, userHandle }), {});
 }
 // get と create に共通の確認

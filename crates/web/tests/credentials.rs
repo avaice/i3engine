@@ -25,7 +25,7 @@ impl web::Embedder for Host {
         self.supported
     }
     fn public_suffix(&mut self, domain: &str) -> bool {
-        matches!(domain, "test" | "pages.test")
+        matches!(domain, "test" | "pages.test") || domain.strip_suffix(".wild.test").is_some_and(|below| !below.contains('.'))
     }
     fn credential_start(&mut self, id: u32, request: Request) {
         self.seen.borrow_mut().started.push((id, request));
@@ -97,6 +97,7 @@ fn credentials() {
     arguments();
     rp_ids();
     frames();
+    replaced();
 }
 
 fn exposure() {
@@ -207,6 +208,8 @@ fn refusals() {
     assert_eq!(run.seen.borrow().aborted, [id]);
     finished(&mut run.vm, id, Err(Refusal::Excluded));
     assert_eq!(run.take(), "");
+    assert_eq!(run.js("const empty = new AbortController(); use({}, { signal: empty.signal }); empty.abort(null)"), "null");
+    assert!(run.started().is_some());
     assert_eq!(run.js("use({}, { signal: stop.signal })"), "why");
     assert!(run.started().is_none());
     // 利用者の操作のすぐあとかどうかを、アプリに伝える
@@ -226,7 +229,7 @@ fn refusals() {
     assert_eq!(run.js(""), "");
     *run.now.borrow_mut() = 300_001.0;
     assert_eq!(run.js(""), "NotAllowedError");
-    assert_eq!(run.seen.borrow().aborted.len(), 2);
+    assert_eq!(run.seen.borrow().aborted.len(), 3);
 }
 
 fn arguments() {
@@ -244,6 +247,8 @@ fn arguments() {
         ("make({ user: { id: bytes(), name: '', displayName: '' } })", "TypeError"),
         ("make({ user: { id: new Uint8Array(65), name: '', displayName: '' } })", "TypeError"),
         ("make({ pubKeyCredParams: [{ type: 'other', alg: -7 }] })", "NotSupportedError"),
+        ("make({ authenticatorSelection: { authenticatorAttachment: 'platform' } })", "NotAllowedError"),
+        ("use({ allowCredentials: [{ type: 'other', id: bytes(1) }] })", "NotAllowedError"),
         ("navigator.credentials.store({}).catch((e) => show(e.name))", "TypeError"),
         ("try { PublicKeyCredential.parseRequestOptionsFromJSON({ challenge: '+' }) } catch (e) { show(e.name) }", "EncodingError"),
         ("show(String(new Uint8Array(PublicKeyCredential.parseRequestOptionsFromJSON({ challenge: '-_8B' }).challenge)))", "251,255,1"),
@@ -260,6 +265,10 @@ fn rp_ids() {
         ("https://www.a.test/", "test", false),
         ("https://www.a.test/", "b.a.test", false),
         ("https://www.a.test/", "w.a.test", false),
+        ("https://x.bar.wild.test/", "x.bar.wild.test", true),
+        ("https://w.x.bar.wild.test/", "x.bar.wild.test", true),
+        ("https://x.bar.wild.test/", "bar.wild.test", false),
+        ("https://x.bar.wild.test/", "wild.test", false),
         ("https://www.a.test/", "", false),
         ("https://www.a.test/", "www.a.test:443", false),
         ("https://aa.test/", "a.test", false),
@@ -291,9 +300,41 @@ fn frames() {
     // 作るには、利用者の操作も要る
     assert_eq!(inner.js("make({})"), "NotAllowedError");
     assert_eq!(run(&["https://top.test"], "publickey-credentials-create").js("make({})"), "NotAllowedError");
+    // 外側のどこかが安全でなければ使えない
+    for outer in [&["http://top.test"][..], &["https://b.test", "http://top.test"], &["null"]] {
+        assert_eq!(run(outer, "publickey-credentials-get *").js("use({})"), "NotAllowedError", "{outer:?}");
+    }
+    // 出どころの引用符は、client data を壊さない
+    let mut odd = run(&["https://a\"b.test"], "publickey-credentials-get");
+    odd.js("use({})");
+    odd.answer(Ok(Answer::Used { credential: vec![9], authenticator_data: vec![1], signature: vec![2], user: None }));
+    assert_eq!(odd.js("show(JSON.parse(new TextDecoder().decode(got.response.clientDataJSON)).topOrigin)"), "https://a\"b.test");
     // 間に別のサイトがあるだけでも、そう伝える
     let mut nested = run(&["https://b.test", "https://a.test"], "publickey-credentials-get *");
     nested.js("use({})");
     nested.answer(Ok(Answer::Used { credential: vec![9], authenticator_data: vec![1], signature: vec![2], user: None }));
     assert!(nested.js("show(new TextDecoder().decode(got.response.clientDataJSON))").ends_with(r#""crossOrigin":true,"topOrigin":"https://a.test"}"#));
+}
+
+/// 組み込みをページが差し替えても、型の違う値を読まず、2 つ目の要求も始めない
+fn replaced() {
+    for code in [
+        "globalThis.String = () => 7; make({})",
+        "globalThis.String = () => ({}); use({ rpId: 'a.test' })",
+        "Array.prototype.map = () => 7; use({})",
+        "Array.prototype.map = () => [7, {}, 'x']; use({ allowCredentials: [{ type: 'public-key', id: bytes(1) }] })",
+        "Array.prototype.map = () => { const list = []; list[1e6] = 1; return list; }; use({ allowCredentials: [{ type: 'public-key', id: bytes(1) }] })",
+        "Array.prototype.map = () => [{ valueOf() { show('ran'); return 1; } }]; make({ pubKeyCredParams: [{ type: 'public-key', alg: -7 }] })",
+    ] {
+        let mut run = Run::new("https://a.test/", true);
+        assert_eq!(run.js(code), "TypeError", "{code}");
+        assert!(run.started().is_none(), "{code}");
+    }
+    let mut run = Run::new("https://a.test/", true);
+    assert_eq!(run.js("globalThis.setTimeout = () => { throw 1; }; use({}); use({})"), "NotAllowedError");
+    assert!(run.started().is_some() && run.started().is_none());
+    // 本人の確認の値に、オブジェクトが初めから持つ名前を渡しても、ふつうの値になる
+    let mut run = Run::new("https://a.test/", true);
+    run.js("use({ userVerification: 'constructor' })");
+    assert_eq!(run.started().unwrap().1.verification, Verification::Preferred);
 }
