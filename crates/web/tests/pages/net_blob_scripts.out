@@ -5,4 +5,6 @@ revoked THROW TypeError
 mime THROW TypeError
 tag: 5
 tagrev: 6
+clearTimeout: 9
+fake type THROW TypeError
 crossOriginIsolated: false

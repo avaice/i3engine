@@ -748,8 +748,10 @@ fn js_has_integrity(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
 
 /// N.jsMime(Content-Type)
 fn js_mime(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
-    let text = vm.to_rust(arg(args, 0));
-    Ok(Value::bool(crate::script::is_js_type(&text)))
+    // ページが Blob.prototype などを書き換えると、文字列でないものも来る
+    let text = arg(args, 0);
+    let js = vm.is_string(text) && crate::script::is_js_type(&vm.to_rust(text));
+    Ok(Value::bool(js))
 }
 
 /// N.cspWorker(値): ネットワークから来た Worker は、その応答の決まりに従う

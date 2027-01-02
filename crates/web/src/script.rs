@@ -316,11 +316,7 @@ fn queue_error(vm: &mut Vm, n: NodeId) {
     vm.roots.push(w);
     let f = i3engine_js::builtins::host_closure(vm, "", 0, fire_error_task, w);
     vm.roots.pop();
-    let p = page(vm);
-    let id = p.next_timer;
-    p.next_timer += 1;
-    let due = p.embedder.now();
-    p.timers.push(crate::window::Timer { id, due, interval: None, callback: f, args: Vec::new() });
+    crate::window::queue_task(vm, f, Vec::new());
 }
 
 /// JS が作った <script>（createElement）。文書に入ったら実行する
@@ -456,29 +452,35 @@ fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: 
     }
 }
 
-/// blob: のスクリプトを読む。中身は今のものを使い、届いた知らせはあとのタスクで出す
+/// blob: のスクリプトを読む。今の Blob を覚えておき、あとのタスクで中身を写して届ける
 fn fetch_blob(vm: &mut Vm, id: u32, req: &NetRequest) {
     // Worker の根のスクリプトは、作った文書の worker-src で確かめてある
     let root = crate::workers::inside(vm) && req.url == page(vm).url;
     let allowed = root || crate::url::Url::parse(&req.url, None).is_some_and(|url| req.check(&url, false).is_ok());
     let blob = if allowed { crate::net::blob_of(vm, &req.url) } else { None };
-    if let (Some((data, mime)), Some(l)) = (blob, page(vm).scripts.loads.iter_mut().find(|l| l.id == id)) {
+    let args = blob.map(|(data, mime)| alloc::vec![data, mime]).unwrap_or_default();
+    let base = vm.roots.len();
+    vm.roots.extend_from_slice(&args);
+    let f = i3engine_js::builtins::host_closure(vm, "", 0, blob_done_task, Value::smi(id as i32));
+    vm.roots.truncate(base);
+    crate::window::queue_task(vm, f, args);
+}
+
+/// (中身, 種類)。読めないときは引数なし
+fn blob_done_task(vm: &mut Vm, _: Value, args: &[Value]) -> R<Value> {
+    let id = i3engine_js::builtins::data(vm).as_smi() as u32;
+    let mut failed = true;
+    if let &[data, mime] = args
+        && let Some(l) = page(vm).scripts.loads.iter_mut().find(|l| l.id == id)
+        && let Some(data) = crate::encoding::bytes_of(vm, data)
+    {
+        let mime = vm.to_rust(mime);
         l.status = 200;
         l.charset = fetch::http::ContentType::parse(mime.as_bytes()).and_then(|c| c.charset);
         l.mime = Some(String::from(mime.split(';').next().unwrap_or("").trim()));
-        l.buf.push(data);
+        l.buf.push(data.to_vec());
+        failed = false;
     }
-    let f = i3engine_js::builtins::host_closure(vm, "", 0, blob_done_task, Value::smi(id as i32));
-    let p = page(vm);
-    let timer = p.next_timer;
-    p.next_timer += 1;
-    let due = p.embedder.now();
-    p.timers.push(crate::window::Timer { id: timer, due, interval: None, callback: f, args: Vec::new() });
-}
-
-fn blob_done_task(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
-    let id = i3engine_js::builtins::data(vm).as_smi() as u32;
-    let failed = page(vm).scripts.loads.iter().any(|l| l.id == id && l.status == 0);
     on_done(vm, id, failed);
     Ok(Value::UNDEFINED)
 }

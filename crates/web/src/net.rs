@@ -168,17 +168,17 @@ pub fn object_url_target(vm: &mut Vm, url: &str) -> Option<Value> {
     }
 }
 
-/// blob: の URL の中身と種類（Blob でなければ None）
-pub(crate) fn blob_of(vm: &mut Vm, url: &str) -> Option<(Vec<u8>, String)> {
+/// blob: の URL の中身（Uint8Array）と種類（文字列）。Blob でなければ None
+pub(crate) fn blob_of(vm: &mut Vm, url: &str) -> Option<(Value, Value)> {
     let f = page(vm).storage.blob_lookup?;
     let u = vm.new_str(url);
     vm.roots.push(u);
     let r = vm.call(f, Value::UNDEFINED, &[u]);
     vm.roots.pop();
     let pair = r.ok().filter(|&v| vm.is_array(v))?;
-    let pair = vm.array_values(pair);
-    let data = bytes_of(vm, *pair.first()?)?.to_vec();
-    Some((data, vm.to_rust(*pair.get(1)?)))
+    let &[data, mime] = vm.array_values(pair).as_slice() else { return None };
+    // 種類は、ページが Blob.prototype を書き換えると文字列でなくなる
+    (bytes_of(vm, data).is_some() && vm.is_string(mime)).then_some((data, mime))
 }
 
 /// blob_of が使う JS の関数の登録（prelude から）

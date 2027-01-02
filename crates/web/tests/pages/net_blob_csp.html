@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta http-equiv="content-security-policy" content="script-src 'unsafe-inline' http:"><title>x</title><script type=module>
+const r=[];const b=(s,t='text/javascript')=>URL.createObjectURL(new Blob([s],{type:t}));
+const t=async(n,f)=>{try{r.push(n+': '+await f())}catch(e){r.push(n+' THROW '+e.name)}};
+await t('import',()=>import(b('1')));
+await t('tag',()=>new Promise((y,n)=>{const s=document.createElement('script');s.src=b('window.q=5');s.onload=()=>y(window.q);s.onerror=()=>n(new Error('err'));document.head.append(s)}));
+for(const x of r)console.log(x);
+</script>
