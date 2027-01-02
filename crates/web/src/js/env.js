@@ -543,6 +543,8 @@ Object.defineProperty(gl, 'isSecureContext', {
   },
   enumerable: true, configurable: true,
 });
+// 文書ごとにメモリを分けられないので、いつも分離なし（cross-origin isolation mode が none か logical）
+Object.defineProperty(gl, 'crossOriginIsolated', { get() { return false; }, enumerable: true, configurable: true });
 
 // ---- performance ----
 // fetch・XHR・スクリプトなどが、取り終えたときに resource の項目を足すための入口

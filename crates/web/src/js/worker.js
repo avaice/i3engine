@@ -132,6 +132,7 @@ function enterWorker(name, url, module, source) {
   (async () => {
     try {
       if (module) {
+        if (source !== null) blobURLs.set(url.replace(/#.*/s, ''), new Blob([source], { type: 'text/javascript' }));
         await import(url);
         go();
         return;

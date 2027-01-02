@@ -99,6 +99,7 @@ Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, { enumerable: 
 // blob: URL → 登録したもの（Blob のほか MediaSource など何でも）
 const blobURLs = new Map();
 N.setObjectURLLookup((u) => blobURLs.get(String(u)));
+N.setBlobLookup((u) => { const b = blobURLs.get(u.replace(/#.*/s, '')); return b instanceof Blob ? [b[kBytes], b.type] : undefined; });
 const PART = { protocol: 0, username: 1, password: 2, host: 3, hostname: 4, port: 5, pathname: 6, search: 7, hash: 8 };
 class URL {
   constructor(url, base = undefined) {

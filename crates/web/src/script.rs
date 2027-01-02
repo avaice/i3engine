@@ -447,8 +447,40 @@ fn fetch_with(vm: &mut Vm, node: Option<NodeId>, url: String, mode: Mode, kind: 
         low,
         keep: false,
     };
+    let blob = url.starts_with("blob:");
     p.scripts.loads.push(Load { id, kind, node, url, mode, buf: Vec::new(), gate: 0, status: 0, mime: None, charset: None, done: None, low, meta, tainting: Tainting::Basic, nosniff: false });
-    p.embedder.fetch(id, &req);
+    if blob {
+        fetch_blob(vm, id, &req);
+    } else {
+        p.embedder.fetch(id, &req);
+    }
+}
+
+/// blob: のスクリプトを読む。中身は今のものを使い、届いた知らせはあとのタスクで出す
+fn fetch_blob(vm: &mut Vm, id: u32, req: &NetRequest) {
+    // Worker の根のスクリプトは、作った文書の worker-src で確かめてある
+    let root = crate::workers::inside(vm) && req.url == page(vm).url;
+    let allowed = root || crate::url::Url::parse(&req.url, None).is_some_and(|url| req.check(&url, false).is_ok());
+    let blob = if allowed { crate::net::blob_of(vm, &req.url) } else { None };
+    if let (Some((data, mime)), Some(l)) = (blob, page(vm).scripts.loads.iter_mut().find(|l| l.id == id)) {
+        l.status = 200;
+        l.charset = fetch::http::ContentType::parse(mime.as_bytes()).and_then(|c| c.charset);
+        l.mime = Some(String::from(mime.split(';').next().unwrap_or("").trim()));
+        l.buf.push(data);
+    }
+    let f = i3engine_js::builtins::host_closure(vm, "", 0, blob_done_task, Value::smi(id as i32));
+    let p = page(vm);
+    let timer = p.next_timer;
+    p.next_timer += 1;
+    let due = p.embedder.now();
+    p.timers.push(crate::window::Timer { id: timer, due, interval: None, callback: f, args: Vec::new() });
+}
+
+fn blob_done_task(vm: &mut Vm, _: Value, _: &[Value]) -> R<Value> {
+    let id = i3engine_js::builtins::data(vm).as_smi() as u32;
+    let failed = page(vm).scripts.loads.iter().any(|l| l.id == id && l.status == 0);
+    on_done(vm, id, failed);
+    Ok(Value::UNDEFINED)
 }
 
 /// スクリプトを 1 つ実行する（入れ子でも呼べる）。name はエラー表示用

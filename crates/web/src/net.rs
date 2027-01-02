@@ -168,6 +168,27 @@ pub fn object_url_target(vm: &mut Vm, url: &str) -> Option<Value> {
     }
 }
 
+/// blob: の URL の中身と種類（Blob でなければ None）
+pub(crate) fn blob_of(vm: &mut Vm, url: &str) -> Option<(Vec<u8>, String)> {
+    let f = page(vm).storage.blob_lookup?;
+    let u = vm.new_str(url);
+    vm.roots.push(u);
+    let r = vm.call(f, Value::UNDEFINED, &[u]);
+    vm.roots.pop();
+    let pair = r.ok().filter(|&v| vm.is_array(v))?;
+    let pair = vm.array_values(pair);
+    let data = bytes_of(vm, *pair.first()?)?.to_vec();
+    Some((data, vm.to_rust(*pair.get(1)?)))
+}
+
+/// blob_of が使う JS の関数の登録（prelude から）
+fn set_blob_lookup(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let f = arg(args, 0);
+    vm.persistent.push(f);
+    page(vm).storage.blob_lookup = Some(f);
+    Ok(Value::UNDEFINED)
+}
+
 /// object URL を引く JS の関数の登録（prelude から）
 pub(crate) fn set_object_url_lookup(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let f = arg(args, 0);
@@ -298,6 +319,7 @@ pub(crate) fn natives(vm: &mut Vm, n: Value) {
     builtins::method(vm, n, "netAbort", 1, net_abort);
     builtins::method(vm, n, "netCors", 0, cors);
     builtins::method(vm, n, "setObjectURLLookup", 1, set_object_url_lookup);
+    builtins::method(vm, n, "setBlobLookup", 1, set_blob_lookup);
 }
 
 /// JS の dispatch(id, kind, a) を呼ぶ。kind: 0 応答、1 データ、2 終わり

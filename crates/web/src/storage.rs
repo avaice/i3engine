@@ -44,6 +44,8 @@ pub(crate) struct Stores {
     pub keys_hold: Option<Value>,
     /// net::object_url_target が使う JS の関数（Page に場所を足さずにここへ置く）
     pub object_url_lookup: Option<Value>,
+    /// net::blob_of が使う JS の関数
+    pub blob_lookup: Option<Value>,
 }
 
 fn origin(vm: &Vm) -> String {
