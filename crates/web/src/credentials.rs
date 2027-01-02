@@ -41,8 +41,6 @@ pub struct Request {
     pub verification: Verification,
     /// None なら使う
     pub create: Option<Create>,
-    /// 利用者の操作のすぐあとか（transient activation）
-    pub activated: bool,
 }
 
 /// 本人の確認（画面のロックの解除など）
@@ -383,7 +381,6 @@ fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     if page(vm).credentials.waiting.is_some() {
         return refused(vm, "NotAllowedError", "A request is already pending.");
     }
-    let activated = crate::input::active(vm);
     let top = page(vm).frames.other_origin(&origin).map(String::from);
     if create && top.is_some() && !crate::input::consume(vm) {
         return refused(vm, "NotAllowedError", "A user activation is required to create a credential in a cross-origin iframe.");
@@ -423,7 +420,6 @@ fn start(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         } else {
             None
         },
-        activated,
     };
     page(vm).credentials.waiting = Some(Waiting { id, client_data, attested: arg(args, 11) == Value::TRUE });
     page(vm).embedder.credential_start(id, request);

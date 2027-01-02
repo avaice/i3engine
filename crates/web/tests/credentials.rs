@@ -212,17 +212,6 @@ fn refusals() {
     assert!(run.started().is_some());
     assert_eq!(run.js("use({}, { signal: stop.signal })"), "why");
     assert!(run.started().is_none());
-    // 利用者の操作のすぐあとかどうかを、アプリに伝える
-    for (wait, activated) in [(0.0, true), (6000.0, false)] {
-        web::input::activate(&mut run.vm);
-        *run.now.borrow_mut() += wait;
-        run.js("use({})");
-        let (id, request) = run.started().unwrap();
-        assert_eq!(request.activated, activated);
-        finished(&mut run.vm, id, Err(Refusal::Declined));
-        run.take();
-    }
-    *run.now.borrow_mut() = 0.0;
     // 短すぎる時間は、5 分まで延ばす
     run.js("use({ timeout: 1 })");
     *run.now.borrow_mut() = 299_000.0;
